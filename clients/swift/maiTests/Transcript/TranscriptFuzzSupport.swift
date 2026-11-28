@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -255,8 +256,9 @@ nonisolated enum TranscriptFuzz {
         guard
             let bitmap = BandRasterizer.bitmap(
                 BandRaster(
-                    content: content, palette: palette, drawsWideBody: drawsWideBody, rect: rect, scale: 1,
-                    colorSpace: RowLayer.colorSpace))
+                    content: TranscriptPreparedRow(height: max(1, rect.maxY), content: content), palette: palette,
+                    drawsScrollableRegion: drawsWideBody, rect: rect, scale: 1,
+                    colorSpace: CanvasItemLayer.colorSpace))
         else { return nil }
         let surface = bitmap.surface
         surface.lock(options: .readOnly, seed: nil)

@@ -1,3 +1,4 @@
+import AquaCanvas
 import Foundation
 import Observation
 import Synchronization
@@ -192,8 +193,8 @@ struct ThreadStoreTests {
         store.selectThread("thread-0")
         await waitUntil { store.subscribedThreadIDs.contains("thread-0") }
 
-        let measured = TranscriptMeasuredHeights(
-            width: 320, styleVersion: 1, rowHeights: ["reply": 84], sourceHeights: ["reply": 84])
+        let measured = CanvasMeasuredSizes(
+            width: 320, styleVersion: 1, itemHeights: ["reply": 84], groupHeights: ["reply": 84])
         store.setTranscriptMeasuredHeights(measured, for: "thread-0")
         #expect(store.transcriptMeasuredHeights(for: "thread-0") == measured)
 
@@ -973,6 +974,31 @@ struct ThreadStoreTests {
         try #require(Data(base64Encoded: onePixelPNG)).write(to: url)
     }
 
+    @Test(arguments: [
+        (pins: ["/gone", "/kept"], browsed: ["/gone", "/kept"], opened: "/kept"),
+        (pins: ["/gone"], browsed: ["/gone", nil], opened: "/home"),
+    ] as [(pins: [String], browsed: [String?], opened: String)])
+    func folderPickerOpensPastPinnedFoldersThatNoLongerExist(
+        pins: [String],
+        browsed: [String?],
+        opened: String
+    ) async throws {
+        let suiteName = "FolderPickerTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(pins, forKey: "project-parent-folders")
+
+        let rpc = MockThreadRPCClient(threads: [])
+        rpc.browsableFolders = ["/kept", "/home"]
+        let model = FolderPickerModel(store: ThreadStore(rpc: rpc), defaults: defaults)
+        await model.loadInitialPath()
+
+        #expect(rpc.browsedPaths == browsed)
+        #expect(model.currentPath == opened)
+        #expect(model.errorMessage == nil)
+        #expect(model.parentFolders == pins)
+    }
+
     private func waitUntil(
         _ condition: () -> Bool,
         attempts: Int = 100
@@ -993,6 +1019,10 @@ private let onePixelPNG =
 private final class MockThreadRPCClient: ThreadRPCClient {
     var onNotification: ((String, Data) -> Void)?
     var onDisconnect: ((Error?) -> Void)?
+    /// Folders workspace.browseDirectories finds, with "/home" as the daemon's
+    /// answer to no path, and the paths asked for.
+    var browsableFolders: Set<String> = []
+    private(set) var browsedPaths: [String?] = []
     private(set) var subscribedThreadIDs: [String] = []
     private(set) var unsubscribedThreadIDs: [String] = []
     /// thread.sync and thread.subscribe calls in order, as "sync a" or
@@ -1050,6 +1080,17 @@ private final class MockThreadRPCClient: ThreadRPCClient {
             uniqueKeysWithValues: threads.map { summary in
                 (summary.id, makeSnapshot(summary, turns: turns[summary.id]))
             })
+    }
+
+    func browseWorkspaceDirectories(
+        _ input: WorkspaceBrowseDirectoriesParams
+    ) async throws -> WorkspaceBrowseDirectoriesResult {
+        browsedPaths.append(input.path)
+        let path = input.path ?? "/home"
+        guard browsableFolders.contains(path) else {
+            throw RPCError("browse directory \"\(path)\": no such file or directory")
+        }
+        return WorkspaceBrowseDirectoriesResult(entries: [], parentPath: nil, path: path)
     }
 
     func connect() {}

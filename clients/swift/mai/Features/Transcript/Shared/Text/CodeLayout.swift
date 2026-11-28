@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
@@ -34,7 +35,8 @@ nonisolated struct CodeLayout: Sendable {
             ?? TextLayoutEngine.layout(
                 AttributedTextBuilder.plain(display, role: .callout, color: .secondary, style: style),
                 width: .greatestFiniteMagnitude, options: .init(lineSpacing: 0))
-        let prepared = PreparedText(code: code, colors: colors, style: style)
+        let colorSpans = colors?.runs.map { TextColorSpan(range: $0.range, color: $0.color) } ?? []
+        let prepared = PreparedText(code: code, colorSpans: colorSpans, style: style)
         let body = prepared.fit(width: .greatestFiniteMagnitude)
         let headerHeight = style.codeHeaderHeight
         let contentWidth = ceil(body.size.width + 2 * style.codeHorizontalInset)
@@ -91,7 +93,7 @@ nonisolated struct CodeLayout: Sendable {
             lineH == other.body.prepared.options.fixedLineHeight
         else { return 0 }
 
-        guard let diffByte = RowContentDiff.firstDifferingByte(code, other.code) else { return .infinity }
+        guard let diffByte = TextDiff.firstDifferingByte(code, other.code) else { return .infinity }
         let starts = other.code.utf8.count >= code.utf8.count ? bLines : aLines
         guard !starts.isEmpty else { return 0 }
         var low = 0

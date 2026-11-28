@@ -1,4 +1,5 @@
 #if DEBUG
+import AquaCanvas
 import Darwin.Mach
 import OSLog
 import QuartzCore
@@ -297,10 +298,33 @@ final class ChatBenchmarkModel {
 
     private(set) var isRunning = false
     @ObservationIgnored private var misplacedRowsAtStart = 0
+    @ObservationIgnored private weak var activeMounter: CanvasItemMounter?
 
-    private func noteStart(_ label: String) {
-        misplacedRowsAtStart = TranscriptDebugCounters.misplacedRows
+    private func noteStart(_ label: String, window: ChatBenchmarkWindow) {
+        let mounter = Self.canvasMounter(in: window)
+        activeMounter = mounter
+        mounter?.tracksPlacementMetrics = true
+        misplacedRowsAtStart = mounter?.placementMetrics.misplacedItems ?? 0
         Self.note("benchmark start: \(label)")
+    }
+
+    private static func canvasMounter(in window: ChatBenchmarkWindow) -> CanvasItemMounter? {
+        #if os(macOS)
+            guard let root = window.contentView else { return nil }
+            var queue: [NSView] = [root]
+            while let view = queue.popLast() {
+                if let document = view as? CanvasDocumentView { return document.mounter }
+                queue.append(contentsOf: view.subviews)
+            }
+            return nil
+        #else
+            var queue: [UIView] = [window]
+            while let view = queue.popLast() {
+                if let scroll = view as? CanvasScrollView { return scroll.mounter }
+                queue.append(contentsOf: view.subviews)
+            }
+            return nil
+        #endif
     }
 
     private static func note(_ message: String) {
@@ -328,7 +352,7 @@ final class ChatBenchmarkModel {
             return nil
         }
         Self.prepareWindow(window)
-        noteStart(label)
+        noteStart(label, window: window)
         isRunning = true
         defer { isRunning = false }
 
@@ -402,7 +426,7 @@ final class ChatBenchmarkModel {
         ) async -> ChatFramePacingReport? {
             guard !isRunning else { return nil }
             Self.prepareWindow(window)
-            noteStart(label)
+            noteStart(label, window: window)
             isRunning = true
             defer { isRunning = false }
             let startSize = window.contentRect(forFrameRect: window.frame).size
@@ -438,14 +462,14 @@ final class ChatBenchmarkModel {
                     if !Self.isWindowVisible(window) { encounteredOcclusion = true }
                     if started != nil {
                         frames += 1
-                        if TranscriptDebugCounters.staleVisibleRows > 0 {
+                        if (self.activeMounter?.placementMetrics.staleVisibleItems ?? 0) > 0 {
                             staleFrames += 1
                             staleRun += 1
                             longestStaleRun = max(longestStaleRun, staleRun)
                         } else {
                             staleRun = 0
                         }
-                        let lag = TranscriptDebugCounters.visibleWidthLag
+                        let lag = self.activeMounter?.placementMetrics.visibleWidthLag ?? 0
                         lagSum += lag
                         if lag > 16 {
                             laggingFrames += 1
@@ -491,7 +515,7 @@ final class ChatBenchmarkModel {
             return nil
         }
         Self.prepareWindow(window)
-        noteStart(label)
+        noteStart(label, window: window)
         isRunning = true
         defer { isRunning = false }
 
@@ -562,7 +586,10 @@ final class ChatBenchmarkModel {
         label: String
     ) -> ChatFramePacingReport? {
         guard var report = monitor.stop(label: label) else { return nil }
-        report.misplacedRows = TranscriptDebugCounters.misplacedRows - misplacedRowsAtStart
+        let mounter = activeMounter
+        activeMounter = nil
+        mounter?.tracksPlacementMetrics = false
+        report.misplacedRows = (mounter?.placementMetrics.misplacedItems ?? 0) - misplacedRowsAtStart
         Self.logger.notice("\(report.summary, privacy: .public)")
         Self.logger.notice(
             "CHAT_BENCHMARK_RESULT \(report.machineReadable, privacy: .public)"

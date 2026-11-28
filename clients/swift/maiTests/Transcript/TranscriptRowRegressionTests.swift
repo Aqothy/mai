@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import Testing
@@ -89,8 +90,8 @@ struct TranscriptRowRegressionTests {
             entries: [ThreadFixtures.entry(ref: "r1", kind: .reasoning, text: "First", status: .inProgress)])
         let detail = ThreadFixtures.detail(summary: summary, turns: [turn])
         let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
-        let controller = TranscriptController(configuration: .testing)
-        controller.columnWidth = 500
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+        controller.canvas.columnWidth = 500
         controller.start(store: store, threadID: detail.id)
 
         // First delta creates ThreadStreamingText; second delta appends to it
@@ -117,8 +118,8 @@ struct TranscriptRowRegressionTests {
             try await Task.sleep(for: .milliseconds(5))
             if controller.rows.contains(where: { row in
                 if case .thought = row.kind,
-                    let idx = controller.geometry.index(for: row.id),
-                    controller.selectableText(ofRowAt: idx)?.contains("keeps streaming") == true
+                    let idx = controller.canvas.layout.index(for: row.id),
+                    controller.canvas.selectableText(ofItemAt: idx)?.contains("keeps streaming") == true
                 {
                     return true
                 }
@@ -131,6 +132,6 @@ struct TranscriptRowRegressionTests {
             if case .thought = $0.kind { return true }
             return false
         })
-        #expect(controller.selectableText(ofRowAt: thoughtIndex) == "First thought keeps streaming")
+        #expect(controller.canvas.selectableText(ofItemAt: thoughtIndex) == "First thought keeps streaming")
     }
 }

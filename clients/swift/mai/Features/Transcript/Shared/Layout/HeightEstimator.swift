@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
@@ -50,7 +51,7 @@ nonisolated enum HeightEstimator {
         case .turnHeader:
             height = 17 + style.font(.callout).lineHeight
         case .turnActions:
-            height = RowAccessory.size + 6
+            height = CanvasAccessory.defaultSize + 6
         }
         return max(1, ceil(height))
     }

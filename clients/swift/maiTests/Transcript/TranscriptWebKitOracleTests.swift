@@ -1,5 +1,6 @@
 #if os(macOS)
     import AppKit
+    import AquaCanvas
     import CoreGraphics
     import Foundation
     import Testing
@@ -187,7 +188,7 @@
                     """
                 await load(html, in: webView, waiter: waiter)
 
-                let controller = TranscriptController(configuration: .testing)
+                let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 let row = TranscriptRow(id: "r0", kind: .markdownBlock(.paragraph([MarkdownInline(text: sample)]), .single))
                 controller.setRows([row])
 
@@ -196,8 +197,8 @@
                 let lines = sample.split(separator: "\n", omittingEmptySubsequences: false)
                 var utf16Cursor = 0
                 for line in lines {
-                    let pos = TextPosition(rowID: "r0", offset: utf16Cursor)
-                    let para = try #require(controller.paragraphRange(around: pos))
+                    let pos = TextPosition(itemID: "r0", offset: utf16Cursor)
+                    let para = try #require(controller.canvas.paragraphRange(around: pos))
                     #expect(para.anchor.offset == utf16Cursor)
                     #expect(para.focus.offset == utf16Cursor + line.utf16.count)
                     utf16Cursor += line.utf16.count + 1
@@ -228,8 +229,8 @@
                         })()
                         """
                     let webWord = (try await webView.evaluateJavaScript(js) as? String) ?? ""
-                    let oursRange = try #require(controller.wordRange(around: TextPosition(rowID: "r0", offset: offset)))
-                    let oursWord = controller.text(from: oursRange.anchor, to: oursRange.focus)
+                    let oursRange = try #require(controller.canvas.wordRange(around: TextPosition(itemID: "r0", offset: offset)))
+                    let oursWord = controller.canvas.text(from: oursRange.anchor, to: oursRange.focus)
                     #expect(oursWord == webWord, "word mismatch at offset \(offset) in \(sample.debugDescription)")
                 }
             }

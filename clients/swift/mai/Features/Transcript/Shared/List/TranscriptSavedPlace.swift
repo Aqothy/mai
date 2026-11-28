@@ -1,14 +1,29 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
-/// Compact saved scroll position for a closed transcript (PLAN 3.9 rule 9).
-/// Stored on `ThreadSession` only while scrolled away from the end so a
-/// switched-away thread reopens where the reader left off without retaining
-/// controllers, layouts, or geometry buffers.
+/// Compact saved scroll position for a closed transcript: combines
+/// `AquaCanvas`'s saved scroll anchor with the chat's expanded turn IDs.
 nonisolated struct TranscriptSavedPlace: Equatable, Sendable {
-    let anchorID: String
-    let offsetIntoRow: CGFloat
-    let source: String
-    let offsetIntoSource: CGFloat
+    let place: CanvasSavedPlace
     let expandedTurnIDs: Set<String>
+
+    var anchorID: String { place.anchorID }
+    var offsetIntoRow: CGFloat { place.offsetIntoItem }
+    var source: String { place.groupID }
+    var offsetIntoSource: CGFloat { place.offsetIntoGroup }
+
+    init(place: CanvasSavedPlace, expandedTurnIDs: Set<String>) {
+        self.place = place
+        self.expandedTurnIDs = expandedTurnIDs
+    }
+
+    init(
+        anchorID: String, offsetIntoRow: CGFloat, source: String, offsetIntoSource: CGFloat,
+        expandedTurnIDs: Set<String>
+    ) {
+        self.place = CanvasSavedPlace(
+            anchorID: anchorID, offsetIntoItem: offsetIntoRow, groupID: source, offsetIntoGroup: offsetIntoSource)
+        self.expandedTurnIDs = expandedTurnIDs
+    }
 }

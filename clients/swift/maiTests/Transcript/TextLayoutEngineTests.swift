@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -226,17 +227,15 @@ struct TextLayoutEngineTests {
         let block2 = MarkdownPlanner.blocks(from: part2)[0]
         let kind1 = TranscriptRowKind.markdownBlock(block1, .init(isFirst: true, isLast: true))
         let kind2 = TranscriptRowKind.markdownBlock(block2, .init(isFirst: true, isLast: true))
-        let key = RowLayoutKey(contentVersion: 0, width: 420, styleVersion: style.version)
-        let first = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: kind1, key: key, style: style))
-        var incReq = RowLayoutRequest(rowID: "p", kind: kind2, key: key, style: style)
-        incReq.previous = (kind1, first)
-        let incremental = RowLayoutBuilder.layout(incReq)
-        let full = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: kind2, key: key, style: style))
+        let first = RowLayoutBuilder.prepare(kind1, width: 420, style: style)
+        let incremental = RowLayoutBuilder.prepare(
+            kind2, width: 420, style: style, previous: (kind1, style.version, first.content))
+        let full = RowLayoutBuilder.prepare(kind2, width: 420, style: style)
         #expect(incremental.height == full.height)
         if case .text(let a, _) = incremental.content, case .text(let b, _) = full.content {
             #expect(a.size == b.size)
             #expect(a.lines.count == b.lines.count)
-            #expect(RowContentDiff.unchangedHeight(a, b) == .infinity)
+            #expect(TextDiff.unchangedHeight(a, b) == .infinity)
         } else {
             Issue.record("expected text layouts")
         }
@@ -263,7 +262,7 @@ struct TextLayoutEngineTests {
         let tl2Inc = TableLayout.make(t2, width: 500, style: style, previous: tl1)
         let tl2Full = TableLayout.make(t2, width: 500, style: style)
         #expect(tl2Inc.size == tl2Full.size)
-        #expect(RowContentDiff.unchangedHeight(.tableBody(tl2Inc), .tableBody(tl2Full)) == .infinity)
+        #expect(TranscriptRowDiff.unchangedHeight(.tableBody(tl2Inc), .tableBody(tl2Full)) == .infinity)
     }
 
     /// Incremental suffix layout must not duplicate URLs in `links` or leave
@@ -280,26 +279,24 @@ struct TextLayoutEngineTests {
             MarkdownInline(text: " now"),
         ]
         let pos = TranscriptBlockPosition(isFirst: true, isLast: true)
-        let key = RowLayoutKey(contentVersion: 0, width: 300, styleVersion: style.version)
         var currentInlines = baseInlines
         var prevKind = TranscriptRowKind.markdownBlock(.paragraph(currentInlines), pos)
-        var prevLayout = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: prevKind, key: key, style: style))
+        var prevLayout = RowLayoutBuilder.prepare(prevKind, width: 300, style: style)
 
         for step in 0..<10 {
             currentInlines[currentInlines.count - 1].text += " w\(step)"
             let nextKind = TranscriptRowKind.markdownBlock(.paragraph(currentInlines), pos)
-            var req = RowLayoutRequest(rowID: "p", kind: nextKind, key: key, style: style)
-            req.previous = (prevKind, prevLayout)
-            prevLayout = RowLayoutBuilder.layout(req)
+            prevLayout = RowLayoutBuilder.prepare(
+                nextKind, width: 300, style: style, previous: (prevKind, style.version, prevLayout.content))
             prevKind = nextKind
         }
 
-        let full = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: prevKind, key: key, style: style))
+        let full = RowLayoutBuilder.prepare(prevKind, width: 300, style: style)
         if case .text(let incText, _) = prevLayout.content, case .text(let fullText, _) = full.content {
             #expect(incText.links == [url])
             #expect(incText.links == fullText.links)
             #expect(incText.decorations.count == fullText.decorations.count)
-            #expect(RowContentDiff.unchangedHeight(incText, fullText) == .infinity)
+            #expect(TextDiff.unchangedHeight(incText, fullText) == .infinity)
         } else {
             Issue.record("expected text layouts")
         }
@@ -493,17 +490,15 @@ struct TextLayoutEngineTests {
     /// when lines 0..1 were neutral before an RTL suffix.
     @Test func incrementalParagraphSuffixPreservesParagraphDirection() {
         let pos = TranscriptBlockPosition(isFirst: true, isLast: true)
-        let key = RowLayoutKey(contentVersion: 0, width: 260, styleVersion: style.version)
         let prefix1 = "Line one of English text that wraps cleanly. Line two of English text that wraps cleanly too. "
         let inlines1 = [MarkdownInline(text: prefix1 + "tail")]
         let inlines2 = [MarkdownInline(text: prefix1 + "\u{200F}tail more words")]
         let kind1 = TranscriptRowKind.markdownBlock(.paragraph(inlines1), pos)
         let kind2 = TranscriptRowKind.markdownBlock(.paragraph(inlines2), pos)
-        let first = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: kind1, key: key, style: style))
-        var req = RowLayoutRequest(rowID: "p", kind: kind2, key: key, style: style)
-        req.previous = (kind1, first)
-        let incremental = RowLayoutBuilder.layout(req)
-        let full = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "p", kind: kind2, key: key, style: style))
+        let first = RowLayoutBuilder.prepare(kind1, width: 260, style: style)
+        let incremental = RowLayoutBuilder.prepare(
+            kind2, width: 260, style: style, previous: (kind1, style.version, first.content))
+        let full = RowLayoutBuilder.prepare(kind2, width: 260, style: style)
         #expect(TranscriptFuzz.difference(incremental.content, full.content) == nil)
 
         // Neutral prefix (digits/punctuation) followed by RTL flips the whole
@@ -511,16 +506,15 @@ struct TextLayoutEngineTests {
         let neutral = String(repeating: "12345 67890 ", count: 12)
         let n1 = TranscriptRowKind.markdownBlock(.paragraph([MarkdownInline(text: neutral)]), pos)
         let n2 = TranscriptRowKind.markdownBlock(.paragraph([MarkdownInline(text: neutral + "\u{200F}123")]), pos)
-        let firstNeutral = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "n", kind: n1, key: key, style: style))
-        var neutralReq = RowLayoutRequest(rowID: "n", kind: n2, key: key, style: style)
-        neutralReq.previous = (n1, firstNeutral)
-        let incNeutral = RowLayoutBuilder.layout(neutralReq)
-        let fullNeutral = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "n", kind: n2, key: key, style: style))
+        let firstNeutral = RowLayoutBuilder.prepare(n1, width: 260, style: style)
+        let incNeutral = RowLayoutBuilder.prepare(
+            n2, width: 260, style: style, previous: (n1, style.version, firstNeutral.content))
+        let fullNeutral = RowLayoutBuilder.prepare(n2, width: 260, style: style)
         #expect(TranscriptFuzz.difference(incNeutral.content, fullNeutral.content) == nil)
     }
 
     /// When a newly appended line adds an underline before an inline-code
-    /// background (whose rect extends 1 pt above `line.top`), `RowContentDiff`
+    /// background (whose rect extends 1 pt above `line.top`), `TextDiff`
     /// must report the smaller `minY` so the band above it is not kept stale.
     @Test func unchangedHeightAccountsForProtrudingLaterDecorationsOnNewLine() throws {
         let url = try #require(URL(string: "https://example.com"))
@@ -537,7 +531,7 @@ struct TextLayoutEngineTests {
             ], width: 400)
         #expect(after.lines.count == 2)
         let secondLineTop = after.lines[1].top
-        let unchanged = RowContentDiff.unchangedHeight(before, after)
+        let unchanged = TextDiff.unchangedHeight(before, after)
         #expect(unchanged < secondLineTop, "expected unchanged (\(unchanged)) < line 1 top (\(secondLineTop))")
     }
 
@@ -560,30 +554,5 @@ struct TextLayoutEngineTests {
         let drawn = CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
         let measured = layout.lines.map(\.width).max() ?? 0
         #expect(abs(measured - drawn) < 0.5, "\(script): measured \(measured) pt, Core Text draws \(drawn) pt")
-    }
-
-    /// Re-queried lines (such as a selection's anchor during a long drag) stay
-    /// cached under both the 64-line and 1M-caret limits instead of being
-    /// evicted in insertion order.
-    @Test func shapedLineCacheKeepsRecentlyQueriedAnchorAcrossEvictions() {
-        let small = ShapedLineInfo(caretOffsets: [0, 8], runs: [], hasComplexBiDi: false)
-        let lineCache = TextLayout.ShapedLineCache()
-        lineCache.insert(small, for: 0)
-        for index in 1...80 {
-            lineCache.insert(small, for: index)
-            #expect(lineCache.info(for: 0) != nil)
-        }
-        #expect(lineCache.info(for: 0) != nil)
-        #expect(lineCache.info(for: 1) == nil)
-
-        let big = ShapedLineInfo(caretOffsets: Array(repeating: 0, count: 100_001), runs: [], hasComplexBiDi: false)
-        let caretCache = TextLayout.ShapedLineCache()
-        caretCache.insert(big, for: 0)
-        for index in 1...12 {
-            caretCache.insert(big, for: index)
-            #expect(caretCache.info(for: 0) != nil)
-        }
-        #expect(caretCache.info(for: 0) != nil)
-        #expect(caretCache.info(for: 1) == nil)
     }
 }

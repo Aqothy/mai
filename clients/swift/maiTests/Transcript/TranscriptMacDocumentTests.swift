@@ -1,5 +1,6 @@
 #if os(macOS)
     import AppKit
+    import AquaCanvas
     import CoreGraphics
     import Foundation
     import Testing
@@ -15,7 +16,7 @@
         private struct Fixture {
             let window: NSWindow
             let scroll: NSScrollView
-            let document: TranscriptDocumentView
+            let document: CanvasDocumentView
             let controller: TranscriptController
 
             var clip: NSClipView { scroll.contentView }
@@ -27,11 +28,11 @@
         }
 
         private func make(width: CGFloat = 300, height: CGFloat = 200) -> Fixture {
-            let controller = TranscriptController(configuration: .testing)
+            let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
             scroll.hasVerticalScroller = false
             scroll.automaticallyAdjustsContentInsets = false
-            let document = TranscriptDocumentView(controller: controller)
+            let document = CanvasDocumentView(controller: controller.canvas)
             scroll.documentView = document
             let window = NSWindow(
                 contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -65,17 +66,18 @@
             let fixture = make()
             defer { fixture.close() }
             install(fixture)
-            fixture.controller.debugReaderMoves.removeAll()
+            var moves: [ScrollFollowPolicy.ReaderScroll] = []
+            fixture.controller.canvas.onReaderScroll = { moves.append($0) }
 
             fixture.clip.scroll(to: NSPoint(x: 0, y: 500))
             fixture.clip.scroll(to: NSPoint(x: 0, y: 800))
-            #expect(fixture.controller.debugReaderMoves == [.awayFromEnd, .reachedEnd])
+            #expect(moves == [.awayFromEnd, .reachedEnd])
 
             fixture.controller.setHeights(["row-0": 200])
             #expect(fixture.clip.bounds.minY == 900)
             fixture.scroll.setFrameSize(NSSize(width: 300, height: 150))
             fixture.scroll.tile()
-            #expect(fixture.controller.debugReaderMoves == [.awayFromEnd, .reachedEnd])
+            #expect(moves == [.awayFromEnd, .reachedEnd])
             #expect(fixture.clip.bounds.maxY == fixture.document.frame.maxY)
         }
 
@@ -121,10 +123,10 @@
             defer { fixture.close() }
             let rows = ["reply", "working", "end"].map { TranscriptRow(id: $0, kind: .notice(title: $0, text: nil)) }
             fixture.controller.setRows(rows, measuredHeights: ["reply": 600, "working": 20, "end": 1])
-            let workingY = fixture.controller.geometry.offset(at: 1) - fixture.clip.bounds.minY
+            let workingY = fixture.controller.canvas.layout.offset(at: 1) - fixture.clip.bounds.minY
             for height in [CGFloat(630), 950, 780, 1100] {
                 fixture.controller.setHeights(["reply": height])
-                #expect(fixture.controller.geometry.offset(at: 1) - fixture.clip.bounds.minY == workingY)
+                #expect(fixture.controller.canvas.layout.offset(at: 1) - fixture.clip.bounds.minY == workingY)
                 #expect(fixture.clip.bounds.maxY == fixture.document.frame.maxY)
             }
         }
@@ -139,7 +141,7 @@
                 fixture.scroll.setFrameSize(NSSize(width: width, height: 300))
                 fixture.scroll.tile()
                 #expect(fixture.document.frame.width == fixture.scroll.contentSize.width)
-                #expect(fixture.controller.columnWidth == TranscriptController.columnWidth(for: fixture.scroll.contentSize.width))
+                #expect(fixture.controller.columnWidth == fixture.controller.canvas.columnWidth(for: fixture.scroll.contentSize.width))
             }
             fixture.clip.setBoundsOrigin(NSPoint(x: 40, y: 120))
             #expect(fixture.clip.bounds.origin.x == 0)

@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
@@ -67,10 +68,10 @@ nonisolated extension RowContentLayout {
         func clamp(_ rect: CGRect) -> CGRect {
             var clipped = rect.integral.intersection(rowRect)
             guard !clipped.isNull, !clipped.isEmpty else { return .zero }
-            if clipped.maxX > RowLayer.bandWidth {
+            if clipped.maxX > CanvasItemLayer.bandWidth {
                 clipped = CGRect(x: 0, y: clipped.minY, width: clipped.maxX, height: clipped.height)
             }
-            if clipped.maxY > RowLayer.bandHeight {
+            if clipped.maxY > CanvasItemLayer.bandHeight {
                 clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
             }
             return clipped
@@ -128,24 +129,22 @@ nonisolated extension RowContentLayout {
         }
     }
 
-    var wideBody: WideBlockBody? {
+    var scrollableRegion: CanvasScrollableRegion? {
         switch self {
         case .code(let code, let frame) where code.isWiderThanBlock:
-            WideBlockBody(
-                content: .codeBody(code),
-                frame: CGRect(
-                    x: frame.minX, y: frame.minY + code.headerHeight, width: frame.width,
-                    height: max(1, frame.height - code.headerHeight)),
+            let height = max(1, frame.height - code.headerHeight)
+            return CanvasScrollableRegion(
+                content: TranscriptPreparedRow(height: height, content: .codeBody(code)),
+                frame: CGRect(x: frame.minX, y: frame.minY + code.headerHeight, width: frame.width, height: height),
                 contentWidth: code.contentWidth)
         case .table(let table, let frame) where table.isWiderThanBlock:
-            WideBlockBody(
-                content: .tableBody(table),
-                frame: CGRect(
-                    x: frame.minX, y: frame.minY + table.toolbarHeight, width: frame.width,
-                    height: max(1, table.gridSize.height)),
+            let height = max(1, table.gridSize.height)
+            return CanvasScrollableRegion(
+                content: TranscriptPreparedRow(height: height, content: .tableBody(table)),
+                frame: CGRect(x: frame.minX, y: frame.minY + table.toolbarHeight, width: frame.width, height: height),
                 contentWidth: table.gridSize.width)
         default:
-            nil
+            return nil
         }
     }
 }

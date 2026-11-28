@@ -1,3 +1,4 @@
+import AquaCanvas
 import Foundation
 import Observation
 
@@ -69,11 +70,11 @@ final class ThreadStore {
         sessionsByID[threadID]?.savedTranscriptPlace = place
     }
 
-    func transcriptMeasuredHeights(for threadID: String) -> TranscriptMeasuredHeights? {
+    func transcriptMeasuredHeights(for threadID: String) -> CanvasMeasuredSizes? {
         sessionsByID[threadID]?.transcriptMeasuredHeights
     }
 
-    func setTranscriptMeasuredHeights(_ heights: TranscriptMeasuredHeights?, for threadID: String) {
+    func setTranscriptMeasuredHeights(_ heights: CanvasMeasuredSizes?, for threadID: String) {
         guard var session = sessionsByID[threadID] else { return }
         session.measuredHeightsTask?.cancel()
         session.measuredHeightsTask = nil
@@ -83,7 +84,7 @@ final class ThreadStore {
 
     func saveTranscriptMeasuredHeights(
         for threadID: String,
-        compute: @escaping @Sendable () -> TranscriptMeasuredHeights?
+        compute: @escaping @Sendable () -> CanvasMeasuredSizes?
     ) {
         guard var session = sessionsByID[threadID] else { return }
         session.measuredHeightsTask?.cancel()

@@ -1,3 +1,4 @@
+import AquaCanvas
 import Foundation
 
 /// A row's selectable text without its layout: built by the same code the

@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -43,7 +44,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                 &rng, blocks: rng.int(in: 1..<8), vocabulary: vocabulary, fenceTokens: fenceTokens)
             let width = CGFloat(rng.int(in: 180..<760))
             let worker = TranscriptStreamWorker()
-            var shown: [Int: RowLayout] = [:]
+            var shown: [Int: (prepared: TranscriptPreparedRow, width: CGFloat)] = [:]
             let maxStep =
                 if document.utf8.count < 2_000 {
                     rng.pick([3, 16, 40])
@@ -58,36 +59,37 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                         messageID: "m", text: text, isFinished: isFinished, width: width, style: style,
                         codeColors: [:], isDark: true, drawing: nil))
                 for row in result.rows {
-                    let fresh = RowLayoutBuilder.layout(
-                        RowLayoutRequest(rowID: row.layout.rowID, kind: row.kind, key: row.layout.key, style: style))
-                    #expect(row.layout.height == fresh.height, "seed \(seed) step \(step) row \(row.index) height")
-                    if let diff = TranscriptFuzz.difference(row.layout.content, fresh.content) {
+                    let fresh = RowLayoutBuilder.prepare(row.kind, width: width, style: style)
+                    #expect(row.prepared.height == fresh.height, "seed \(seed) step \(step) row \(row.index) height")
+                    if let diff = TranscriptFuzz.difference(row.prepared.content, fresh.content) {
                         Issue.record("seed \(seed) step \(step) row \(row.index) width \(width): \(diff)")
                         return
                     }
                     if let old = shown[row.index] {
-                        checkKeptBands(old: old, new: row.layout, palette: palette, context: "seed \(seed) step \(step)")
+                        checkKeptBands(
+                            old: old.prepared, oldWidth: old.width, new: row.prepared, newWidth: width,
+                            palette: palette, context: "seed \(seed) step \(step)")
                     }
-                    shown[row.index] = row.layout
+                    shown[row.index] = (row.prepared, width)
                 }
             }
         }
     }
 
-    /// Bands a row keeps across `old` -> `new` (as `RowLayer.show` decides)
-    /// must draw the same pixels as the new layout.
-    private func checkKeptBands(old: RowLayout, new: RowLayout, palette: TextPalette, context: String) {
+    private func checkKeptBands(
+        old: TranscriptPreparedRow, oldWidth: CGFloat, new: TranscriptPreparedRow, newWidth: CGFloat,
+        palette: TextPalette, context: String
+    ) {
         func check(
             _ before: RowContentLayout, _ after: RowContentLayout, height: (CGFloat, CGFloat),
             width: (CGFloat, CGFloat), drawsWideBody: Bool
         ) {
-            let unchanged = RowContentDiff.unchangedHeight(before, after)
+            let unchanged = TranscriptRowDiff.unchangedHeight(before, after)
             guard unchanged > 0 else { return }
             let oldBounds = before.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.0, rowHeight: height.0)
             let newBounds = after.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.1, rowHeight: height.1)
-            let oldFrames = Set(RowLayer.bandFrames(in: oldBounds).map { "\($0)" })
-            // A stale band sits immediately above where the change starts.
-            let kept = RowLayer.bandFrames(in: newBounds)
+            let oldFrames = Set(CanvasItemLayer.bandFrames(in: oldBounds).map { "\($0)" })
+            let kept = CanvasItemLayer.bandFrames(in: newBounds)
                 .filter { $0.maxY <= unchanged && oldFrames.contains("\($0)") }
             guard let maxY = kept.map(\.maxY).max() else { return }
             for frame in kept where frame.maxY == maxY {
@@ -97,19 +99,20 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                 #expect(matches, "\(context): kept band \(frame) is stale (unchanged \(unchanged))")
             }
         }
-        let oldWide = old.content.wideBody
-        let newWide = new.content.wideBody
-        // A row switching between drawing its body and handing it to a
-        // scroller redraws every band (`RowLayer.show`'s `sameRow`).
+        let oldWide = old.scrollableRegion
+        let newWide = new.scrollableRegion
         if (oldWide == nil) == (newWide == nil) {
             check(
                 old.content, new.content,
                 height: (old.height, new.height),
-                width: (old.key.width, new.key.width), drawsWideBody: newWide == nil)
+                width: (oldWidth, newWidth), drawsWideBody: newWide == nil)
         }
-        if let oldWide, let newWide {
+        if let oldWide, let newWide,
+            let oldBody = (oldWide.content as? TranscriptPreparedRow)?.content,
+            let newBody = (newWide.content as? TranscriptPreparedRow)?.content
+        {
             check(
-                oldWide.content, newWide.content, height: (oldWide.frame.height, newWide.frame.height),
+                oldBody, newBody, height: (oldWide.frame.height, newWide.frame.height),
                 width: (oldWide.contentWidth, newWide.contentWidth), drawsWideBody: true)
         }
     }

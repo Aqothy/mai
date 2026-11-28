@@ -1,4 +1,5 @@
 #if DEBUG
+import AquaCanvas
 import OSLog
 import SwiftUI
 
@@ -111,7 +112,7 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
             scrollView.hasHorizontalScroller = false
             scrollView.autohidesScrollers = true
             scrollView.drawsBackground = false
-            let document = TranscriptDocumentView(controller: bareController)
+            let document = CanvasDocumentView(controller: bareController.canvas)
             scrollView.documentView = document
             let bareWindow = NSWindow(
                 contentRect: NSRect(origin: .zero, size: targetContent),

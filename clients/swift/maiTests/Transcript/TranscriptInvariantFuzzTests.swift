@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -30,43 +31,41 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 let lines = (0..<rng.int(in: 1..<150)).map { index in
                     "line \(index)" + (wide ? String(repeating: " wide", count: rng.int(in: 0..<250)) : "")
                 }
-                let key = RowLayoutKey(contentVersion: 0, width: CGFloat(rng.int(in: 200..<760)), styleVersion: style.version)
-                let layout = RowLayoutBuilder.layout(
-                    RowLayoutRequest(
-                        rowID: "r", kind: .markdownBlock(.code(language: nil, code: lines.joined(separator: "\n")), .single),
-                        key: key, style: style))
-                let row = RowLayer()
-                let content: RowContentLayout
+                let key = LayoutKey(contentVersion: 0, width: CGFloat(rng.int(in: 200..<760)), styleVersion: style.version)
+                let prepared = RowLayoutBuilder.prepare(
+                    .markdownBlock(.code(language: nil, code: lines.joined(separator: "\n")), .single),
+                    width: key.width, style: style)
+                let row = CanvasItemLayer()
+                let content: any CanvasPreparedItem
                 let size: CGSize
-                if let body = layout.content.wideBody {
+                if let body = prepared.scrollableRegion {
                     content = body.content
                     size = CGSize(width: body.contentWidth, height: body.frame.height)
                 } else {
-                    content = layout.content
-                    size = CGSize(width: key.width, height: layout.height)
+                    content = prepared
+                    size = CGSize(width: key.width, height: prepared.height)
                 }
                 row.frame = CGRect(origin: .zero, size: size)
                 row.show(
-                    rowID: "r", layout: RowLayout(rowID: "r", key: key, height: size.height, content: content),
-                    palette: palette, drawsWideBody: true, scale: 1)
-                let bounds = content.paintedBounds(drawsWideBody: true, rowWidth: size.width, rowHeight: size.height)
+                    itemID: "r", entry: PreparedEntry(itemID: "r", key: key, content: content),
+                    palette: palette, drawsScrollableRegion: true, scale: 1)
+                let bounds = content.paintedBounds(drawsScrollableRegion: true, itemWidth: size.width, itemHeight: size.height)
                 for step in 0..<12 {
                     let rect = CGRect(
                         x: CGFloat(rng.int(in: -500..<Int(size.width) + 500)), y: CGFloat(rng.int(in: -500..<Int(size.height) + 500)),
                         width: CGFloat(rng.int(in: 1..<2_000)), height: CGFloat(rng.int(in: 1..<2_000)))
                     row.drawBands(in: rect, visible: rect)
-                    let bands = row.sublayers?.compactMap { $0 as? RowBandLayer } ?? []
+                    let bands = row.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
                     let context = "iteration \(iteration) step \(step) wide \(wide)"
                     for band in bands {
                         #expect(bounds.contains(band.frame), "\(context): band \(band.frame) outside \(bounds)")
                         #expect(
-                            (band.frame.minX - bounds.minX).truncatingRemainder(dividingBy: RowLayer.bandWidth) == 0,
+                            (band.frame.minX - bounds.minX).truncatingRemainder(dividingBy: CanvasItemLayer.bandWidth) == 0,
                             "\(context)")
                         #expect(
-                            (band.frame.minY - bounds.minY).truncatingRemainder(dividingBy: RowLayer.bandHeight) == 0,
+                            (band.frame.minY - bounds.minY).truncatingRemainder(dividingBy: CanvasItemLayer.bandHeight) == 0,
                             "\(context)")
                     }
-                    // Every point of the request inside the painted bounds has a current band.
                     let covered = rect.intersection(bounds)
                     if !covered.isNull, !covered.isEmpty {
                         for probe in [CGPoint(x: covered.minX, y: covered.minY), CGPoint(x: covered.midX, y: covered.midY),
@@ -78,7 +77,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     }
                     let keep = rect.insetBy(dx: -CGFloat(rng.int(in: 0..<800)), dy: -CGFloat(rng.int(in: 0..<800)))
                     row.releaseBands(outside: keep)
-                    for band in row.sublayers?.compactMap({ $0 as? RowBandLayer }) ?? [] where band.contents != nil {
+                    for band in row.sublayers?.compactMap({ $0 as? CanvasBandLayer }) ?? [] where band.contents != nil {
                         #expect(band.frame.intersects(keep), "\(context): bitmap kept outside \(keep)")
                     }
                 }
@@ -122,7 +121,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
         turns.append(turn(turns.count, state: .running))
         let detail = ThreadFixtures.detail(summary: summary, turns: turns)
         let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         controller.start(store: store, threadID: summary.id)
         var seq = detail.seq
         var nextRef = 100
@@ -207,7 +206,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
     @MainActor @Test(arguments: 0..<2)
     func readingPlaceHoldsUnderRandomOperations(seed: Int) {
         var rng = FuzzRNG(seed: 0xA2C4_0000 &+ UInt64(seed))
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let host = FakeTranscriptHost()
         host.size = CGSize(width: 700, height: CGFloat(rng.int(in: 120..<900)))
         host.controller = controller
@@ -227,12 +226,12 @@ nonisolated struct TranscriptInvariantFuzzTests {
         }
         let (initial, initialHeights) = makeRows(rng.int(in: 1..<80))
         controller.setRows(initial, measuredHeights: initialHeights)
-        controller.alignInitialEndIfPossible()
+        controller.canvas.alignInitialIfPossible()
 
         for step in 0..<(150 * TranscriptFuzz.scale) {
             let following = controller.isFollowing
             let top = host.viewportTop
-            let place = controller.geometry.readingPlace(atViewportTop: top)
+            let place = controller.canvas.layout.readingPlace(atViewportTop: top)
             var isReaderMove = false
             let operation = rng.int(in: 0..<8)
             switch operation {
@@ -257,7 +256,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 controller.replaceRows(controller.rows.count..<controller.rows.count, with: rows, heights: heights)
             case 4:
                 isReaderMove = true
-                host.readerScroll(toTop: CGFloat(rng.int(in: -50..<(Int(controller.geometry.totalHeight) + 50))))
+                host.readerScroll(toTop: CGFloat(rng.int(in: -50..<(Int(controller.canvas.layout.totalHeight) + 50))))
             case 5:
                 isReaderMove = true
                 host.resize(to: CGSize(width: CGFloat(rng.int(in: 300..<1_400)), height: CGFloat(rng.int(in: 100..<1_000))))
@@ -269,18 +268,18 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 controller.updateRows([(last, controller.rows[last])], heights: [controller.rows[last].id: CGFloat(rng.int(in: 1..<2_000))])
             }
             let context = "seed \(seed) step \(step) op \(operation)"
-            let geometry = controller.geometry
+            let geometry = controller.canvas.layout
             #expect(controller.rows.count == geometry.count, "\(context) count")
             #expect(controller.rows.indices.allSatisfy { geometry.index(for: controller.rows[$0].id) == $0 }, "\(context) index")
             #expect(host.documentHeight == geometry.totalHeight, "\(context) document height")
             guard let viewport = host.viewport else { continue }
-            let endTop = controller.endTop(viewport)
+            let endTop = controller.canvas.endTop(viewport)
             let newTop = host.viewportTop
             if !isReaderMove {
                 if following {
                     #expect(newTop == endTop, "\(context): a following reader left the end (\(newTop) vs \(endTop))")
                 } else if let place, let index = geometry.index(for: place.anchorID) {
-                    let expected = min(max(0, geometry.offset(at: index) + min(place.offsetIntoRow, geometry.height(at: index))), endTop)
+                    let expected = min(max(0, geometry.offset(at: index) + min(place.offsetIntoItem, geometry.height(at: index))), endTop)
                     #expect(abs(newTop - expected) < 0.001, "\(context): anchor \(place.anchorID) moved \(newTop) vs \(expected)")
                 }
             }
@@ -291,12 +290,9 @@ nonisolated struct TranscriptInvariantFuzzTests {
 
     // MARK: Compact PreparedText memory footprint
 
-    /// Giant prose rows hold only compact segment widths + line starts
-    /// (~2.5× text bytes, zero glyph/caret copies), so 4 × 200 KB rows stay
-    /// well under 4 MB total instead of the old > 22 MB glyph cache.
     @MainActor @Test func giantSingleLineRowsStayCompactInMemory() async {
         let style = TextStyle.current()
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let host = FakeTranscriptHost()
         host.size = CGSize(width: 800, height: 600)
         host.controller = controller
@@ -308,13 +304,13 @@ nonisolated struct TranscriptInvariantFuzzTests {
         }
         let heights = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, CGFloat(2_000)) })
         controller.setRows(rows, measuredHeights: heights)
-        let key = controller.currentKey(rows[0])
+        let key = controller.canvas.currentKey(forItemAt: 0)
         let built = await Task.detached {
-            rows.map { RowLayoutBuilder.layout(RowLayoutRequest(rowID: $0.id, kind: $0.kind, key: key, style: style)) }
+            rows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
-        for layout in built { controller.storeLayout(layout) }
-        #expect(controller.layouts.count == 4)
-        let bytes = controller.layouts.values.reduce(0) { $0 + $1.content.retainedBytes }
+        for entry in built { controller.canvas.storePreparedItem(entry) }
+        #expect(controller.canvas.preparedItems.count == 4)
+        let bytes = controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes }
         #expect(bytes < 4 << 20, "4 × 200 KB prose layouts used \(bytes) B")
     }
 
@@ -396,10 +392,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 var hasher = Hasher()
                 for row in rows {
                     _ = HeightEstimator.estimate(row.kind, width: 700, style: style)
-                    _ = RowLayoutBuilder.layout(
-                        RowLayoutRequest(
-                            rowID: row.id, kind: row.kind,
-                            key: RowLayoutKey(contentVersion: 0, width: 700, styleVersion: style.version), style: style))
+                    _ = RowLayoutBuilder.prepare(row.kind, width: 700, style: style)
                     _ = RowSelectableText.string(for: row.kind, style: style)
                     hasher.combine(row.kind)
                 }

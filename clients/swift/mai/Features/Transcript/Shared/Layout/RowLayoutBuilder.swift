@@ -1,22 +1,30 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
-/// Lays one row out on any thread (`LayoutQueue`, `TranscriptStreamWorker`, or
-/// synchronous in-frame resize/draw). Pure and thread-safe.
+/// Lays one chat row out on any thread. Pure and thread-safe.
 nonisolated enum RowLayoutBuilder {
-    static func layout(_ request: RowLayoutRequest) -> RowLayout {
-        let style = request.style
-        let width = request.key.width
-        let (height, content) = body(
-            request.kind, width: width, style: style, codeColors: request.codeColors, previous: request.previous)
-        return RowLayout(rowID: request.rowID, key: request.key, height: max(1, ceil(height)), content: content)
+    static func prepare(
+        _ kind: TranscriptRowKind, width: CGFloat, style: TextStyle, codeColors: CodeColors? = nil,
+        previous: (kind: TranscriptRowKind, styleVersion: Int, content: RowContentLayout)? = nil
+    ) -> TranscriptPreparedRow {
+        let (height, content) = body(kind, width: width, style: style, codeColors: codeColors, previous: previous)
+        return TranscriptPreparedRow(height: height, kind: kind, styleVersion: style.version, content: content)
+    }
+
+    static func entry(
+        rowID: String, kind: TranscriptRowKind, key: LayoutKey, style: TextStyle, codeColors: CodeColors? = nil,
+        previous: (kind: TranscriptRowKind, styleVersion: Int, content: RowContentLayout)? = nil
+    ) -> PreparedEntry {
+        let prepared = prepare(kind, width: key.width, style: style, codeColors: codeColors, previous: previous)
+        return PreparedEntry(itemID: rowID, key: key, content: prepared)
     }
 
     private static func body(
         _ kind: TranscriptRowKind, width: CGFloat, style: TextStyle, codeColors: CodeColors?,
-        previous: (kind: TranscriptRowKind, layout: RowLayout)?
+        previous: (kind: TranscriptRowKind, styleVersion: Int, content: RowContentLayout)?
     ) -> (CGFloat, RowContentLayout) {
-        let sameStyle = previous?.layout.key.styleVersion == style.version
+        let sameStyle = previous?.styleVersion == style.version
         let sameKind = sameStyle && previous?.kind == kind
         switch kind {
         case .markdownBlock(let block, let position):
@@ -24,7 +32,7 @@ nonisolated enum RowLayoutBuilder {
             let bottom = position.spacingBelow(style)
             switch block {
             case .code(let language, let code):
-                let prevCode = sameStyle ? previous?.layout.content.codeLayout : nil
+                let prevCode = sameStyle ? previous?.content.codeLayout : nil
                 let display = CodeLayout.displayName(language)
                 let layout: CodeLayout
                 if let prevCode, prevCode.code == code,
@@ -43,7 +51,7 @@ nonisolated enum RowLayoutBuilder {
                 )
             case .table(let table):
                 let prevTable: TableLayout?
-                if sameStyle, case .table(let existing, _) = previous?.layout.content {
+                if sameStyle, case .table(let existing, _) = previous?.content {
                     prevTable = existing
                 } else {
                     prevTable = nil
@@ -59,12 +67,12 @@ nonisolated enum RowLayoutBuilder {
                     .table(layout, frame: CGRect(origin: CGPoint(x: 0, y: top), size: layout.size))
                 )
             default:
-                if sameKind, case .text(let prevText, _) = previous?.layout.content {
+                if sameKind, case .text(let prevText, _) = previous?.content {
                     let layout = prevText.resized(toWidth: width)
                     return (top + layout.size.height + bottom, .text(layout, origin: CGPoint(x: 0, y: top)))
                 }
                 let prevPrepared: PreparedText? =
-                    if sameStyle, case .text(let prevText, _) = previous?.layout.content {
+                    if sameStyle, case .text(let prevText, _) = previous?.content {
                         prevText.prepared
                     } else {
                         nil
@@ -75,11 +83,11 @@ nonisolated enum RowLayoutBuilder {
         case .userMessage(let blocks):
             let inner = max(1, width - 2 * style.bubbleHorizontalPadding)
             let layout: TextLayout
-            if sameKind, case .bubble(let prevText, _, _) = previous?.layout.content {
+            if sameKind, case .bubble(let prevText, _, _) = previous?.content {
                 layout = prevText.resized(toWidth: inner)
             } else {
                 let prevPrepared: PreparedText? =
-                    if sameStyle, case .bubble(let prevText, _, _) = previous?.layout.content {
+                    if sameStyle, case .bubble(let prevText, _, _) = previous?.content {
                         prevText.prepared
                     } else {
                         nil
@@ -101,11 +109,11 @@ nonisolated enum RowLayoutBuilder {
             return (HeightEstimator.estimate(kind, width: width, style: style), .empty)
         case .thought(let blocks):
             let layout: TextLayout
-            if sameKind, case .text(let prevText, _) = previous?.layout.content {
+            if sameKind, case .text(let prevText, _) = previous?.content {
                 layout = prevText.resized(toWidth: width)
             } else {
                 let prevPrepared: PreparedText? =
-                    if sameStyle, case .text(let prevText, _) = previous?.layout.content {
+                    if sameStyle, case .text(let prevText, _) = previous?.content {
                         prevText.prepared
                     } else {
                         nil
@@ -115,7 +123,7 @@ nonisolated enum RowLayoutBuilder {
             return (layout.size.height + 8, .text(layout, origin: CGPoint(x: 0, y: 4)))
         case .activity(let summary):
             let layout: TextLayout
-            if sameKind, case .text(let prevText, _) = previous?.layout.content {
+            if sameKind, case .text(let prevText, _) = previous?.content {
                 layout = prevText.resized(toWidth: width)
             } else {
                 layout = plain(summary, role: .callout, color: .secondary, width: width, style: style)
@@ -123,7 +131,7 @@ nonisolated enum RowLayoutBuilder {
             return (layout.size.height + 8, .text(layout, origin: CGPoint(x: 0, y: 4)))
         case .turnHeader(let header):
             let layout: TextLayout
-            if sameKind, case .header(let prevText, _, _) = previous?.layout.content {
+            if sameKind, case .header(let prevText, _, _) = previous?.content {
                 layout = prevText.resized(toWidth: width)
             } else {
                 let chevron = header.isRunning ? "" : (header.isExpanded ? "  ⌄" : "  ›")
@@ -133,12 +141,12 @@ nonisolated enum RowLayoutBuilder {
             return (dividerY + 1 + 2, .header(layout, origin: CGPoint(x: 0, y: 6), dividerY: dividerY))
         case .turnActions(let turnID, let hasReply):
             return (
-                RowAccessory.size + 6,
+                CanvasAccessory.defaultSize + 6,
                 .actions(turnID: turnID, hasReply: hasReply, origin: CGPoint(x: -4, y: 2))
             )
         case .working(let phrase):
             let layout: TextLayout
-            if sameKind, case .text(let prevText, _) = previous?.layout.content {
+            if sameKind, case .text(let prevText, _) = previous?.content {
                 layout = prevText.resized(toWidth: width)
             } else {
                 layout = plain("✦  " + phrase, role: .callout, color: .secondary, width: width, style: style)
@@ -147,7 +155,7 @@ nonisolated enum RowLayoutBuilder {
         case .notice(let title, let text):
             let inner = max(1, width - 24)
             let layout: TextLayout
-            if sameKind, case .notice(let prevText, _, _) = previous?.layout.content {
+            if sameKind, case .notice(let prevText, _, _) = previous?.content {
                 layout = prevText.resized(toWidth: inner)
             } else {
                 var styled = AttributedTextBuilder.plain(title, role: .callout, color: .primary, bold: true, style: style)

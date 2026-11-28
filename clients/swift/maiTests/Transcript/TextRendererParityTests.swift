@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -34,7 +35,7 @@ struct TextRendererParityTests {
         let font = CTFontCreateUIFontForLanguage(.system, 15, nil) ?? CTFontCreateWithName("Helvetica" as CFString, 15, nil)
         var styled = StyledText()
         styled.paragraphs = [StyledParagraph(start: 0, firstLineIndent: 0, headIndent: 0, spacingBefore: 0, quoteBars: [])]
-        styled.append(text, font: TranscriptFont(font: font), style: TextRunStyle())
+        styled.append(text, font: CanvasFont(font: font), style: TextRunStyle())
         let layout = TextLayoutEngine.layout(styled, width: 2_000, options: .init(lineSpacing: 0))
         let line = try #require(layout.lines.first)
         let scale = 2
@@ -45,7 +46,9 @@ struct TextRendererParityTests {
         let bitmap = try #require(
             BandRasterizer.bitmap(
                 BandRaster(
-                    content: .text(layout, origin: CGPoint(x: 4, y: 4)), palette: palette, drawsWideBody: true,
+                    content: TranscriptPreparedRow(
+                        height: CGFloat(height / scale), content: .text(layout, origin: CGPoint(x: 4, y: 4))),
+                    palette: palette, drawsScrollableRegion: true,
                     rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale), colorSpace: sRGB)))
         let surface = bitmap.surface
@@ -99,7 +102,9 @@ struct TextRendererParityTests {
         let bitmap = try #require(
             BandRasterizer.bitmap(
                 BandRaster(
-                    content: .text(layout.body, origin: CGPoint(x: 4, y: 4)), palette: palette, drawsWideBody: true,
+                    content: TranscriptPreparedRow(
+                        height: CGFloat(height / scale), content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
+                    palette: palette, drawsScrollableRegion: true,
                     rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale), colorSpace: sRGB)))
         let surface = bitmap.surface
@@ -158,7 +163,7 @@ extension TextPalette {
         let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         return TextPalette(
             primary: black, secondary: black, tertiary: black, separator: black, inlineCodeBackground: black,
-            codeBackground: black, codeBorder: black, bubble: black, warning: black, error: black, selection: black,
-            inactiveSelection: black, isDark: false)
+            surfaceBackground: black, surfaceBorder: black, accentSurface: black, warning: black, error: black,
+            selection: black, inactiveSelection: black, isDark: false)
     }
 }

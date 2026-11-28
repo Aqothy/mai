@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import Testing
@@ -136,7 +137,7 @@ struct TranscriptBuilderTests {
         host.size = CGSize(width: 600, height: 600)
         host.controller = controller
         controller.attach(host)
-        controller.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
 
         let userSource = "[ref]: https://example.com/ref\n\nSee [ref] and **bold**."
         let thoughtSource = "Reasoning with *emphasis* and `code`."
@@ -156,17 +157,19 @@ struct TranscriptBuilderTests {
         #expect(!controller.isAwaitingInitialEnd)
         #expect(controller.rows.map(\.id) == ["user|t1|u1", "thought|t1|r1", "t1|a1#0", "t1|a1#1"])
 
-        // User message resolved reference link whole and laid out as a bubble.
         let expectedURL = try #require(URL(string: "https://example.com/ref"))
-        if case .bubble(let userLayout, _, _) = controller.layout(forRowAt: 0)?.content {
+        if let prepared = controller.canvas.preparedEntry(forItemAt: 0)?.content as? TranscriptPreparedRow,
+            case .bubble(let userLayout, _, _) = prepared.content
+        {
             #expect(userLayout.string == "See ref and bold.")
             #expect(userLayout.links == [expectedURL])
         } else {
             Issue.record("expected laid-out user bubble")
         }
 
-        // Reasoning rendered as Markdown with muted secondary color on all runs.
-        if case .text(let thoughtLayout, _) = controller.layout(forRowAt: 1)?.content {
+        if let prepared = controller.canvas.preparedEntry(forItemAt: 1)?.content as? TranscriptPreparedRow,
+            case .text(let thoughtLayout, _) = prepared.content
+        {
             #expect(thoughtLayout.string == "Reasoning with emphasis and code.")
             #expect(thoughtLayout.prepared.runs.allSatisfy { $0.style.color == .secondary })
         } else {

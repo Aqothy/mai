@@ -1,35 +1,24 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import Observation
 
-/// The rows from the store: observes the selected thread, rebuilds rows on
-/// structural changes, and streams live messages once per frame.
+/// Store observation, incremental row rebuilds, and frame-paced live streaming.
 extension TranscriptController {
-    /// Shows `threadID`'s turns from `store`, following its changes.
-    /// Safe to call again (a view appearing again): only the first call
-    /// starts observing.
     func start(store: ThreadStore, threadID: String) {
         guard self.store == nil else { return }
         self.store = store
         self.threadID = threadID
-        openStarted = .now
         if let saved = store.savedTranscriptPlace(for: threadID) {
             restoreSavedPlace(saved)
         }
-        rememberedHeights = store.transcriptMeasuredHeights(for: threadID)
-        observeStore()
-        // Rule 9's readiness waits at most a second; check again then even
-        // if nothing else arrives.
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.05))
-            self?.alignInitialEndIfPossible()
+        if let remembered = store.transcriptMeasuredHeights(for: threadID) {
+            canvas.seedMeasuredSizes(remembered)
         }
+        observeStore()
+        canvas.beginRevealTimeout()
     }
 
-    /// Re-armed after every change: the store publishes structural changes
-    /// (entries, turns), not each streamed chunk. Unchanged prefix turns keep
-    /// their copied `TranscriptTurn`s and built rows so live tool updates stay
-    /// O(changed tail) regardless of chat size.
     private func observeStore() {
         guard let store, let threadID else { return }
         let thread = withObservationTracking {
@@ -72,7 +61,6 @@ extension TranscriptController {
             updateStreams()
             rebuildRows(fromTurnIndex: firstChanged)
         } else {
-            // Copied out so the store's turns are not shared past this call.
             lastSnapshotID = thread.snapshotID
             turns = thread.turns.map(TranscriptTurn.init)
             turnRevisions = thread.turnRevisions
@@ -83,13 +71,11 @@ extension TranscriptController {
         loadOlderTurnsIfNearTop()
     }
 
-    /// Asks the store for the turns before the first loaded one when the
-    /// viewport nears the top: once per loaded history, again after the
-    /// reader leaves the top and returns. They arrive as rows prepended
-    /// above the reader, whose place holds (rule 4).
     func loadOlderTurnsIfNearTop() {
-        guard hasOlderTurns, let store, !isAwaitingInitialEnd, let viewport = lastViewport else { return }
-        guard viewportTop < max(240, viewport.visibleHeight) else {
+        guard hasOlderTurns, let store, !canvas.isAwaitingInitialAlignment, let viewport = canvas.lastViewport else {
+            return
+        }
+        guard canvas.viewportTop < max(240, viewport.visibleHeight) else {
             requestedOlderBefore = nil
             return
         }
@@ -98,43 +84,55 @@ extension TranscriptController {
         Task { await store.loadOlderTurns() }
     }
 
-    /// Builds the rows from the turns and what is parsed or streaming, and
-    /// replaces only the range that changed. When `firstChangedTurn > 0`,
-    /// skips unchanged older turns so live tail updates never scan history.
     func rebuildRows(fromTurnIndex firstChangedTurn: Int = 0) {
         let builder = TranscriptBuilder(
             blocks: { [self] messageID, source in blocks(forMessage: messageID, source: source) },
             metrics: { [self] messageID in streams[messageID]?.metrics ?? parsedMessages[messageID]?.metrics },
             hasStreamedBlocks: { [self] messageID in streams[messageID]?.blocks.isEmpty == false },
             expandedTurnIDs: expandedTurnIDs, workingPhrase: workingPhrase, plan: plan)
-        guard !rows.isEmpty else {
+        let existingCount = canvas.items.count
+        guard existingCount > 0 else {
             setRows(builder.rows(for: turns))
             return
         }
         let startRow: Int
         let replacement: [TranscriptRow]
-        if firstChangedTurn > 0, firstChangedTurn <= turns.count,
-            let lastPrevRow = rows.lastIndex(where: { $0.turnID == turns[firstChangedTurn - 1].id })
-        {
-            startRow = lastPrevRow + 1
-            replacement = builder.rows(
-                for: turns[firstChangedTurn...], hasRunningTurn: turns.contains(where: \.isRunning))
+        if firstChangedTurn > 0, firstChangedTurn <= turns.count {
+            let prevTurnID = turns[firstChangedTurn - 1].id
+            var lastPrevRow: Int?
+            var idx = existingCount - 1
+            while idx >= 0 {
+                if row(at: idx)?.turnID == prevTurnID {
+                    lastPrevRow = idx
+                    break
+                }
+                idx -= 1
+            }
+            if let lastPrevRow {
+                startRow = lastPrevRow + 1
+                replacement = builder.rows(
+                    for: turns[firstChangedTurn...], hasRunningTurn: turns.contains(where: \.isRunning))
+            } else {
+                startRow = 0
+                replacement = builder.rows(for: turns)
+            }
         } else {
             startRow = 0
             replacement = builder.rows(for: turns)
         }
-        let oldCount = rows.count - startRow
+        let oldCount = existingCount - startRow
         let shorter = min(oldCount, replacement.count)
         func same(_ old: Int, _ new: Int) -> Bool {
-            rows[old].id == replacement[new].id && rows[old].kind == replacement[new].kind
+            guard let existing = row(at: old) else { return false }
+            return existing.id == replacement[new].id && existing.kind == replacement[new].kind
         }
         var prefix = 0
         while prefix < shorter, same(startRow + prefix, prefix) { prefix += 1 }
         var suffix = 0
-        while suffix < shorter - prefix, same(rows.count - 1 - suffix, replacement.count - 1 - suffix) { suffix += 1 }
+        while suffix < shorter - prefix, same(existingCount - 1 - suffix, replacement.count - 1 - suffix) { suffix += 1 }
         guard prefix < oldCount || prefix < replacement.count else { return }
         replaceRows(
-            (startRow + prefix)..<(rows.count - suffix),
+            (startRow + prefix)..<(existingCount - suffix),
             with: Array(replacement[prefix..<(replacement.count - suffix)]), heights: [:])
     }
 
@@ -144,15 +142,12 @@ extension TranscriptController {
         return nil
     }
 
-    /// Expands or collapses a finished turn's work (rule 6).
     func toggleExpansion(turnID: String) {
-        noteExpansion()
+        canvas.noteExpansion()
         if expandedTurnIDs.remove(turnID) == nil { expandedTurnIDs.insert(turnID) }
         rebuildRows()
     }
 
-    /// Picks a new verb for the working row when the running turn's latest
-    /// entry changes.
     private func updateWorkingPhrase() {
         guard let turn = turns.last(where: \.isRunning) else { return }
         let key = "\(turn.id)|\(turn.entries.last?.ref ?? "")"
@@ -163,8 +158,6 @@ extension TranscriptController {
 
     // MARK: Streaming
 
-    /// Assistant messages and reasoning entries of the running turn stream;
-    /// a message whose turn ended gets one final parse.
     private func updateStreams() {
         guard let store, let threadID else { return }
         var live: Set<String> = []
@@ -187,7 +180,7 @@ extension TranscriptController {
             finishing.text = nil
             streams[messageID] = finishing
         }
-        updateFrameUpdates()
+        canvas.setNeedsFrameUpdates(!streams.isEmpty)
     }
 
     private static func samePlan(_ lhs: [PlanEntry], _ rhs: [PlanEntry]) -> Bool {
@@ -205,31 +198,26 @@ extension TranscriptController {
         return nil
     }
 
-    func updateFrameUpdates() {
-        host?.setNeedsFrameUpdates(!streams.isEmpty || endJump != nil)
-    }
-
-    /// Once per display frame while a message streams: sends each stream's
-    /// new text to the worker, one update in flight per stream.
-    func frameDidTick() {
-        if endJump != nil { stepEndJump() }
-        guard columnWidth > 0 else { return }
-        let reducesMotion = TranscriptMotion.isReduced
+    func streamFrameDidTick() {
+        guard canvas.columnWidth > 0 else { return }
+        let reducesMotion = CanvasMotion.isReduced
         for (messageID, var stream) in streams where !stream.isInFlight {
             let text = stream.currentText
             guard stream.isFinishing || stream.releasedLength < text.utf8.count else { continue }
             let shown = stream.releasedLength
-            let released = String(stream.release(text, reducesMotion: reducesMotion || isAwaitingInitialEnd))
+            let released = String(stream.release(text, reducesMotion: reducesMotion || canvas.isAwaitingInitialAlignment))
             guard stream.isFinishing || stream.releasedLength > shown else { continue }
             stream.isInFlight = true
             streams[messageID] = stream
-            let drawing = palette.map { palette in
+            let drawing = canvas.palette.map { palette in
                 DrawnBands.Drawing(
-                    palette: palette, scale: host?.scale ?? 2, colorSpace: host?.colorSpace ?? RowLayer.colorSpace)
+                    palette: palette, scale: canvas.host?.scale ?? 2,
+                    colorSpace: canvas.host?.colorSpace ?? CanvasItemLayer.colorSpace)
             }
             let update = TranscriptStreamWorker.Update(
                 messageID: messageID, kind: stream.kind, text: released, isFinished: stream.isFinishing,
-                width: columnWidth, style: style, codeColors: [:], isDark: palette?.isDark, drawing: drawing)
+                width: canvas.columnWidth, style: canvas.style, codeColors: [:], isDark: canvas.palette?.isDark,
+                drawing: drawing)
             let worker = streamWorker
             Task { [weak self] in
                 let result = await worker.run(update)
@@ -239,18 +227,18 @@ extension TranscriptController {
     }
 
     private func applyStream(_ result: TranscriptStreamWorker.Result) {
-        updating { applyStreamResult(result) }
+        canvas.updating { applyStreamResult(result) }
     }
 
     private func applyStreamResult(_ result: TranscriptStreamWorker.Result) {
         guard var stream = streams[result.messageID] else { return }
-        pauseBackfillBriefly(rebuildAfter: false)
+        canvas.pauseBackfillBriefly(rebuildAfter: false)
         stream.isInFlight = false
         if result.isFinished {
             streams[result.messageID] = nil
             cacheParsedMessage(
                 id: result.messageID, source: stream.entryText, blocks: result.blocks, metrics: result.metrics)
-            updateFrameUpdates()
+            canvas.setNeedsFrameUpdates(!streams.isEmpty)
         } else {
             guard result.textLength >= stream.shownLength else {
                 streams[result.messageID] = stream
@@ -264,9 +252,6 @@ extension TranscriptController {
         applyStreamRows(result)
     }
 
-    /// Puts a stream result's blocks into the message's rows: in place when
-    /// only content changed (the tail growing), as one structural change
-    /// when blocks were added.
     private func applyStreamRows(_ result: TranscriptStreamWorker.Result) {
         let messageID = result.messageID
         let parts = messageID.split(separator: "|", maxSplits: 1)
@@ -274,16 +259,18 @@ extension TranscriptController {
         let parsedRef = parts.count > 1 ? String(parts[1]) : messageID
         let message = TranscriptMessage(kind: result.kind, turnID: parsedTurnID, ref: parsedRef)
         let firstID = message.parsedRowID(at: 0)
-        // The message's rows are contiguous from its first block.
+
         var existing: [Int] = []
-        if let first = geometry.index(for: firstID) {
+        if let first = canvas.layout.index(for: firstID) {
             var index = first
-            while index < rows.count, rows[index].sourceID == messageID, rows[index].role == message.role {
+            while index < canvas.items.count, let existingRow = row(at: index),
+                existingRow.sourceID == messageID, existingRow.role == message.role
+            {
                 existing.append(index)
                 index += 1
             }
         }
-        let turnID = existing.first.flatMap { rows[$0].turnID } ?? (parsedTurnID.isEmpty ? nil : parsedTurnID)
+        let turnID = existing.first.flatMap { row(at: $0)?.turnID } ?? (parsedTurnID.isEmpty ? nil : parsedTurnID)
         let expectedRowCount =
             if result.blocks.isEmpty {
                 0
@@ -294,23 +281,18 @@ extension TranscriptController {
             }
         let selectionFollows = selectionEnd(atEndOf: existing)
         let selectionTouchesStream: Bool = {
-            guard let ordered = orderedSelection(), let first = existing.first, let last = existing.last else {
+            guard let ordered = canvas.orderedSelection(), let first = existing.first, let last = existing.last else {
                 return false
             }
             return ordered.start.index <= last && ordered.end.index >= first
         }()
-        if selectionTouchesStream { host?.selectedTextWillChange() }
-        // Laid out at a width or text size the column no longer has (a resize
-        // or Dynamic Type change meanwhile): the rows still change, their
-        // layouts come from the layout queue.
-        let laidOut = result.width == columnWidth && result.styleVersion == style.version ? result.rows : []
+        if selectionTouchesStream { canvas.host?.selectedTextWillChange() }
+
+        let laidOut = result.width == canvas.columnWidth && result.styleVersion == canvas.style.version ? result.rows : []
         var heights: [String: CGFloat] = [:]
-        // O(changed) fast path when the block count did not change: construct
-        // only the changed tail rows instead of rebuilding all N rows on every
-        // stream frame (`OPTIMIZATIONS.md`).
         let sameCountAndIDs =
             existing.count == expectedRowCount
-            && (existing.isEmpty || rows[existing[existing.count - 1]].id == message.parsedRowID(at: existing.count - 1))
+            && (existing.isEmpty || canvas.items[existing[existing.count - 1]].id == message.parsedRowID(at: existing.count - 1))
         let lastRowID: String?
         if sameCountAndIDs, !existing.isEmpty {
             var changed: [(Int, TranscriptRow)] = []
@@ -325,8 +307,8 @@ extension TranscriptController {
             }
             for row in laidOut where row.index < existing.count {
                 let id = message.parsedRowID(at: row.index)
-                heights[id] = row.layout.height
-                measuredRowHeights[id] = row.layout.height
+                heights[id] = row.prepared.height
+                canvas.measuredItemHeights[id] = row.prepared.height
             }
             updateRows(changed, heights: heights)
             lastRowID = message.parsedRowID(at: existing.count - 1)
@@ -335,58 +317,55 @@ extension TranscriptController {
             let newRows = kinds.enumerated().map { index, kind in
                 let rowMetrics = index < result.metrics.count ? result.metrics[index] : nil
                 return TranscriptRow(
-                    id: message.parsedRowID(at: index), sourceID: messageID,
-                    kind: kind,
+                    id: message.parsedRowID(at: index), sourceID: messageID, kind: kind,
                     messageID: message.messageID, role: message.role, turnID: turnID, metrics: rowMetrics)
             }
             for row in laidOut where row.index < newRows.count && newRows[row.index].kind == row.kind {
-                heights[newRows[row.index].id] = row.layout.height
-                measuredRowHeights[newRows[row.index].id] = row.layout.height
+                heights[newRows[row.index].id] = row.prepared.height
+                canvas.measuredItemHeights[newRows[row.index].id] = row.prepared.height
             }
             if let first = existing.first, let last = existing.last {
-                replaceRows(first..<(last + 1), with: newRows, heights: heights)
+                replaceRows(first..<(last + 1), with: newRows, heights: heights, shouldSchedule: false)
             } else {
                 rebuildRows()
                 setHeights(heights)
             }
             lastRowID = newRows.last?.id
         }
-        if laidOut.isEmpty, !result.rows.isEmpty { scheduleWork() }
         for row in laidOut where row.index < expectedRowCount {
             let id = message.parsedRowID(at: row.index)
-            guard let rowIndex = geometry.index(for: id), rows[rowIndex].kind == row.kind else { continue }
-            let key = currentKey(rows[rowIndex])
-            let layout = RowLayout(rowID: id, key: key, height: row.layout.height, content: row.layout.content)
-            storeLayout(layout)
-            if let drawn = row.drawn { preDrawnBands[id] = (layout, drawn) }
+            guard let rowIndex = canvas.layout.index(for: id), self.row(at: rowIndex)?.kind == row.kind else { continue }
+            let key = canvas.currentKey(forItemAt: rowIndex)
+            let entry = PreparedEntry(itemID: id, key: key, content: row.prepared)
+            canvas.storePreparedItem(entry)
+            if let drawn = row.drawn { canvas.setPreDrawnBands(drawn, for: entry) }
         }
-        if isAwaitingInitialEnd { alignInitialEndIfPossible() }
+        if !sameCountAndIDs || (laidOut.isEmpty && !result.rows.isEmpty) {
+            canvas.scheduleWork()
+        }
+        if canvas.isAwaitingInitialAlignment { canvas.alignInitialIfPossible() }
         var selectionGrew = false
-        if let selectionFollows, let lastID = lastRowID, let index = geometry.index(for: lastID),
-            let length = selectableLength(ofRowAt: index), var selection
+        if let selectionFollows, let lastID = lastRowID, let index = canvas.layout.index(for: lastID),
+            let length = canvas.selectableLength(ofItemAt: index), var selection = canvas.selection
         {
-            // A selection that reached the streamed text's end grows with
-            // it, as text selected to the end of a page does in a browser.
-            let end = TextPosition(rowID: lastID, offset: length)
+            let end = TextPosition(itemID: lastID, offset: length)
             if selectionFollows == .anchor { selection.anchor = end } else { selection.focus = end }
-            self.selection = selection
+            canvas.selection = selection
             selectionGrew = true
         }
-        if selectionTouchesStream { host?.selectedTextDidChange() }
-        if selectionGrew { host?.setNeedsSelectionDisplay() }
-        host?.setNeedsRowPlacement()
+        if selectionTouchesStream { canvas.host?.selectedTextDidChange() }
+        if selectionGrew { canvas.host?.setNeedsSelectionDisplay() }
+        canvas.host?.setNeedsItemPlacement()
     }
 
     private enum SelectionEnd { case anchor, focus }
 
-    /// Which end of the selection, if any, sits at the end of the text of
-    /// the rows at `indices` (a streamed message's).
     private func selectionEnd(atEndOf indices: [Int]) -> SelectionEnd? {
-        guard let selection, !selection.isEmpty, let last = indices.last,
-            let length = selectableLength(ofRowAt: last)
+        guard let selection = canvas.selection, !selection.isEmpty, let last = indices.last,
+            let length = canvas.selectableLength(ofItemAt: last)
         else { return nil }
-        let end = TextPosition(rowID: rows[last].id, offset: length)
-        guard let ordered = orderedSelection(), ordered.end.index == last, ordered.end.offset == length else {
+        let end = TextPosition(itemID: canvas.items[last].id, offset: length)
+        guard let ordered = canvas.orderedSelection(), ordered.end.index == last, ordered.end.offset == length else {
             return nil
         }
         return selection.focus == end ? .focus : .anchor

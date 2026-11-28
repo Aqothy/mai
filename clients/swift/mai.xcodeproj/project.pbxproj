@@ -6,6 +6,10 @@
 	objectVersion = 90;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		F366980530BA4B8000631DAE /* AquaCanvas in Frameworks */ = {isa = PBXBuildFile; productRef = F366980430BA4B8000631DAE /* AquaCanvas */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		F3C108D3300EB34000EF5F93 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -55,6 +59,7 @@
 		000000000000000130000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				F366980530BA4B8000631DAE /* AquaCanvas in Frameworks */,
 			);
 		};
 		F3C108CC300EB34000EF5F93 /* Frameworks */ = {
@@ -101,6 +106,9 @@
 				000000000000000000000010 /* mai */,
 			);
 			name = mai;
+			packageProductDependencies = (
+				F366980430BA4B8000631DAE /* AquaCanvas */,
+			);
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* mai.app */;
 			productType = "com.apple.product-type.application";
@@ -155,6 +163,7 @@
 			mainGroup = 000000000000000000000001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				F366980330BA4B8000631DAE /* XCLocalSwiftPackageReference "../../../AquaCanvas" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 000000000000000000000020 /* Products */;
@@ -689,6 +698,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		F366980330BA4B8000631DAE /* XCLocalSwiftPackageReference "../../../AquaCanvas" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../../AquaCanvas;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F366980430BA4B8000631DAE /* AquaCanvas */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AquaCanvas;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 000000000000000000000000 /* Project object */;
 }

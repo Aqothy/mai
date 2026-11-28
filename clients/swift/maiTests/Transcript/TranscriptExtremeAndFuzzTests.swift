@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -71,36 +72,35 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         // 100 KB single minified JSON line inside a code block.
         let unit = #"{"id":12345,"name":"transcript-engine","ok":true},"#
         let longLine = "[" + String(repeating: unit, count: 100_000 / unit.utf8.count) + "]"
-        let key = RowLayoutKey(contentVersion: 0, width: 700, styleVersion: style.version)
-        let layout = await Task.detached {
-            RowLayoutBuilder.layout(
-                RowLayoutRequest(
-                    rowID: "wide-code",
-                    kind: .markdownBlock(.code(language: "json", code: longLine), .single),
-                    key: key, style: style))
+        let key = LayoutKey(contentVersion: 0, width: 700, styleVersion: style.version)
+        let entry = await Task.detached {
+            RowLayoutBuilder.entry(
+                rowID: "wide-code",
+                kind: .markdownBlock(.code(language: "json", code: longLine), .single),
+                key: key, style: style)
         }.value
-        guard let wide = layout.content.wideBody else {
+        guard let wide = (entry.content as? TranscriptPreparedRow)?.scrollableRegion else {
             Issue.record("expected wideBody for 100 KB single code line")
             return
         }
         #expect(wide.contentWidth > 100_000)
 
         let palette = TextPalette.resolveForTests
-        let rowLayer = RowLayer()
+        let rowLayer = CanvasItemLayer()
         rowLayer.frame = CGRect(x: 0, y: 0, width: wide.contentWidth, height: wide.frame.height)
         rowLayer.show(
-            rowID: "wide-code",
-            layout: RowLayout(rowID: "wide-code", key: key, height: wide.frame.height, content: wide.content),
-            palette: palette, drawsWideBody: true, scale: 2)
+            itemID: "wide-code",
+            entry: PreparedEntry(itemID: "wide-code", key: key, content: wide.content),
+            palette: palette, drawsScrollableRegion: true, scale: 2)
 
         // Draw only a viewport window at x = 50,000 (simulating scrolled-right wide code).
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
         rowLayer.drawBands(in: drawRect, visible: drawRect)
-        let mountedBands = rowLayer.sublayers?.compactMap { $0 as? RowBandLayer } ?? []
+        let mountedBands = rowLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect((2...4).contains(mountedBands.count))
         for band in mountedBands {
-            #expect(band.frame.width <= RowLayer.bandWidth)
-            #expect(band.frame.height <= RowLayer.bandHeight)
+            #expect(band.frame.width <= CanvasItemLayer.bandWidth)
+            #expect(band.frame.height <= CanvasItemLayer.bandHeight)
             guard let surface = band.contents as? IOSurface else {
                 Issue.record("expected non-nil IOSurface for wide tile \(band.frame)")
                 continue
@@ -112,16 +112,16 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         // Scrolling far away releases old tiles cleanly.
         let farRect = CGRect(x: 0, y: 0, width: 768, height: wide.frame.height)
         rowLayer.releaseBands(outside: farRect)
-        let afterRelease = rowLayer.sublayers?.compactMap { $0 as? RowBandLayer } ?? []
+        let afterRelease = rowLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(afterRelease.isEmpty)
 
         // Streaming DrawnBands pre-draw must also stay bounded to leftmost 2 columns.
         let streamed = DrawnBands.draw(
-            layout, after: nil, palette: palette, scale: 2, colorSpace: RowLayer.colorSpace)
-        #expect(!streamed.wideBands.isEmpty)
-        #expect(streamed.wideBands.count <= 2)
-        for item in streamed.wideBands {
-            #expect(item.frame.width <= RowLayer.bandWidth)
+            entry, after: nil, palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
+        #expect(!streamed.regionBands.isEmpty)
+        #expect(streamed.regionBands.count <= 2)
+        for item in streamed.regionBands {
+            #expect(item.frame.width <= CanvasItemLayer.bandWidth)
             #expect(item.bitmap != nil)
             if let surface = item.bitmap?.surface {
                 #expect(surface.allocationSize <= 16 * 1024 * 1024)
@@ -140,7 +140,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             let w = Int(ceil(tile.width))
             let h = Int(ceil(tile.height))
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
-            let space = RowLayer.colorSpace
+            let space = CanvasItemLayer.colorSpace
             let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             pixels.withUnsafeMutableBytes { buf in
                 guard let ctx = CGContext(
@@ -185,25 +185,25 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(wideLayout.gridSize.width > 10_000)
 
         let palette = await TextPalette.resolveForTests
-        let tile = CGRect(x: 3_072, y: 0, width: RowLayer.bandWidth, height: min(RowLayer.bandHeight, wideLayout.gridSize.height))
+        let tile = CGRect(x: 3_072, y: 0, width: CanvasItemLayer.bandWidth, height: min(CanvasItemLayer.bandHeight, wideLayout.gridSize.height))
         let bitmap = BandRasterizer.bitmap(
             BandRaster(
-                content: .tableBody(wideLayout), palette: palette, drawsWideBody: true, rect: tile, scale: 2,
-                colorSpace: RowLayer.colorSpace))
+                content: TranscriptPreparedRow(height: wideLayout.gridSize.height, content: .tableBody(wideLayout)),
+                palette: palette, drawsScrollableRegion: true, rect: tile, scale: 2,
+                colorSpace: CanvasItemLayer.colorSpace))
         #expect(bitmap != nil)
         if let surface = bitmap?.surface {
             #expect(surface.allocationSize <= 16 * 1024 * 1024)
         }
     }
 
-    // MARK: 3. Compact PreparedText Memory Footprint (`REDESIGN.md §4, §8`)
+    // MARK: 3. Compact PreparedText Memory Footprint
 
     @MainActor @Test func wideCodeBlocksAndProseStayCompactWithoutEviction() async {
         let style = TextStyle.current()
-        let key = RowLayoutKey(contentVersion: 0, width: 600, styleVersion: style.version)
-        let controller = TranscriptController(configuration: .testing)
+        let key = LayoutKey(contentVersion: 0, width: 600, styleVersion: style.version)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
 
-        // 16 × 35 KB wide code blocks stay well under 1 MB total (no glyph copies).
         let chunk = (0..<200).map { "let line\($0) = " + String(repeating: "x", count: 160) }.joined(separator: "\n")
         let wideRows = (0..<16).map { index in
             TranscriptRow(
@@ -213,14 +213,12 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         controller.setRows(wideRows)
         let codeLayouts = await Task.detached {
-            wideRows.map { RowLayoutBuilder.layout(RowLayoutRequest(rowID: $0.id, kind: $0.kind, key: key, style: style)) }
+            wideRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
-        for layout in codeLayouts { controller.storeLayout(layout) }
-        #expect(controller.layouts.values.reduce(0) { $0 + $1.content.retainedBytes } < 1_024_000)
+        for layout in codeLayouts { controller.canvas.storePreparedItem(layout) }
+        #expect(controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes } < 1_024_000)
 
-        // 40 × 12 KB prose rows hold compact segment + line geometry (< 3 MB total,
-        // ~7× smaller than the old 12+ MB glyph-copying layout cache).
-        let proseController = TranscriptController(configuration: .testing)
+        let proseController = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let bigProse = String(repeating: "memory budget check ", count: 600)
         let proseRows = (0..<40).map { index in
             TranscriptRow(
@@ -230,14 +228,14 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         proseController.setRows(proseRows)
         let proseLayouts = await Task.detached {
-            proseRows.map { RowLayoutBuilder.layout(RowLayoutRequest(rowID: $0.id, kind: $0.kind, key: key, style: style)) }
+            proseRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
-        for layout in proseLayouts { proseController.storeLayout(layout) }
-        #expect(proseController.layouts.count == 40)
-        #expect(proseController.layouts.values.reduce(0) { $0 + $1.content.retainedBytes } < 4 << 20)
+        for layout in proseLayouts { proseController.canvas.storePreparedItem(layout) }
+        #expect(proseController.canvas.preparedItems.count == 40)
+        #expect(proseController.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes } < 4 << 20)
     }
 
-    // MARK: 4. Exact Geometry Backfill for 2,000-Block Messages (`REDESIGN.md §4.6, §7 R3`)
+    // MARK: 4. Exact Geometry Backfill for 2,000-Block Messages
 
     @MainActor @Test func messageWith2000BlocksParsesAndBackfillsExactGeometry() async throws {
         let source = (0..<2_000).map { "Paragraph number \($0) with enough words to measure." }.joined(separator: "\n\n")
@@ -246,7 +244,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         host.size = CGSize(width: 600, height: 400)
         host.controller = controller
         controller.attach(host)
-        controller.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
 
         let pending = TranscriptMessage(kind: .assistant, turnID: "t1", ref: "big").pendingRow(source: source)
         controller.setRows([pending])
@@ -256,8 +254,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         #expect(!controller.isAwaitingInitialEnd)
         #expect(controller.rows.count == 2_000)
-        // R3 parses and lays out all 2,000 blocks in one hop for exact geometry.
-        #expect(controller.layouts.count == 2_000)
+        #expect(controller.canvas.preparedItems.count == 2_000)
     }
 
     // MARK: 5. 5 MB Multi-Turn Chat + 200 Live Tool Updates
@@ -289,7 +286,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
 
         var detail = ThreadFixtures.detail(summary: summary, turns: turns)
         let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let host = FakeTranscriptHost()
         host.size = CGSize(width: 600, height: 400)
         host.controller = controller
@@ -323,7 +320,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
 
     @Test func geometryAndReadingPlaceInvariantFuzzer() {
         var rng = FuzzRNG(seed: 0x1E6E_D115_7000_0001)
-        var geometry = TranscriptGeometry()
+        var geometry = ListLayout()
         var modelIDs: [String] = []
         var modelSources: [String] = []
         var modelHeights: [CGFloat] = []
@@ -334,19 +331,17 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             return "r\(nextID)"
         }
 
-        // Seed 60 rows.
         for i in 0..<60 {
             let id = makeID()
             modelIDs.append(id)
             modelSources.append("src-\(i / 3)")
             modelHeights.append(CGFloat(rng.int(in: 12..<240)))
         }
-        geometry.replace(ids: modelIDs, sources: modelSources) { modelHeights[$0] }
+        geometry.replace(ids: modelIDs, groups: modelSources) { modelHeights[$0] }
 
         for step in 0..<400 {
             let op = rng.int(in: 0..<3)
             if op == 0, !modelIDs.isEmpty {
-                // Random height updates.
                 var updates: [String: CGFloat] = [:]
                 for _ in 0..<rng.int(in: 1..<6) {
                     let idx = rng.int(in: 0..<modelIDs.count)
@@ -360,11 +355,10 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                 if let place, let resolved = geometry.offset(for: place),
                     let anchorIdx = geometry.index(for: place.anchorID)
                 {
-                    let expected = geometry.offset(at: anchorIdx) + min(place.offsetIntoRow, geometry.height(at: anchorIdx))
+                    let expected = geometry.offset(at: anchorIdx) + min(place.offsetIntoItem, geometry.height(at: anchorIdx))
                     #expect(resolved == expected, "step \(step) height anchor drift")
                 }
             } else {
-                // Random range replacement (insert, grow, shrink, delete).
                 let start = modelIDs.isEmpty ? 0 : rng.int(in: 0..<(modelIDs.count + 1))
                 let maxRemove = min(6, modelIDs.count - start)
                 let removeCount = maxRemove > 0 ? rng.int(in: 0..<(maxRemove + 1)) : 0
@@ -382,15 +376,13 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                 modelIDs.replaceSubrange(range, with: newIDs)
                 modelSources.replaceSubrange(range, with: newSources)
                 modelHeights.replaceSubrange(range, with: newHeights)
-                geometry.replaceRows(range, ids: newIDs, sources: newSources, heights: newHeights)
+                geometry.replaceItems(range, ids: newIDs, groups: newSources, heights: newHeights)
 
-                // Fast zero-COW ReadingPlace must agree 100% with full fallback ReadingPlace!
                 #expect(
                     fastPlace.flatMap(geometry.offset(for:)) == fullPlace.flatMap(geometry.offset(for:)),
                     "step \(step) fast vs full ReadingPlace mismatch")
             }
 
-            // Full structural invariant oracle after every single mutation.
             verifyGeometryInvariants(geometry, ids: modelIDs, heights: modelHeights, step: step)
         }
     }
@@ -448,7 +440,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     }
 
     private func verifyGeometryInvariants(
-        _ geometry: TranscriptGeometry, ids: [String], heights: [CGFloat], step: Int
+        _ geometry: ListLayout, ids: [String], heights: [CGFloat], step: Int
     ) {
         #expect(geometry.count == ids.count, "step \(step) count")
         var running: CGFloat = 0
@@ -471,9 +463,8 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let style = await TextStyle.current()
         let source = "Check **bold**, *italic*, `code`, and [link](https://example.com)."
         let blocks = MarkdownPlanner.blocks(from: source)
-        let key = RowLayoutKey(contentVersion: 0, width: 728, styleVersion: style.version)
         for kind in [TranscriptRowKind.userMessage(blocks), TranscriptRowKind.thought(blocks)] {
-            let laidOut = RowLayoutBuilder.layout(RowLayoutRequest(rowID: "u", kind: kind, key: key, style: style))
+            let laidOut = RowLayoutBuilder.prepare(kind, width: 728, style: style)
             let fallback = RowSelectableText.string(for: kind, style: style)
             #expect(fallback == laidOut.content.selectableString)
             #expect(fallback == "Check bold, italic, code, and link.")
@@ -483,30 +474,29 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     @MainActor @Test func replaceRowsReestimatesHeightWhenRowKindChanges() {
         let bigCode = (0..<1_000).map { "line \($0)" }.joined(separator: "\n")
         let block = MarkdownBlock.code(language: "txt", code: bigCode)
-        let controller = TranscriptController(configuration: .testing)
-        controller.columnWidth = 728
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+        controller.canvas.columnWidth = 728
         let initialRow = TranscriptRow(
             id: "t|m#0", sourceID: "t|m", kind: .markdownBlock(block, .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.setRows([initialRow], measuredHeights: ["t|m#0": 18_000])
-        #expect(controller.geometry.height(at: 0) == 18_000)
+        #expect(controller.canvas.layout.height(at: 0) == 18_000)
 
         let shortRow = TranscriptRow(
             id: "t|m#0", sourceID: "t|m",
             kind: .markdownBlock(.paragraph([MarkdownInline(text: "short")]), .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.replaceRows(0..<1, with: [shortRow], heights: [:])
-        #expect(controller.geometry.height(at: 0) < 5_000)
+        #expect(controller.canvas.layout.height(at: 0) < 5_000)
     }
 
     @MainActor @Test func parsedMessageEvictionRetainsMessagesVisibleViaLaterBlock() {
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let host = FakeTranscriptHost()
         host.size = CGSize(width: 800, height: 600)
         host.controller = controller
         controller.attach(host)
 
-        // Build 18 parsed messages (~1 MB each = 18 MB > 16 MB cap).
         let bigBlock = MarkdownBlock.paragraph([MarkdownInline(text: "hello", style: [])])
         let megabyte = String(repeating: "a", count: 1_048_576)
         var rows: [TranscriptRow] = []
@@ -520,14 +510,11 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                     TranscriptRow(
                         id: rowID, sourceID: id, kind: .markdownBlock(bigBlock, .single),
                         messageID: id, role: .assistant, turnID: "t"))
-                // m0#0 sits at y = 0..100 (well above keptWindow 3900...6900),
-                // m0#1 bridges 100..5100, and m0#2 sits squarely in the viewport (5100..5200).
                 heights[rowID] = (i == 0 && b == 1) ? 5_000 : 100
             }
         }
         controller.setRows(rows, measuredHeights: heights)
-        // Reveal initial end, then scroll so m0#2 is visible while m0#0 is 3,800 pt above keptWindow.
-        controller.alignInitialEndIfPossible()
+        controller.canvas.alignInitialIfPossible()
         host.readerScroll(toTop: 5_100)
 
         for i in 0..<18 {
@@ -543,7 +530,6 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let layout = TextLayoutEngine.layout(
             styled, width: 728, options: .init(lineSpacing: style.lineSpacing))
 
-        // Reference unsliced CoreText line count & break offsets.
         let ns = styled.text as NSString
         let typesetter = CTTypesetterCreateWithAttributedString(
             StyledText.attributedSlice(of: ns, range: 0..<ns.length, runs: styled.runs))
@@ -564,23 +550,25 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let style = await TextStyle.current()
         let wideLine = String(repeating: "W", count: 160)
         let narrowerLine = String(repeating: "W", count: 130)
-        let key1 = RowLayoutKey(contentVersion: 1, width: 728, styleVersion: style.version)
-        let key2 = RowLayoutKey(contentVersion: 2, width: 728, styleVersion: style.version)
-        let l1 = RowLayoutBuilder.layout(
-            RowLayoutRequest(rowID: "c", kind: .markdownBlock(.code(language: nil, code: wideLine), .single), key: key1, style: style))
-        let l2 = RowLayoutBuilder.layout(
-            RowLayoutRequest(rowID: "c", kind: .markdownBlock(.code(language: nil, code: narrowerLine), .single), key: key2, style: style))
-        guard let b1 = l1.content.wideBody, let b2 = l2.content.wideBody else {
+        let key1 = LayoutKey(contentVersion: 1, width: 728, styleVersion: style.version)
+        let key2 = LayoutKey(contentVersion: 2, width: 728, styleVersion: style.version)
+        let l1 = RowLayoutBuilder.entry(
+            rowID: "c", kind: .markdownBlock(.code(language: nil, code: wideLine), .single), key: key1, style: style)
+        let l2 = RowLayoutBuilder.entry(
+            rowID: "c", kind: .markdownBlock(.code(language: nil, code: narrowerLine), .single), key: key2, style: style)
+        guard let b1 = (l1.content as? TranscriptPreparedRow)?.scrollableRegion,
+            let b2 = (l2.content as? TranscriptPreparedRow)?.scrollableRegion
+        else {
             Issue.record("Expected wide bodies")
             return
         }
-        #expect(b1.contentWidth > RowLayer.bandWidth)
-        #expect(b2.contentWidth > RowLayer.bandWidth)
+        #expect(b1.contentWidth > CanvasItemLayer.bandWidth)
+        #expect(b2.contentWidth > CanvasItemLayer.bandWidth)
         #expect(b2.contentWidth < b1.contentWidth)
         let palette = await TextPalette.resolveForTests
-        let drawn = DrawnBands.draw(l2, after: l1, palette: palette, scale: 2, colorSpace: RowLayer.colorSpace)
+        let drawn = DrawnBands.draw(l2, after: l1, palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         let shrunkCol1Frame = CGRect(
-            x: RowLayer.bandWidth, y: 0, width: b2.contentWidth - RowLayer.bandWidth, height: b2.frame.height)
-        #expect(drawn.wideBands.contains { $0.frame == shrunkCol1Frame })
+            x: CanvasItemLayer.bandWidth, y: 0, width: b2.contentWidth - CanvasItemLayer.bandWidth, height: b2.frame.height)
+        #expect(drawn.regionBands.contains { $0.frame == shrunkCol1Frame })
     }
 }

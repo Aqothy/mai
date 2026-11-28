@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import CoreText
 import Foundation
@@ -75,7 +76,7 @@ struct TranscriptVirtualCodeTests {
         var unchanged: CGFloat = 0
         for _ in 0..<5 {
             let start = ContinuousClock.now
-            unchanged = RowContentDiff.unchangedHeight(old, new)
+            unchanged = TranscriptRowDiff.unchangedHeight(old, new)
             times.append(Self.milliseconds(start.duration(to: .now)))
         }
         let median = times.sorted()[2]

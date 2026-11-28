@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import Testing
@@ -56,35 +57,38 @@ struct TranscriptSelectionFuzzTests {
         var rng = FuzzRNG(seed: seed)
         let style = self.style
         for iteration in 0..<(2 * TranscriptFuzz.scale) {
-            let controller = TranscriptController(configuration: .testing)
-            controller.columnWidth = CGFloat(rng.int(in: 200..<700))
+            let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+            let colWidth = CGFloat(rng.int(in: 200..<700))
+            controller.canvas.columnWidth = colWidth
             let rows = randomRows(&rng, tokens: tokens)
             controller.setRows(rows)
-            // Some rows laid out, some not: offsets must agree either way.
-            let requests = controller.rows.filter { _ in rng.chance(70) }.map { controller.request($0) }
-            let laidOut = await Task.detached { requests.map(RowLayoutBuilder.layout) }.value
+            let chosen: [(index: Int, row: TranscriptRow, key: LayoutKey)] = controller.rows.enumerated().compactMap {
+                rng.chance(70) ? ($0.offset, $0.element, controller.canvas.currentKey(forItemAt: $0.offset)) : nil
+            }
+            let laidOut = await Task.detached {
+                chosen.map { ($0.row, RowLayoutBuilder.entry(rowID: $0.row.id, kind: $0.row.kind, key: $0.key, style: style)) }
+            }.value
             var heights: [String: CGFloat] = [:]
-            for (request, layout) in zip(requests, laidOut) {
-                controller.storeLayout(layout)
-                heights[layout.rowID] = layout.height
-                if request.kind.isSelectable {
+            for (row, entry) in laidOut {
+                controller.canvas.storePreparedItem(entry)
+                heights[entry.itemID] = entry.height
+                if row.kind.isSelectable, let prepared = entry.content as? TranscriptPreparedRow {
                     #expect(
-                        layout.content.selectableString == RowSelectableText.string(for: request.kind, style: style),
-                        "seed \(seed) iteration \(iteration): \(layout.rowID) text differs without its layout")
+                        prepared.selectableString == RowSelectableText.string(for: row.kind, style: style),
+                        "seed \(seed) iteration \(iteration): \(entry.itemID) text differs without its layout")
                     #expect(
-                        RowSelectableText.utf16Length(for: request.kind) == layout.content.selectableLength,
-                        "seed \(seed) iteration \(iteration): \(layout.rowID) utf16Length differs from layout")
+                        RowSelectableText.utf16Length(for: row.kind) == prepared.selectableLength,
+                        "seed \(seed) iteration \(iteration): \(entry.itemID) utf16Length differs from layout")
                 }
             }
             controller.setHeights(heights)
             let context = "seed \(seed) iteration \(iteration)"
 
-            // The model: selectable rows' texts joined by newlines.
             var model = ""
             var starts: [String: Int] = [:]
             var selectable: [(index: Int, text: String)] = []
             for index in controller.rows.indices {
-                guard let rowText = controller.selectableText(ofRowAt: index) else { continue }
+                guard let rowText = controller.canvas.selectableText(ofItemAt: index) else { continue }
                 if !selectable.isEmpty { model += "\n" }
                 starts[controller.rows[index].id] = model.utf16.count
                 model += rowText
@@ -92,9 +96,7 @@ struct TranscriptSelectionFuzzTests {
             }
             guard !selectable.isEmpty else { continue }
             let modelUTF16 = Array(model.utf16)
-            func global(_ position: TextPosition) -> Int { (starts[position.rowID] ?? 0) + position.offset }
-            // Selections end on cluster boundaries (`startsCluster`), as hit
-            // tests and word ranges put them.
+            func global(_ position: TextPosition) -> Int { (starts[position.itemID] ?? 0) + position.offset }
             func randomPosition() -> TextPosition {
                 let pick = selectable[rng.int(in: 0..<selectable.count)]
                 let ns = pick.text as NSString
@@ -104,16 +106,14 @@ struct TranscriptSelectionFuzzTests {
                     boundaries.append(offset)
                 }
                 boundaries.append(ns.length)
-                return TextPosition(rowID: controller.rows[pick.index].id, offset: rng.pick(boundaries))
+                return TextPosition(itemID: controller.rows[pick.index].id, offset: rng.pick(boundaries))
             }
 
-            // Every non-BiDi laid-out line's end caret must reach its visible
-            // width (catches mid-cluster trailing edges pinning Myanmar/Indic
-            // carets short). Checked per segment because BiDi base direction
-            // spans wrapped lines of a paragraph.
             for (rowIndex, _) in selectable {
-                guard let layout = controller.layouts[controller.rows[rowIndex].id] else { continue }
-                for segment in layout.content.textSegments {
+                guard let entry = controller.canvas.preparedItems[controller.rows[rowIndex].id],
+                    let prep = entry.content as? any SelectablePreparedItem
+                else { continue }
+                for segment in prep.textSegments {
                     let ns = segment.layout.string as NSString
                     let hasBiDi = (0..<ns.length).contains {
                         let unit = ns.character(at: $0)
@@ -130,25 +130,21 @@ struct TranscriptSelectionFuzzTests {
             }
 
             for step in 0..<40 {
-                // Copy reads the model's text between the two ends.
                 let a = randomPosition()
                 let b = randomPosition()
-                controller.setSelection(TranscriptSelection(anchor: a, focus: b))
+                controller.setSelection(CanvasSelection(anchor: a, focus: b))
                 let (low, high) = (min(global(a), global(b)), max(global(a), global(b)))
                 let expected = String(decoding: modelUTF16[low..<high], as: UTF16.self)
                 #expect(controller.selectedText() == expected, "\(context) step \(step): copy")
-                // UIKit's position arithmetic walks the same text.
-                #expect(controller.offset(from: a, to: b) == global(b) - global(a), "\(context) step \(step): offset")
-                if let moved = controller.position(from: a, offset: global(b) - global(a)) {
+                #expect(controller.canvas.offset(from: a, to: b) == global(b) - global(a), "\(context) step \(step): offset")
+                if let moved = controller.canvas.position(from: a, offset: global(b) - global(a)) {
                     #expect(global(moved) == global(b), "\(context) step \(step): position(from:offset:)")
                 }
-                // Word and character ranges cover the position, never cut a
-                // cluster, and character ranges never cross a line terminator.
-                let charRange = controller.characterRange(around: a)
-                let wordRange = controller.wordRange(around: a)
+                let charRange = controller.canvas.characterRange(around: a)
+                let wordRange = controller.canvas.wordRange(around: a)
                 for (isChar, range) in [(false, wordRange), (true, charRange)] {
-                    guard let range, let index = controller.geometry.index(for: a.rowID),
-                        let rowText = controller.selectableText(ofRowAt: index)
+                    guard let range, let index = controller.canvas.layout.index(for: a.itemID),
+                        let rowText = controller.canvas.selectableText(ofItemAt: index)
                     else { continue }
                     let ns = rowText as NSString
                     for offset in [range.anchor.offset, range.focus.offset] where offset < ns.length {
@@ -164,28 +160,26 @@ struct TranscriptSelectionFuzzTests {
                             "\(context) step \(step): characterRange crossed line terminator")
                     }
                 }
-                // Highlights are finite and inside their rows.
                 let ordered = global(a) <= global(b) ? (a, b) : (b, a)
-                for rect in controller.selectionRects(from: ordered.0, to: ordered.1, columnX: 0, scrollX: { _ in 0 }) {
+                for rect in controller.canvas.selectionRects(from: ordered.0, to: ordered.1, columnX: 0, scrollX: { _ in 0 }) {
                     #expect(rect.minX.isFinite && rect.width.isFinite && rect.height >= 0, "\(context): rect \(rect)")
-                    #expect(rect.minY >= 0 && rect.maxY <= controller.geometry.totalHeight + 1, "\(context): rect \(rect)")
+                    #expect(rect.minY >= 0 && rect.maxY <= controller.canvas.layout.totalHeight + 1, "\(context): rect \(rect)")
                 }
             }
 
-            // A hit anywhere lands on a grapheme boundary of a laid-out row.
             for _ in 0..<60 {
-                let y = CGFloat(rng.int(in: 0..<max(1, Int(controller.geometry.totalHeight))))
+                let y = CGFloat(rng.int(in: 0..<max(1, Int(controller.canvas.layout.totalHeight))))
                 let x = CGFloat(rng.int(in: -20..<Int(controller.columnWidth) + 40))
-                guard let position = controller.textPosition(atDocumentPoint: CGPoint(x: x, y: y), columnX: 0),
-                    let index = controller.geometry.index(for: position.rowID),
-                    let rowText = controller.selectableText(ofRowAt: index)
+                guard let position = controller.canvas.textPosition(atDocumentPoint: CGPoint(x: x, y: y), columnX: 0),
+                    let index = controller.canvas.layout.index(for: position.itemID),
+                    let rowText = controller.canvas.selectableText(ofItemAt: index)
                 else { continue }
                 let ns = rowText as NSString
                 #expect(position.offset >= 0 && position.offset <= ns.length, "\(context): hit out of range")
                 if position.offset < ns.length, !TextLayoutEngine.startsCluster(ns, at: position.offset) {
                     let cluster = ns.rangeOfComposedCharacterSequence(at: position.offset)
                     let scalars = ns.substring(with: cluster).unicodeScalars.map { String($0.value, radix: 16) }
-                    Issue.record("\(context): hit at \(position.offset) inside cluster \(cluster) \(scalars) of \(position.rowID)")
+                    Issue.record("\(context): hit at \(position.offset) inside cluster \(cluster) \(scalars) of \(position.itemID)")
                 }
             }
         }

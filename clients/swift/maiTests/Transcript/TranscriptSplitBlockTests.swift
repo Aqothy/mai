@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import Testing
@@ -14,10 +15,10 @@ import Testing
 nonisolated struct TranscriptSplitBlockTests {
     #if os(macOS)
         @MainActor @Test func wideCodeBlockKeepsSidewaysOffsetAcrossRemounts() {
-            let controller = TranscriptController(configuration: .testing)
+            let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 600))
             scroll.automaticallyAdjustsContentInsets = false
-            let document = TranscriptDocumentView(controller: controller)
+            let document = CanvasDocumentView(controller: controller.canvas)
             scroll.documentView = document
             let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -31,10 +32,11 @@ nonisolated struct TranscriptSplitBlockTests {
                 id: "m#0", sourceID: "m", kind: .markdownBlock(.code(language: nil, code: code), .single),
                 messageID: "m", role: .assistant, turnID: "t")
             controller.setRows([row])
-            let layout = RowLayoutBuilder.layout(controller.request(row))
-            controller.storeLayout(layout)
-            controller.setHeights([row.id: layout.height])
-            controller.alignInitialEndIfPossible()
+            let entry = RowLayoutBuilder.entry(
+                rowID: row.id, kind: row.kind, key: controller.canvas.currentKey(forItemAt: 0), style: controller.style)
+            controller.canvas.storePreparedItem(entry)
+            controller.setHeights([row.id: entry.height])
+            controller.canvas.alignInitialIfPossible()
             document.layoutSubtreeIfNeeded()
             guard let scroller = document.wideBlocks[row.id] else {
                 Issue.record("expected wide block scroller")
@@ -43,31 +45,31 @@ nonisolated struct TranscriptSplitBlockTests {
             #expect(scroller.hasHorizontalScroller)
 
             scroller.contentView.scroll(to: NSPoint(x: 700, y: 0))
-            #expect(controller.wideBlockOffsets[row.id] == 700)
+            #expect(controller.canvas.scrollableRegionOffsets[row.id] == 700)
 
-            // Unmounted and mounted again, the block starts where it was left.
-            let body = layout.content.wideBody
-            document.removeWideBlock(rowID: row.id)
-            if let body {
-                document.showWideBlock(
-                    rowID: row.id, body: body, key: layout.key,
+            let region = (entry.content as? TranscriptPreparedRow)?.scrollableRegion
+            document.removeScrollableRegion(itemID: row.id)
+            if let region {
+                document.showScrollableRegion(
+                    itemID: row.id, region: region, key: entry.key,
                     origin: .zero, drawn: .null, visible: .null, streamed: nil)
             }
             #expect(document.wideBlocks[row.id]?.scrollX == 700)
 
-            // Reusing that pooled scroller for a narrower block must not leak
-            // its clamped old offset into the new block's stored offset.
             let narrow = TranscriptRow(
                 id: "narrow#0",
                 kind: .markdownBlock(.code(language: nil, code: String(repeating: "x", count: 120)), .single))
-            let narrowLayout = RowLayoutBuilder.layout(controller.request(narrow))
-            document.removeWideBlock(rowID: row.id)
-            if let narrowBody = narrowLayout.content.wideBody {
-                document.showWideBlock(
-                    rowID: narrow.id, body: narrowBody, key: narrowLayout.key,
+            let narrowEntry = RowLayoutBuilder.entry(
+                rowID: narrow.id, kind: narrow.kind,
+                key: LayoutKey(contentVersion: 0, width: controller.columnWidth, styleVersion: controller.style.version),
+                style: controller.style)
+            document.removeScrollableRegion(itemID: row.id)
+            if let narrowRegion = (narrowEntry.content as? TranscriptPreparedRow)?.scrollableRegion {
+                document.showScrollableRegion(
+                    itemID: narrow.id, region: narrowRegion, key: narrowEntry.key,
                     origin: .zero, drawn: .null, visible: .null, streamed: nil)
             }
-            #expect(controller.wideBlockOffsets[narrow.id] == nil)
+            #expect(controller.canvas.scrollableRegionOffsets[narrow.id] == nil)
             #expect(document.wideBlocks[narrow.id]?.scrollX == 0)
         }
     #endif

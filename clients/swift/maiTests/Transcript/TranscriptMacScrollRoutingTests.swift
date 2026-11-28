@@ -1,5 +1,6 @@
 #if os(macOS)
     import AppKit
+    import AquaCanvas
     import CoreGraphics
     import Foundation
     import Testing
@@ -26,10 +27,10 @@
             return NSEvent(cgEvent: cg)!
         }
 
-        private func make() -> (TranscriptWideBlockScrollView, RecordingScrollView) {
+        private func make() -> (CanvasWideBlockScrollView, RecordingScrollView) {
             let transcript = RecordingScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-            let block = TranscriptWideBlockScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
-            block.transcriptScrollView = transcript
+            let block = CanvasWideBlockScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+            block.outerScrollView = transcript
             return (block, transcript)
         }
 

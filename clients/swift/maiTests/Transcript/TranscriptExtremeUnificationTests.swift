@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -43,11 +44,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             let rows = message.rows(from: blocks)
             #expect(rows.count == expectedRows, "expected one row per block for \(kind), got \(rows.count)")
             let row = rows[0]
-            let layout = RowLayoutBuilder.layout(
-                RowLayoutRequest(
-                    rowID: row.id, kind: row.kind,
-                    key: RowLayoutKey(contentVersion: 0, width: 520, styleVersion: style.version),
-                    style: style))
+            let layout = RowLayoutBuilder.prepare(row.kind, width: 520, style: style)
             let expectedUTF16 = RowSelectableText.utf16Length(for: row.kind)
             #expect(expectedUTF16 == layout.content.selectableLength)
             if kind == .user {
@@ -55,13 +52,8 @@ nonisolated struct TranscriptExtremeUnificationTests {
                     Issue.record("expected single .bubble for giant user message")
                 }
             }
-            // Resizing re-runs only the arithmetic fit over PreparedText.
-            var resizeReq = RowLayoutRequest(
-                rowID: row.id, kind: row.kind,
-                key: RowLayoutKey(contentVersion: 0, width: 380, styleVersion: style.version),
-                style: style)
-            resizeReq.previous = (row.kind, layout)
-            let resized = RowLayoutBuilder.layout(resizeReq)
+            let resized = RowLayoutBuilder.prepare(
+                row.kind, width: 380, style: style, previous: (row.kind, style.version, layout.content))
             #expect(resized.height >= layout.height)
         }
     }
@@ -72,12 +64,12 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let rows = TranscriptMessage(kind: .assistant, turnID: "t", ref: "a")
             .rows(from: MarkdownPlanner.blocks(from: giant))
         #expect(rows.count == 1)
-        let controller = TranscriptController(configuration: .testing)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         controller.setRows(rows)
-        let para = controller.paragraphRange(around: TextPosition(rowID: rows[0].id, offset: 12_345))
+        let para = controller.canvas.paragraphRange(around: TextPosition(itemID: rows[0].id, offset: 12_345))
         let expectedUTF16 = giant.trimmingCharacters(in: .whitespaces).utf16.count
-        #expect(para?.anchor == TextPosition(rowID: rows[0].id, offset: 0))
-        #expect(para?.focus == TextPosition(rowID: rows[0].id, offset: expectedUTF16))
+        #expect(para?.anchor == TextPosition(itemID: rows[0].id, offset: 0))
+        #expect(para?.focus == TextPosition(itemID: rows[0].id, offset: expectedUTF16))
     }
 
     @Test func streamingGiantParagraphMatchesSettledOneRowPerBlock() async {
@@ -109,8 +101,9 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
         let midY = 25_000 * style.codeLineHeight
         let midRaster = BandRaster(
-            content: .codeBody(vertical), palette: palette, drawsWideBody: true,
-            rect: CGRect(x: 0, y: midY, width: 600, height: 512), scale: 2, colorSpace: RowLayer.colorSpace)
+            content: TranscriptPreparedRow(height: vertical.bodySize.height, content: .codeBody(vertical)),
+            palette: palette, drawsScrollableRegion: true,
+            rect: CGRect(x: 0, y: midY, width: 600, height: 512), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(midRaster) != nil)
 
         let horizontalCode = String(repeating: #"{"k":"value","n":12345},"#, count: 1_048_576 / 24)
@@ -118,9 +111,10 @@ nonisolated struct TranscriptExtremeUnificationTests {
         #expect(horizontal.retainedBytes < 8_192)
         #expect(horizontal.utf16Length == horizontalCode.utf16.count)
         let farRaster = BandRaster(
-            content: .codeBody(horizontal), palette: palette, drawsWideBody: true,
+            content: TranscriptPreparedRow(height: horizontal.bodySize.height, content: .codeBody(horizontal)),
+            palette: palette, drawsScrollableRegion: true,
             rect: CGRect(x: 500_000, y: 0, width: 768, height: style.codeLineHeight), scale: 2,
-            colorSpace: RowLayer.colorSpace)
+            colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(farRaster) != nil)
         let probeOffset = 100_000
         let caret = horizontal.caretRect(for: probeOffset)
@@ -155,8 +149,8 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
     @MainActor @Test func positionVerticallyStepsInsideAndAcrossCode() {
         let style = TextStyle.current()
-        let controller = TranscriptController(configuration: .testing)
-        controller.columnWidth = 520
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+        controller.canvas.columnWidth = 520
         let code = (0..<600).map { "let item\($0) = \($0) // line" }.joined(separator: "\n")
         let rows: [TranscriptRow] = [
             TranscriptRow(
@@ -172,37 +166,36 @@ nonisolated struct TranscriptExtremeUnificationTests {
                 kind: .markdownBlock(.paragraph([MarkdownInline(text: "After code block")]), .single),
                 messageID: "m0", role: .assistant),
         ]
-        var layouts: [RowLayout] = []
+        var entries: [PreparedEntry] = []
         for row in rows {
-            layouts.append(
-                RowLayoutBuilder.layout(
-                    RowLayoutRequest(
-                        rowID: row.id, kind: row.kind,
-                        key: RowLayoutKey(contentVersion: 0, width: 520, styleVersion: style.version),
-                        style: style)))
+            entries.append(
+                RowLayoutBuilder.entry(
+                    rowID: row.id, kind: row.kind,
+                    key: LayoutKey(contentVersion: 0, width: 520, styleVersion: style.version),
+                    style: style))
         }
         controller.replaceRows(
-            0..<0, with: rows, heights: Dictionary(uniqueKeysWithValues: layouts.map { ($0.rowID, $0.height) }))
-        for layout in layouts { controller.storeLayout(layout) }
+            0..<0, with: rows, heights: Dictionary(uniqueKeysWithValues: entries.map { ($0.itemID, $0.height) }))
+        for entry in entries { controller.canvas.storePreparedItem(entry) }
 
-        let downIntoCode = controller.positionVertically(
-            from: TextPosition(rowID: "p0", offset: 4), lineOffset: 1, columnX: 0)
-        #expect(downIntoCode?.rowID == "c0")
+        let downIntoCode = controller.canvas.positionVertically(
+            from: TextPosition(itemID: "p0", offset: 4), lineOffset: 1, columnX: 0)
+        #expect(downIntoCode?.itemID == "c0")
 
-        let startInCode = TextPosition(rowID: "c0", offset: 4)
-        let fiveDown = controller.positionVertically(from: startInCode, lineOffset: 5, columnX: 0)
-        #expect(fiveDown?.rowID == "c0")
+        let startInCode = TextPosition(itemID: "c0", offset: 4)
+        let fiveDown = controller.canvas.positionVertically(from: startInCode, lineOffset: 5, columnX: 0)
+        #expect(fiveDown?.itemID == "c0")
         #expect((fiveDown?.offset ?? 0) > startInCode.offset)
 
         if let fiveDown {
-            let backUp = controller.positionVertically(from: fiveDown, lineOffset: -5, columnX: 0)
-            #expect(backUp?.rowID == "c0")
+            let backUp = controller.canvas.positionVertically(from: fiveDown, lineOffset: -5, columnX: 0)
+            #expect(backUp?.itemID == "c0")
             #expect(abs((backUp?.offset ?? -1) - startInCode.offset) <= 1)
         }
 
-        let nearEnd = TextPosition(rowID: "c0", offset: code.utf16.count - 2)
-        let pastEnd = controller.positionVertically(from: nearEnd, lineOffset: 1, columnX: 0)
-        #expect(pastEnd?.rowID == "p1")
+        let nearEnd = TextPosition(itemID: "c0", offset: code.utf16.count - 2)
+        let pastEnd = controller.canvas.positionVertically(from: nearEnd, lineOffset: 1, columnX: 0)
+        #expect(pastEnd?.itemID == "p1")
     }
 
     @Test func codeHandlesNegativeClipCRLFBiDiAndBlankSelections() async {
@@ -213,9 +206,9 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let crlfBlock = CodeLayout.make(code: crlfCode, language: nil, colors: nil, width: 520, style: style)
         #expect(crlfBlock.body.lines.allSatisfy { $0.fastASCIIByteRange != nil })
         let negRaster = BandRaster(
-            content: .codeBody(crlfBlock),
-            palette: palette, drawsWideBody: true,
-            rect: CGRect(x: -500, y: 0, width: 100, height: 100), scale: 2, colorSpace: RowLayer.colorSpace)
+            content: TranscriptPreparedRow(height: crlfBlock.bodySize.height, content: .codeBody(crlfBlock)),
+            palette: palette, drawsScrollableRegion: true,
+            rect: CGRect(x: -500, y: 0, width: 100, height: 100), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(negRaster) != nil)
 
         let mixedLines = (0..<500).map { i in i == 5 ? "prefix_ascii_مرحبا بالعالم" : "plain_\(i)" }
@@ -250,8 +243,8 @@ nonisolated struct TranscriptExtremeUnificationTests {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
-            let controller = TranscriptController(configuration: .testing)
-            let scrollView = TranscriptScrollView(controller: controller)
+            let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+            let scrollView = CanvasScrollView(controller: controller.canvas)
             scrollView.frame = window.bounds
             window.addSubview(scrollView)
             window.isHidden = false
@@ -271,27 +264,25 @@ nonisolated struct TranscriptExtremeUnificationTests {
             }
             controller.setRows(rows)
             var heights: [String: CGFloat] = [:]
-            for row in rows {
-                let layout = RowLayoutBuilder.layout(controller.request(row))
-                controller.storeLayout(layout)
-                heights[row.id] = layout.height
+            for (index, row) in rows.enumerated() {
+                let entry = RowLayoutBuilder.entry(
+                    rowID: row.id, kind: row.kind, key: controller.canvas.currentKey(forItemAt: index),
+                    style: controller.style)
+                controller.canvas.storePreparedItem(entry)
+                heights[row.id] = entry.height
             }
             controller.setHeights(heights)
-            controller.alignInitialEndIfPossible()
+            controller.canvas.alignInitialIfPossible()
             scrollView.layoutIfNeeded()
 
-            // UIKit's text gestures take a touch only when the touched view is
-            // the text view or above it, so a touch in the block lands on the
-            // text view, where the block's own pan listens too.
             let scroller = try #require(scrollView.wideBlocks["m#1"])
             #expect(scroller.contentSize.width > scroller.bounds.width)
             #expect(scroller.panGestureRecognizer.view === scrollView.contentView)
             let inBlock = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.midY), from: scrollView.contentView)
             #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.contentView)
-            // Its scroll bar's strip, which holds no text, is the scroller's.
             let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.contentView)
             #expect(scrollView.hitTest(onBar, with: nil) === scroller)
-            let intro = controller.geometry.frame(at: 0)
+            let intro = controller.canvas.layout.span(at: 0)
             #expect(intro.minY + intro.height <= scroller.frame.minY)
             let inIntro = scrollView.convert(
                 CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.contentView)
@@ -334,11 +325,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             let width = CGFloat([320, 520, 760][iter % 3])
             for idx in Set([0, rows.count / 2, rows.count - 1]) {
                 let row = rows[idx]
-                let layout = RowLayoutBuilder.layout(
-                    RowLayoutRequest(
-                        rowID: row.id, kind: row.kind,
-                        key: RowLayoutKey(contentVersion: 0, width: width, styleVersion: style.version),
-                        style: style))
+                let layout = RowLayoutBuilder.prepare(row.kind, width: width, style: style)
                 let expectedLen = RowSelectableText.utf16Length(for: row.kind)
                 let expectedStr = RowSelectableText.string(for: row.kind, style: style)
                 #expect(expectedLen == layout.content.selectableLength, "iter \(iter) row \(idx)")

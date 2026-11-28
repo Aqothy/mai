@@ -1,3 +1,4 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
@@ -28,7 +29,7 @@ nonisolated struct AttributedTextBuilder {
     private(set) var text: StyledText
     /// The font of the last text appended: the newline ending its paragraph
     /// takes it, since a line is as tall as its tallest run.
-    private var lastFont: TranscriptFont?
+    private var lastFont: CanvasFont?
 
     init(style: TextStyle, color: TextColor = .primary, existingLinks: [URL] = []) {
         self.style = style
@@ -170,7 +171,7 @@ nonisolated struct AttributedTextBuilder {
         }
     }
 
-    private mutating func appendRun(_ string: String, font: TranscriptFont, style: TextRunStyle) {
+    private mutating func appendRun(_ string: String, font: CanvasFont, style: TextRunStyle) {
         guard !string.isEmpty else { return }
         text.append(string, font: font, style: style)
         lastFont = font

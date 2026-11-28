@@ -1,13 +1,10 @@
+import AquaCanvas
 import SwiftUI
 
-/// A chat's transcript on the new engine, on both platforms. The controller
-/// lives as long as this view's identity (one per chat), so a chat shown
-/// again keeps its place.
+/// A chat's transcript powered by `AquaCanvas`, on both macOS and iOS.
 struct TranscriptChatView: View {
     let store: ThreadStore
     let threadID: String
-    /// The composer's Send asks the old scroll state for a jump; the new
-    /// transcript answers it until the composer talks to the controller.
     let scrollState: ChatScrollState
     let annotationModel: ChatAnnotationModel
     let forkAction: ChatForkAction?
@@ -18,17 +15,24 @@ struct TranscriptChatView: View {
     #endif
 
     var body: some View {
-        TranscriptView(
-            controller: controller,
-            onComment: { quote, messageID, role in
-                annotationModel.beginComment(quote: quote, messageID: messageID, role: role)
+        AquaCanvasView(
+            controller: controller.canvas,
+            menuActions: { context in
+                let target = controller.selectionCommentTarget()
+                return [
+                    CanvasMenuAction(title: "Comment…", systemImage: "text.bubble") {
+                        annotationModel.beginComment(
+                            quote: context.selectedText, messageID: target.messageID, role: target.role)
+                    }
+                ]
             },
-            forkMenu: forkAction.map { fork in { turnID in forkMenu(turnID: turnID, fork: fork) } }
+            accessoryMenu: forkAction.map { fork in { turnID in forkMenu(turnID: turnID, fork: fork) } },
+            onResolveCopy: { turnID in controller.replyMarkdown(forTurnID: turnID) },
+            onTapItem: { itemID, _ in controller.handleTap(itemID: itemID) },
+            accessibilityLabel: "Transcript"
         )
         #if os(iOS)
             .viewportInsets(insets)
-            // The scroll view runs under the navigation bar, the composer and
-            // the keyboard; their heights reach it as insets.
             .ignoresSafeArea(edges: .vertical)
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
         #endif
@@ -52,31 +56,29 @@ struct TranscriptChatView: View {
         }
     }
 
-    /// The chat's fork menu for a finished turn: fork through it, edit its
-    /// prompt in a new chat, or continue in another agent.
-    private func forkMenu(turnID: String, fork: ChatForkAction) -> TranscriptMenu {
+    private func forkMenu(turnID: String, fork: ChatForkAction) -> CanvasMenu {
         let prompt = store.selectedThread?.turns.first { $0.id == turnID }?.entries
             .first { $0.itemKind == .userMessage }
             .map { ChatMessage(turnID: turnID, entry: $0) }
         var items = [
-            TranscriptMenu.Item(title: "Fork from Here", systemImage: "arrow.triangle.branch") {
+            CanvasMenu.Item(title: "Fork from Here", systemImage: "arrow.triangle.branch") {
                 fork(.through(turnID: turnID))
             }
         ]
         if let prompt {
             items.append(
-                TranscriptMenu.Item(title: "Edit Prompt in New Chat", systemImage: "pencil") {
+                CanvasMenu.Item(title: "Edit Prompt in New Chat", systemImage: "pencil") {
                     fork(.before(turnID: turnID), editing: prompt)
                 })
         }
         if !fork.otherAgents.isEmpty {
             items.append(
-                TranscriptMenu.Item(
+                CanvasMenu.Item(
                     title: "Continue in", systemImage: "arrow.forward.circle",
                     children: fork.otherAgents.map { agent in
-                        TranscriptMenu.Item(title: agent.title) { fork(.through(turnID: turnID), into: agent.id) }
+                        CanvasMenu.Item(title: agent.title) { fork(.through(turnID: turnID), into: agent.id) }
                     }))
         }
-        return TranscriptMenu(items: items)
+        return CanvasMenu(items: items)
     }
 }

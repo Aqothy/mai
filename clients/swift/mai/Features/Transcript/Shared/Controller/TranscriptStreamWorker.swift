@@ -1,12 +1,9 @@
+import AquaCanvas
 import CoreGraphics
 import Foundation
 
-/// Parses streaming messages and lays out and draws the blocks that
-/// changed, off the main thread, one update per frame at most. Each message
-/// keeps its own parser, so finished blocks are parsed once (PLAN 6). A
-/// block's new layout comes with its changed bands drawn: the main thread
-/// shows both in one frame, as a browser lays out and paints a frame
-/// together, so a block never shows its old text in its new size.
+/// Parses streaming messages and prepares + pre-draws changed blocks off the
+/// main thread, one update per frame at most.
 actor TranscriptStreamWorker {
     struct Update: Sendable {
         let messageID: String
@@ -15,43 +12,34 @@ actor TranscriptStreamWorker {
         let isFinished: Bool
         let width: CGFloat
         let style: TextStyle
-        /// The colors of the message's highlighted code rows, by row id, and
-        /// the theme shown: a closed block laid out again keeps them.
         let codeColors: [String: CodeColors]
         let isDark: Bool?
-        /// What to draw with; nil until the host has a palette (the rows
-        /// then draw their bands themselves).
         let drawing: DrawnBands.Drawing?
     }
 
     struct Row: Sendable {
         let index: Int
         let kind: TranscriptRowKind
-        let layout: RowLayout
+        let prepared: TranscriptPreparedRow
         let drawn: DrawnBands?
     }
 
     struct Result: Sendable {
         let messageID: String
         let kind: TranscriptMessage.Kind
-        /// The text this result shows, so a newer one is never replaced by
-        /// an older.
         let textLength: Int
         let isFinished: Bool
         let blocks: [MarkdownBlock]
-        /// Precomputed text metrics per block (counted off-main).
         let metrics: [TextMetrics]
-        /// The width and style version the rows were laid out at.
         let width: CGFloat
         let styleVersion: Int
-        /// The rows that changed.
         let rows: [Row]
     }
 
     private struct ShownState {
         let width: CGFloat
         let styleVersion: Int
-        let rows: [(kind: TranscriptRowKind, layout: RowLayout)]
+        let rows: [(kind: TranscriptRowKind, entry: PreparedEntry, prepared: TranscriptPreparedRow)]
     }
 
     private var parsers: [String: StreamingMarkdownParser] = [:]
@@ -73,7 +61,7 @@ actor TranscriptStreamWorker {
             $0.width == update.width && $0.styleVersion == update.style.version ? $0 : nil
         }
         let previous = state?.rows ?? []
-        var current: [(kind: TranscriptRowKind, layout: RowLayout)] = []
+        var current: [(kind: TranscriptRowKind, entry: PreparedEntry, prepared: TranscriptPreparedRow)] = []
         current.reserveCapacity(kinds.count)
         var changed: [Row] = []
         for index in 0..<kinds.count {
@@ -84,24 +72,26 @@ actor TranscriptStreamWorker {
                 continue
             }
             let rowID = TranscriptMessage.parsedRowID(kind: update.kind, id: update.messageID, at: index)
-            var request = RowLayoutRequest(
-                rowID: rowID, kind: kind,
-                key: RowLayoutKey(contentVersion: -1, width: update.width, styleVersion: update.style.version),
-                style: update.style)
-            if let before { request.previous = before }
+            let prevContent = before.map { ($0.kind, $0.prepared.styleVersion, $0.prepared.content) }
+            var colors: CodeColors?
             if case .markdownBlock(.code(_, let code), _) = kind,
                 let isDark = update.isDark,
-                let colors = update.codeColors[rowID], colors.matches(code: code, isDark: isDark)
+                let candidate = update.codeColors[rowID], candidate.matches(code: code, isDark: isDark)
             {
-                request.codeColors = colors
+                colors = candidate
             }
-            let layout = RowLayoutBuilder.layout(request)
+            let prepared = RowLayoutBuilder.prepare(
+                kind, width: update.width, style: update.style, codeColors: colors, previous: prevContent)
+            let entry = PreparedEntry(
+                itemID: rowID,
+                key: LayoutKey(contentVersion: -1, width: update.width, styleVersion: update.style.version),
+                content: prepared)
             let drawn = update.drawing.map {
                 DrawnBands.draw(
-                    layout, after: before?.layout, palette: $0.palette, scale: $0.scale, colorSpace: $0.colorSpace)
+                    entry, after: before?.entry, palette: $0.palette, scale: $0.scale, colorSpace: $0.colorSpace)
             }
-            current.append((kind, layout))
-            changed.append(Row(index: index, kind: kind, layout: layout, drawn: drawn))
+            current.append((kind, entry, prepared))
+            changed.append(Row(index: index, kind: kind, prepared: prepared, drawn: drawn))
         }
         if update.isFinished {
             shown[update.messageID] = nil

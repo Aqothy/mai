@@ -1,4 +1,5 @@
 #if DEBUG
+    import AquaCanvas
     import CoreGraphics
     import Foundation
 
@@ -44,7 +45,7 @@
             #else
                 let palette = TextPalette.resolve(for: UITraitCollection(userInterfaceStyle: .dark))
             #endif
-            let drawing = DrawnBands.Drawing(palette: palette, scale: 2, colorSpace: RowLayer.colorSpace)
+            let drawing = DrawnBands.Drawing(palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
             for fixture in fixtures {
                 let bytes = fixture.text.utf8.count
                 let started = ContinuousClock.now
@@ -164,21 +165,18 @@
             do {
                 let unit = #"{"id":12345,"name":"transcript-engine","ok":true},"#
                 let longLine = "[" + String(repeating: unit, count: 100_000 / unit.utf8.count) + "]"
-                let key = RowLayoutKey(contentVersion: 0, width: 700, styleVersion: style.version)
                 let layoutStart = ContinuousClock.now
-                let layout = RowLayoutBuilder.layout(
-                    RowLayoutRequest(
-                        rowID: "wide", kind: .markdownBlock(.code(language: "json", code: longLine), .single),
-                        key: key, style: style))
+                let prepared = RowLayoutBuilder.prepare(
+                    .markdownBlock(.code(language: "json", code: longLine), .single), width: 700, style: style)
                 let layoutMs = milliseconds(layoutStart.duration(to: .now))
                 let tileStart = ContinuousClock.now
                 var tileBytes = 0
-                if let wide = layout.content.wideBody {
-                    let tile = CGRect(x: 50_000, y: 0, width: RowLayer.bandWidth, height: wide.frame.height)
+                if let wide = prepared.scrollableRegion {
+                    let tile = CGRect(x: 50_000, y: 0, width: CanvasItemLayer.bandWidth, height: wide.frame.height)
                     let bmp = BandRasterizer.bitmap(
                         BandRaster(
-                            content: wide.content, palette: palette, drawsWideBody: true, rect: tile, scale: 2,
-                            colorSpace: RowLayer.colorSpace))
+                            content: wide.content, palette: palette, drawsScrollableRegion: true, rect: tile, scale: 2,
+                            colorSpace: CanvasItemLayer.colorSpace))
                     tileBytes = bmp?.surface.allocationSize ?? 0
                 }
                 let tileMs = milliseconds(tileStart.duration(to: .now))
@@ -193,8 +191,7 @@
                 let row = TranscriptRow(
                     id: "c#0", sourceID: "c", kind: .markdownBlock(.code(language: "swift", code: code), .single),
                     messageID: "c", role: .assistant, turnID: "t")
-                let key = RowLayoutKey(contentVersion: 0, width: 700, styleVersion: style.version)
-                _ = RowLayoutBuilder.layout(RowLayoutRequest(rowID: row.id, kind: row.kind, key: key, style: style))
+                _ = RowLayoutBuilder.prepare(row.kind, width: 700, style: style)
                 let ms = milliseconds(start.duration(to: .now))
                 emit("code-20k-chunk-and-first-row", ms: ms, extra: ["chunks": 1])
             }
@@ -205,9 +202,9 @@
                 let big = String(repeating: line, count: 500_000 / line.utf8.count)
                 let start = ContinuousClock.now
                 let row = TranscriptMessage(kind: .user, turnID: "t", ref: "u").pendingRow(source: big)
-                let controller = TranscriptController(configuration: .testing)
+                let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 controller.setRows([row])
-                let accessible = controller.accessibleRows(minY: 0, maxY: 900, columnX: 0)
+                let accessible = controller.canvas.accessibleItems(minY: 0, maxY: 900, columnX: 0)
                 let ms = milliseconds(start.duration(to: .now))
                 emit("user-500kb-chunk-and-a11y", ms: ms, extra: ["chunks": 1, "a11yRows": accessible.count])
             }
@@ -236,7 +233,7 @@
                 turns.append(liveTurn)
                 var detail = ThreadFixtures.detail(summary: summary, turns: turns)
                 let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
-                let controller = TranscriptController(configuration: .testing)
+                let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 controller.start(store: store, threadID: detail.id)
                 let start = ContinuousClock.now
                 for step in 0..<200 {
@@ -256,17 +253,17 @@
                 emit("chat-5mb-200-live-events", ms: ms, extra: ["msPerEvent": ms / 200.0])
             }
 
-            // 6. 50 replaceRows splices on 10,000 rows (ReadingPlace COW check).
+            // 6. 50 replaceItems splices on 10,000 rows (ReadingPlace COW check).
             do {
-                var geometry = TranscriptGeometry()
+                var layout = ListLayout()
                 let ids = (0..<10_000).map { "r-\($0)" }
-                geometry.replace(ids: ids, sources: ids) { _ in 40 }
+                layout.replace(ids: ids, groups: ids) { _ in 40 }
                 let start = ContinuousClock.now
                 for i in 0..<50 {
                     let range = 9_900..<9_901
-                    let place = geometry.readingPlace(atViewportTop: 20_000, replacingRange: range)
-                    geometry.replaceRows(range, ids: ["s-\(i)"], sources: ["s-\(i)"], heights: [42])
-                    _ = place.flatMap(geometry.offset(for:))
+                    let place = layout.readingPlace(atViewportTop: 20_000, replacingRange: range)
+                    layout.replaceItems(range, ids: ["s-\(i)"], groups: ["s-\(i)"], heights: [42])
+                    _ = place.flatMap(layout.offset(for:))
                 }
                 let ms = milliseconds(start.duration(to: .now))
                 emit("geometry-10k-50-splices", ms: ms)
@@ -289,15 +286,15 @@
                 }
                 return times.sorted()[2]
             }
-            let key = RowLayoutKey(contentVersion: 0, width: 728, styleVersion: style.version)
-            func layout(_ kind: TranscriptRowKind) -> RowLayout {
-                RowLayoutBuilder.layout(RowLayoutRequest(rowID: "r", kind: kind, key: key, style: style))
+            let key = LayoutKey(contentVersion: 0, width: 728, styleVersion: style.version)
+            func layout(_ kind: TranscriptRowKind) -> TranscriptPreparedRow {
+                RowLayoutBuilder.prepare(kind, width: 728, style: style)
             }
 
             // Pasted text and code chunks around Core Text's 10,240-unit switch.
             let pasted = String(repeating: "The quick brown fox, AVATAR office affluent Toyota; fi ffl.\n", count: 200)
             let pastedBlocks = MarkdownPlanner.blocks(from: pasted)
-            var pastedLayout: RowLayout?
+            var pastedLayout: TranscriptPreparedRow?
             let pastedMs = median { pastedLayout = layout(.thought(pastedBlocks)) }
             let firstLine = pastedLayout.flatMap { if case .text(let text, _) = $0.content { text.lines.first } else { nil } }
             emit("thought-12kb-200-lines", pastedMs, ["firstLineWidth": firstLine?.width ?? 0])
@@ -320,21 +317,21 @@
 
             // A megabyte on one code line: time and what its layout holds.
             let line = String(repeating: #"{"k":"value","n":12345},"#, count: 1_048_576 / 24)
-            var lineLayout: RowLayout?
+            var lineLayout: TranscriptPreparedRow?
             let lineMs = median { lineLayout = layout(.markdownBlock(.code(language: "json", code: line), .single)) }
-            emit("code-1mb-line", lineMs, ["layoutMB": Double(lineLayout?.content.retainedBytes ?? 0) / 1_048_576])
+            emit("code-1mb-line", lineMs, ["layoutMB": Double(lineLayout?.retainedBytes ?? 0) / 1_048_576])
 
             // Off-screen retention: twelve rows of a 256 KB line, scrolled past.
             do {
-                let controller = TranscriptController(configuration: .testing)
+                let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 let quarter = String(repeating: #"{"k":"value","n":12345},"#, count: 262_144 / 24)
                 let rows = (0..<12).map { TranscriptRow(id: "c\($0)", kind: .markdownBlock(.code(language: "json", code: quarter), .single)) }
                 controller.setRows(rows, measuredHeights: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, CGFloat(2_000)) }))
                 for row in rows {
-                    controller.storeLayout(RowLayoutBuilder.layout(RowLayoutRequest(rowID: row.id, kind: row.kind, key: key, style: style)))
+                    controller.canvas.storePreparedItem(RowLayoutBuilder.entry(rowID: row.id, kind: row.kind, key: key, style: style))
                 }
-                let kept = controller.layouts.values.reduce(0) { $0 + $1.content.retainedBytes }
-                emit("offscreen-12x256kb-lines", 0, ["keptLayouts": controller.layouts.count, "keptMB": Double(kept) / 1_048_576])
+                let kept = controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes }
+                emit("offscreen-12x256kb-lines", 0, ["keptLayouts": controller.canvas.preparedItems.count, "keptMB": Double(kept) / 1_048_576])
             }
 
             // Main-thread cost per frame of a streamed 25,000-line code block:
@@ -342,25 +339,27 @@
             do {
                 let lines = (0..<25_000).map { "let value\($0) = compute(\($0)) // ok" }
                 var previous: CodeLayout?
-                var streamed: [RowLayout] = []
+                var streamed: [PreparedEntry] = []
                 for (version, count) in [24_850, 24_900, 24_950, 25_000].enumerated() {
                     let code = lines[..<count].joined(separator: "\n")
                     let code2 = CodeLayout.make(
                         code: code, language: "swift", colors: nil, width: 728, style: style, previous: previous)
                     previous = code2
+                    let prepared = TranscriptPreparedRow(
+                        height: code2.size.height, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size)))
                     streamed.append(
-                        RowLayout(
-                            rowID: "s", key: RowLayoutKey(contentVersion: version, width: 728, styleVersion: style.version),
-                            height: code2.size.height, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size))))
+                        PreparedEntry(
+                            itemID: "s", key: LayoutKey(contentVersion: version, width: 728, styleVersion: style.version),
+                            content: prepared))
                 }
-                let row = RowLayer()
+                let row = CanvasItemLayer()
                 row.frame = CGRect(x: 0, y: 0, width: 728, height: streamed[0].height)
-                row.show(rowID: "s", layout: streamed[0], palette: palette, drawsWideBody: true, scale: 2)
+                row.show(itemID: "s", entry: streamed[0], palette: palette, drawsScrollableRegion: true, scale: 2)
                 var times: [Double] = []
-                for layout in streamed.dropFirst() {
-                    row.frame.size.height = layout.height
+                for entry in streamed.dropFirst() {
+                    row.frame.size.height = entry.height
                     let start = ContinuousClock.now
-                    row.show(rowID: "s", layout: layout, palette: palette, drawsWideBody: true, scale: 2)
+                    row.show(itemID: "s", entry: entry, palette: palette, drawsScrollableRegion: true, scale: 2)
                     times.append(milliseconds(start.duration(to: .now)))
                 }
                 emit("stream-25k-line-row-show-main", times.sorted()[1], [:])
@@ -393,20 +392,18 @@
             let proseStream = await stream(prose, chunk: 16_384)
             emit("stream-paragraph-1mb", proseStream.median, ["lastTenthMedianMilliseconds": proseStream.tail])
 
-            // Giant unsplit blocks (Phase 2 Step 1): worker layout ms,
-            // retainedBytes, and a11y query time for one row per block.
+            // Giant unsplit blocks: worker layout ms, retainedBytes, and a11y query time.
             func measureGiant(_ name: String, row: TranscriptRow) {
-                var built: RowLayout?
+                var built: PreparedEntry?
                 let layoutMs = median {
-                    built = RowLayoutBuilder.layout(
-                        RowLayoutRequest(rowID: row.id, kind: row.kind, key: key, style: style))
+                    built = RowLayoutBuilder.entry(rowID: row.id, kind: row.kind, key: key, style: style)
                 }
-                let controller = TranscriptController(configuration: .testing)
+                let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 controller.setRows([row], measuredHeights: [row.id: built?.height ?? 1_000])
-                if let built { controller.storeLayout(built) }
+                if let built { controller.canvas.storePreparedItem(built) }
                 var a11yCount = 0
                 let a11yMs = median {
-                    a11yCount = controller.accessibleRows(minY: 0, maxY: 900, columnX: 0).count
+                    a11yCount = controller.canvas.accessibleItems(minY: 0, maxY: 900, columnX: 0).count
                 }
                 emit(
                     name, layoutMs,
