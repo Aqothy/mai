@@ -226,12 +226,12 @@ nonisolated struct TranscriptExtremeUnificationTests {
         #expect(blankRects.contains { $0.height > 500 * style.codeLineHeight && $0.width > 0 })
     }
 
-    @MainActor @Test func devExtremeThreadsCatalogBuildsBlankingStressThread() {
+    @MainActor @Test func devExtremeThreadsCatalogBuildsUltimateTortureThread() {
         let catalog = ChatSyntheticBenchmarkThread.devExtremeThreads()
-        #expect(catalog.count == 12)
-        let blanking = catalog.first(where: { $0.summary.id == "synthetic-benchmark-blanking" })?.build()
-        #expect(blanking != nil)
-        #expect((blanking?.turns.count ?? 0) >= 90)
+        #expect(catalog.count == 2)
+        let torture = catalog.first(where: { $0.summary.id == ChatSyntheticBenchmarkThread.ultimateTortureID })?.build()
+        #expect(torture != nil)
+        #expect((torture?.turns.count ?? 0) == 100)
     }
 
     #if os(iOS)

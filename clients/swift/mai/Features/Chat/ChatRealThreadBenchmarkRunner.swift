@@ -87,6 +87,8 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
             await runGiantSuite()
         case "extreme":
             await runExtremeMegaSuite()
+        case "torture":
+            await runInteractiveTortureSuite()
         case "bare-resize":
             await runBareResizeIsolation(threadID: entry.id)
         default:
@@ -276,6 +278,51 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
                     in: window, minimumWidth: 600, seconds: 2, label: "resize-extreme-20mb")
             }
         #endif
+        emitMemoryCheckpoint(label: "memory-final")
+    }
+
+    /// Reusable interactive torture plan (`-ChatAutoBenchmark torture`) pushing
+    /// every AquaCanvas subsystem on the unified ~25 MB multilingual + giant chat:
+    /// cold open, 1 MB horizontal code scrub, live selection drag + BiDi + copy,
+    /// 14k pps chaotic vertical scrub + cold teleports, live width resize,
+    /// 8k cps streaming + chaos scrub, and warm thread revisit.
+    private func runInteractiveTortureSuite() async {
+        let buildStarted = ContinuousClock.now
+        let detail = ChatSyntheticBenchmarkThread.ultimateTortureThread()
+        store.insertSyntheticBenchmarkThread(detail)
+        let buildMs = Self.milliseconds(buildStarted.duration(to: .now))
+        guard await measureOpenCheckpoint(threadID: detail.id, label: "open-torture-25mb", buildMs: buildMs) else {
+            return
+        }
+
+        try? await Task.sleep(for: .milliseconds(32))
+        _ = await benchmark.runHorizontalCodeScrubBenchmark(seconds: 3, label: "hscroll-1mb-code")
+        _ = await benchmark.runSelectionScrubBenchmark(seconds: 3, label: "selection-scrub-bidi")
+        _ = await benchmark.runChaosScrubBenchmark(seconds: 4, label: "chaos-scrub-14kpps")
+
+        #if os(macOS)
+            if let window = ChatBenchmarkModel.appWindow() {
+                _ = await benchmark.runResizeBenchmark(
+                    in: window, minimumWidth: 460, seconds: 2.5, label: "resize-torture-multilingual")
+            }
+        #else
+            _ = await benchmark.runIOSWidthSweepBenchmark(seconds: 2.5, label: "resize-ios-multilingual")
+        #endif
+
+        let driver = ChatSyntheticStreamingBenchmark(
+            store: store, threadID: detail.id, includesActivity: true,
+            charactersPerSecond: 8_000, characterCount: 16_000, turnID: "torture-stream-turn")
+        driver.prepare()
+        try? await Task.sleep(for: .milliseconds(80))
+        let streamTask = Task { await driver.run() }
+        _ = await benchmark.runChaosScrubBenchmark(seconds: 2.5, label: "stream-8kcps-chaos-scrub")
+        await streamTask.value
+
+        let alt = ChatSyntheticBenchmarkThread.thread(turnCount: 200, identity: "torture-alt")
+        store.insertSyntheticBenchmarkThread(alt)
+        _ = await measureOpenCheckpoint(threadID: alt.id, label: "open-alt-200", buildMs: 0)
+        _ = await measureOpenCheckpoint(threadID: detail.id, label: "reopen-torture-warm", buildMs: 0)
+
         emitMemoryCheckpoint(label: "memory-final")
     }
 

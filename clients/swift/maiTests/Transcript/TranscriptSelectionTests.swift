@@ -179,7 +179,7 @@ struct TranscriptSelectionTests {
             RowLayoutBuilder.entry(
                 rowID: middle.id, kind: middle.kind, key: controller.canvas.currentKey(forItemAt: 1),
                 style: controller.style))
-        let tagged = controller.canvas.taggedSelectionRects(
+        let tagged = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "user|t|u", offset: 0),
             to: TextPosition(itemID: "t|a#1", offset: 5),
             columnX: 0, scrollX: { _ in 0 })
@@ -191,7 +191,7 @@ struct TranscriptSelectionTests {
             RowLayoutBuilder.entry(
                 rowID: firstRow.id, kind: firstRow.kind, key: controller.canvas.currentKey(forItemAt: 0),
                 style: controller.style))
-        let withStart = controller.canvas.taggedSelectionRects(
+        let withStart = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "user|t|u", offset: 0),
             to: TextPosition(itemID: "t|a#1", offset: 5),
             columnX: 0, scrollX: { _ in 0 })

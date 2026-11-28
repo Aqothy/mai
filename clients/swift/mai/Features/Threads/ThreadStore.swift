@@ -902,7 +902,7 @@ final class ThreadStore {
                     sessionsByID[id] = session
                     noteSelectedSessionChanged(id)
                     performSubscriptionMaintenance(at: timestamp)
-                    if id == ChatSyntheticBenchmarkThread.extremeStreaming10MBID, syntheticStreamTask == nil {
+                    if id == ChatSyntheticBenchmarkThread.ultimateTortureStreamingID, syntheticStreamTask == nil {
                         startSyntheticExtremeStreaming(threadID: id)
                     }
                     return

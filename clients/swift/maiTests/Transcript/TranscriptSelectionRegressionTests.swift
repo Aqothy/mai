@@ -70,14 +70,14 @@ struct TranscriptSelectionRegressionTests {
         }
         controller.setHeights(heights)
 
-        let rectsStartBoundary = controller.canvas.taggedSelectionRects(
+        let rectsStartBoundary = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "r0", offset: 9),
             to: TextPosition(itemID: "r1", offset: 6),
             columnX: 0, scrollX: { _ in 0 })
         #expect(rectsStartBoundary.contains { $0.isStart })
         #expect(rectsStartBoundary.contains { $0.isEnd })
 
-        let rectsEndBoundary = controller.canvas.taggedSelectionRects(
+        let rectsEndBoundary = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "r0", offset: 2),
             to: TextPosition(itemID: "r1", offset: 0),
             columnX: 0, scrollX: { _ in 0 })
@@ -116,7 +116,7 @@ struct TranscriptSelectionRegressionTests {
         #expect(controller.canvas.positionVertically(from: last, lineOffset: 1, columnX: 0) == nil)
     }
 
-    @Test func taggedSelectionRectsClipsOffscreenWideBlockBoundaryHandle() throws {
+    @Test func selectionRectsClipsOffscreenWideBlockAndColumnClampsEndpoint() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         controller.canvas.columnWidth = 300
         let wideCode = String(repeating: "x", count: 160)
@@ -135,12 +135,19 @@ struct TranscriptSelectionRegressionTests {
         }
         controller.setHeights(heights)
 
-        let rects = controller.canvas.taggedSelectionRects(
+        let rects = controller.canvas.selectionRects(
             from: TextPosition(itemID: "c0", offset: wideCode.utf16.count),
             to: TextPosition(itemID: "p1", offset: 3),
             columnX: 0, scrollX: { _ in 0 })
-        #expect(!rects.contains { $0.isStart })
-        #expect(rects.contains { $0.isEnd })
+        #expect(rects.count == 1)
+        #expect(rects.allSatisfy { $0.maxX <= 300 })
+
+        let colRects = controller.canvas.columnSelectionRects(
+            from: TextPosition(itemID: "c0", offset: wideCode.utf16.count),
+            to: TextPosition(itemID: "p1", offset: 3),
+            columnX: 0, scrollX: { _ in 0 })
+        #expect(colRects.contains { $0.isStart && $0.rect.maxX <= 300 })
+        #expect(colRects.contains { $0.isEnd })
     }
 
     @Test func crossRowSelectionKeepsRaggedRectsAndOffsetIsExact() throws {
@@ -167,11 +174,9 @@ struct TranscriptSelectionRegressionTests {
         let first = try #require(controller.canvas.firstTextPosition)
         let last = try #require(controller.canvas.lastTextPosition)
 
-        let rects = controller.canvas.taggedSelectionRects(from: first, to: last, columnX: 16, scrollX: { _ in 0 })
-        #expect(rects.first?.isStart == true)
-        #expect(rects.last?.isEnd == true)
+        let rects = controller.canvas.selectionRects(from: first, to: last, columnX: 16, scrollX: { _ in 0 })
         #expect(rects.count >= 80)
-        #expect(rects.contains { $0.rect.width < 300 })
+        #expect(rects.contains { $0.width < 300 })
 
         let expectedLen = controller.canvas.text(from: first, to: last).utf16.count
         #expect(controller.canvas.offset(from: first, to: last) == expectedLen)

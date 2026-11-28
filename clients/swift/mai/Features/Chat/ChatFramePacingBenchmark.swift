@@ -414,6 +414,351 @@ final class ChatBenchmarkModel {
         return finish(monitor, label: label)
     }
 
+    private static func canvasController(in window: ChatBenchmarkWindow) -> CanvasController? {
+        #if os(macOS)
+            guard let root = window.contentView else { return nil }
+            var queue: [NSView] = [root]
+            while let view = queue.popLast() {
+                if let doc = view as? CanvasDocumentView { return doc.controller }
+                queue.append(contentsOf: view.subviews)
+            }
+            return nil
+        #else
+            var queue: [UIView] = [window]
+            while let view = queue.popLast() {
+                if let scroll = view as? CanvasScrollView { return scroll.controller }
+                queue.append(contentsOf: view.subviews)
+            }
+            return nil
+        #endif
+    }
+
+    /// Alternating high-speed flings, direction reversals, and cold teleports
+    /// across the entire document.
+    func runChaosScrubBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
+        guard !isRunning, let window = Self.appWindow(),
+            let scrollView = Self.transcriptScrollView(in: window)
+        else { return nil }
+        Self.prepareWindow(window)
+        noteStart(label, window: window)
+        isRunning = true
+        defer { isRunning = false }
+
+        let monitor = ChatFramePacingMonitor()
+        var startTs: CFTimeInterval?
+        var lastTs: CFTimeInterval?
+        var offsetY = Self.contentOffsetY(of: scrollView)
+        var stepCount = 0
+        var finished = false
+
+        await withCheckedContinuation { continuation in
+            monitor.start(
+                in: window, maximumWallSeconds: seconds + 15,
+                onFailure: { reason in
+                    guard !finished else { return }
+                    finished = true
+                    Self.note("invalid measurement: \(reason)")
+                    continuation.resume()
+                }
+            ) { link in
+                guard !finished else { return }
+                let timestamp = link.timestamp
+                startTs = startTs ?? timestamp
+                let delta = timestamp - (lastTs ?? timestamp)
+                lastTs = timestamp
+                let elapsed = timestamp - (startTs ?? timestamp)
+                let (minY, maxY) = Self.scrollableRange(of: scrollView)
+                let span = max(1, maxY - minY)
+
+                stepCount += 1
+                if stepCount.isMultiple(of: 45) {
+                    let frac = CGFloat(((stepCount / 45) * 37) % 100) / 100.0
+                    offsetY = minY + span * frac
+                } else {
+                    let phase = Int(elapsed / 0.35)
+                    let dir: CGFloat = phase.isMultiple(of: 2) ? -1 : 1
+                    let speed: CGFloat = phase.isMultiple(of: 3) ? 14_000 : 6_500
+                    offsetY = min(max(offsetY + dir * speed * delta, minY), maxY)
+                }
+                Self.setContentOffsetY(offsetY, on: scrollView)
+                if elapsed >= seconds {
+                    finished = true
+                    continuation.resume()
+                }
+            }
+        }
+        return finish(monitor, label: label)
+    }
+
+    /// Locates the widest mounted horizontal code block (e.g. 1 MB single JSON line)
+    /// and scrubs horizontally back and forth across 150,000+ pt.
+    func runHorizontalCodeScrubBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
+        guard !isRunning, let window = Self.appWindow(),
+            let scrollView = Self.transcriptScrollView(in: window),
+            let controller = Self.canvasController(in: window)
+        else { return nil }
+        Self.prepareWindow(window)
+        var targetItemY: CGFloat?
+        func findWideBlockY() -> CGFloat? {
+            for (idx, item) in controller.items.enumerated().reversed() {
+                if let entry = controller.preparedItems[item.id],
+                    let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
+                    region.contentWidth > 5_000
+                {
+                    return controller.layout.offset(at: idx)
+                }
+            }
+            return nil
+        }
+        targetItemY = findWideBlockY()
+        if targetItemY == nil {
+            let (minY, maxY) = Self.scrollableRange(of: scrollView)
+            var probeY = maxY
+            for _ in 0..<25 {
+                Self.setContentOffsetY(max(minY, probeY), on: scrollView)
+                try? await Task.sleep(for: .milliseconds(40))
+                if let found = findWideBlockY() {
+                    targetItemY = found
+                    break
+                }
+                probeY -= 500
+            }
+        }
+        if let targetY = targetItemY {
+            let (minY, maxY) = Self.scrollableRange(of: scrollView)
+            Self.setContentOffsetY(min(max(minY, targetY - 60), maxY), on: scrollView)
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+
+        noteStart(label, window: window)
+        isRunning = true
+        defer { isRunning = false }
+
+        let monitor = ChatFramePacingMonitor()
+        var startTs: CFTimeInterval?
+        var lastTs: CFTimeInterval?
+        var scrollX: CGFloat = 0
+        var goingRight = true
+        var finished = false
+        var touchedWide = false
+
+        await withCheckedContinuation { continuation in
+            monitor.start(
+                in: window, maximumWallSeconds: seconds + 15,
+                onFailure: { reason in
+                    guard !finished else { return }
+                    finished = true
+                    Self.note("invalid measurement: \(reason)")
+                    continuation.resume()
+                }
+            ) { link in
+                guard !finished else { return }
+                let timestamp = link.timestamp
+                startTs = startTs ?? timestamp
+                let delta = timestamp - (lastTs ?? timestamp)
+                lastTs = timestamp
+                let elapsed = timestamp - (startTs ?? timestamp)
+
+                #if os(macOS)
+                    if let root = window.contentView {
+                        var queue: [NSView] = [root]
+                        var widest: CanvasWideBlockScrollView?
+                        while let view = queue.popLast() {
+                            if let doc = view as? CanvasDocumentView {
+                                widest = doc.wideBlocks.values.max {
+                                    ($0.documentView?.frame.width ?? 0) < ($1.documentView?.frame.width ?? 0)
+                                }
+                                break
+                            }
+                            queue.append(contentsOf: view.subviews)
+                        }
+                        if let wide = widest, let docWidth = wide.documentView?.frame.width {
+                            touchedWide = true
+                            let maxX = min(150_000, max(0, docWidth - wide.contentView.bounds.width))
+                            scrollX += (goingRight ? 1 : -1) * 28_000 * delta
+                            if scrollX >= maxX {
+                                scrollX = maxX
+                                goingRight = false
+                            } else if scrollX <= 0 {
+                                scrollX = 0
+                                goingRight = true
+                            }
+                            wide.contentView.scroll(to: NSPoint(x: scrollX, y: 0))
+                            wide.reflectScrolledClipView(wide.contentView)
+                        }
+                    }
+                #else
+                    var queue: [UIView] = [window]
+                    var widest: CanvasWideBlockScroller?
+                    while let view = queue.popLast() {
+                        if let csv = view as? CanvasScrollView {
+                            widest = csv.wideBlocks.values.max { $0.contentSize.width < $1.contentSize.width }
+                            break
+                        }
+                        queue.append(contentsOf: view.subviews)
+                    }
+                    if let wide = widest {
+                        touchedWide = true
+                        let maxX = min(150_000, max(0, wide.contentSize.width - wide.bounds.width))
+                        scrollX += (goingRight ? 1 : -1) * 28_000 * delta
+                        if scrollX >= maxX {
+                            scrollX = maxX
+                            goingRight = false
+                        } else if scrollX <= 0 {
+                            scrollX = 0
+                            goingRight = true
+                        }
+                        wide.setContentOffset(CGPoint(x: scrollX, y: 0), animated: false)
+                    }
+                #endif
+
+                if elapsed >= seconds {
+                    finished = true
+                    continuation.resume()
+                }
+            }
+        }
+        ChatBenchmarkAutoRun.trace("hscroll touchedWide=\(touchedWide) finalX=\(Int(scrollX))")
+        return finish(monitor, label: label)
+    }
+
+    /// Drives live selection dragging across mixed blocks, BiDi paragraphs, and
+    /// wide code, plus word selection, select-all copy, and scrolling with active selection.
+    func runSelectionScrubBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
+        guard !isRunning, let window = Self.appWindow(),
+            let scrollView = Self.transcriptScrollView(in: window),
+            let controller = Self.canvasController(in: window)
+        else { return nil }
+        Self.prepareWindow(window)
+        noteStart(label, window: window)
+        isRunning = true
+        defer {
+            controller.setSelection(nil)
+            isRunning = false
+        }
+
+        let monitor = ChatFramePacingMonitor()
+        var startTs: CFTimeInterval?
+        var lastTs: CFTimeInterval?
+        var frameIdx = 0
+        var anchor: TextPosition?
+        var copiedChars = 0
+        var rectQueries = 0
+        var finished = false
+        let baseY = Self.contentOffsetY(of: scrollView)
+
+        await withCheckedContinuation { continuation in
+            monitor.start(
+                in: window, maximumWallSeconds: seconds + 15,
+                onFailure: { reason in
+                    guard !finished else { return }
+                    finished = true
+                    Self.note("invalid measurement: \(reason)")
+                    continuation.resume()
+                }
+            ) { link in
+                guard !finished else { return }
+                let timestamp = link.timestamp
+                startTs = startTs ?? timestamp
+                let delta = timestamp - (lastTs ?? timestamp)
+                lastTs = timestamp
+                let elapsed = timestamp - (startTs ?? timestamp)
+                frameIdx += 1
+
+                let (minY, maxY) = Self.scrollableRange(of: scrollView)
+                let colWidth = max(200, controller.columnWidth)
+                let curTop = Self.contentOffsetY(of: scrollView)
+                let dragY = max(0, curTop + 40 + CGFloat((frameIdx * 17) % 520))
+                let dragX = 20 + CGFloat((frameIdx * 29) % Int(max(40, colWidth - 40)))
+
+                if anchor == nil {
+                    anchor =
+                        controller.textPosition(atDocumentPoint: CGPoint(x: 40, y: max(0, baseY + 60)), columnX: 16)
+                        ?? controller.firstTextPosition
+                }
+                if frameIdx.isMultiple(of: 40),
+                    let pos = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16),
+                    let word = controller.wordRange(around: pos)
+                {
+                    controller.setSelection(word)
+                } else if frameIdx % 60 == 30 {
+                    controller.selectAll()
+                    copiedChars = controller.selectedText().count
+                } else if let anchor,
+                    let focus = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16)
+                {
+                    controller.setSelection(CanvasSelection(anchor: anchor, focus: focus))
+                }
+                let rects = controller.currentSelectionRects(columnX: 16, scrollX: { _ in 0 }, fullWidth: true)
+                rectQueries += rects.count
+
+                let nextY = min(max(curTop - 1_200 * delta, minY), maxY)
+                Self.setContentOffsetY(nextY, on: scrollView)
+
+                if elapsed >= seconds {
+                    finished = true
+                    continuation.resume()
+                }
+            }
+        }
+        ChatBenchmarkAutoRun.trace("selection-scrub frames=\(frameIdx) rectQueries=\(rectQueries) selectAllChars=\(copiedChars)")
+        return finish(monitor, label: label)
+    }
+
+    #if os(iOS)
+        /// Sweeps the iOS CanvasScrollView width frame-by-frame (rotation / Split View reflow).
+        func runIOSWidthSweepBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
+            guard !isRunning, let window = Self.appWindow() else { return nil }
+            var found: CanvasScrollView?
+            var queue: [UIView] = [window]
+            while let view = queue.popLast() {
+                if let scroll = view as? CanvasScrollView {
+                    found = scroll
+                    break
+                }
+                queue.append(contentsOf: view.subviews)
+            }
+            guard let scrollView = found else { return nil }
+            let origFrame = scrollView.frame
+            noteStart(label, window: window)
+            isRunning = true
+            defer {
+                scrollView.frame = origFrame
+                scrollView.layoutIfNeeded()
+                isRunning = false
+            }
+
+            let monitor = ChatFramePacingMonitor()
+            var startTs: CFTimeInterval?
+            var finished = false
+            await withCheckedContinuation { continuation in
+                monitor.start(
+                    in: window, maximumWallSeconds: seconds + 15,
+                    onFailure: { reason in
+                        guard !finished else { return }
+                        finished = true
+                        Self.note("invalid measurement: \(reason)")
+                        continuation.resume()
+                    }
+                ) { link in
+                    guard !finished else { return }
+                    startTs = startTs ?? link.timestamp
+                    let progress = (link.timestamp - (startTs ?? link.timestamp)) / seconds
+                    let frac = progress <= 0.5 ? progress * 2 : max(0, 2 - progress * 2)
+                    let targetW = (origFrame.width - 110 * frac).rounded()
+                    scrollView.frame = CGRect(
+                        x: origFrame.minX, y: origFrame.minY, width: max(260, targetW), height: origFrame.height)
+                    scrollView.layoutIfNeeded()
+                    if progress >= 1 {
+                        finished = true
+                        continuation.resume()
+                    }
+                }
+            }
+            return finish(monitor, label: label)
+        }
+    #endif
+
     #if os(macOS)
         /// Narrows the window from its pinned width to `minimumWidth` and back
         /// over `seconds`, one step per display frame, while recording frame

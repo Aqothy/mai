@@ -429,8 +429,210 @@
             return ThreadFixtures.detail(summary: summary, turns: turns)
         }
 
-        /// Lazy sidebar catalog for `-ChatDevExtremeThreads YES` (zero up-front
-        /// payload allocation until the developer taps a thread in the sidebar).
+        static let ultimateTortureID = "synthetic-benchmark-torture"
+        static let ultimateTortureStreamingID = "synthetic-benchmark-torture-stream"
+
+        /// Single kitchen-sink worst-case chat combining every limit into one thread:
+        /// - 1 MB single paragraph with BOM U+FEFF + 256 KB unspaced token
+        /// - 50,000-line syntax-highlighted code block
+        /// - 1 MB minified single-line JSON block (~7.7M pt wide, 2D sparse tiles)
+        /// - 20 KB single non-ASCII code line (CJK + Arabic + ZWJ emoji)
+        /// - 5,000-item list + 1 MB single list item + 500 KB nested quote with tasks/links
+        /// - 500 KB pasted logs + 500 KB reasoning traces
+        /// - 120-row (720-cell) giant Markdown tables (>32-cell sync limit)
+        /// - Ten 220 KB cold unparsed turns (>32 KB sync parse limit)
+        /// - Dense multilingual/BiDi/typography turns (Arabic, Hebrew, CJK, Thai,
+        ///   Devanagari, Myanmar, Emoji ZWJ/flags/keycaps, SmartQuotes/Latin-Ext, 12:34, tabs)
+        /// - 100+ total unique turns (~25 MB) with tools, thoughts, and accessories.
+        static func ultimateTortureThread(
+            identity: String = ultimateTortureID,
+            title: String = "Ultimate Torture (All Limits, 25 MB)"
+        ) -> ThreadDetail {
+            let base = Date(timeIntervalSince1970: 1_800_000_000)
+            let summary = ThreadFixtures.summary(
+                id: identity, title: title, cwd: "/Users/example/Project",
+                agent: ("synthetic", "Synthetic"), createdAt: base, updatedAt: base)
+            func rep(_ unit: String, _ bytes: Int) -> String {
+                String(repeating: unit, count: max(1, bytes / max(1, unit.utf8.count)))
+            }
+
+            let paraUnit = "performance analysis across large documents with AVToWaVe kerning "
+            let para1MB = "\u{FEFF}" + rep(paraUnit, 1_048_576)
+            let unspaced256KB = "https://example.com/" + rep("aB3x9Q_k", 262_144)
+            let code50k =
+                "```swift\n"
+                + (0..<50_000).map { "let item\($0) = process(index: \($0), tag: \"torture\") // ok" }
+                    .joined(separator: "\n")
+                + "\n```"
+            let code1MBLine =
+                "```json\n"
+                + rep(#"{"id":12345,"status":"ok","payload":"abcdefgh"},"#, 1_048_576)
+                + "\n```"
+            let code20kNonASCII =
+                "```json\n"
+                + String(repeating: #"{"title":"日本語テスト","msg":"مرحبا بالعالم","tag":"👩🏽‍💻"},"#, count: 320)
+                + "\n```"
+            let list5000 = (0..<5_000).map { "- Item \($0): detailed torture note with `code\($0)`." }
+                .joined(separator: "\n")
+            let listItem1MB = "- " + rep(paraUnit, 1_048_576)
+            let quote500KB = rep(
+                "> Nested summary with **bold**, *italic*, ~~strike~~, `symbol`, and [link](https://example.com).\n",
+                500_000)
+            let user500KB = rep(
+                "[2026-11-28 00:00:00] INFO worker=4 batch=42 latency_ms=1.2 status=ok\n", 500_000)
+            let thought500KB = String(
+                repeating: "Reasoning step: verifying invariants and layout bounds.\n\n", count: 8_500)
+            let giantTable: String = {
+                var lines = [
+                    "| Metric | Subsystem | Baseline | Current | Delta | Notes |",
+                    "| --- | --- | ---: | ---: | ---: | --- |",
+                ]
+                for row in 0..<120 {
+                    lines.append(
+                        "| row_\(row) | pass_\(row % 7) | \(120 + row) ms | \(18 + row % 11) ms"
+                            + " | -\(80 + row % 15)% | cell \(row) |")
+                }
+                return lines.joined(separator: "\n")
+            }()
+
+            let cjk = rep("高速なテキストレイアウトとスクロール描画のベンチマーク。日本語と中文混合段落の折り返し性能を測定します。", 28_000)
+            let arabic = rep("هذا نص عربي طويل لاختبار سرعة وتطابق تخطيط النصوص المعقدة والكتابة من اليمين إلى اليسار مع أرقام 12345. ", 28_000)
+            let hebrew = rep("זהו טקסט עברי ארוך לבדיקת ביצועי פריסת טקסט דו־כיווני וגלילה חלקה במסמכים גדולים מאוד. ", 20_000)
+            let thai = rep("การทดสอบประสิทธิภาพการจัดวางข้อความภาษาไทยและการตัดคำอย่างแม่นยำในเอกสารขนาดใหญ่ ", 20_000)
+            let devanagari = rep("यह एक लंबा हिंदी पाठ है जो जटिल लिपियों के लिए टेक्स्ट लेआउट और स्क्रॉलिंग प्रदर्शन का परीक्षण करता है। ", 20_000)
+            let myanmar = rep("မြန်မာစာသား စမ်းသပ်ချက် နှင့် စာကြောင်းခွဲခြင်း စွမ်းဆောင်ရည် စစ်ဆေးခြင်း။ ", 20_000)
+            let emoji = rep("Shipping fast 🚀👩🏽‍💻 with flags 🇨🇦🇯🇵 and skin tones 👍🏽✨ plus keycaps 1️⃣2️⃣ in prose! ", 20_000)
+            let smartQuotes = rep("“The quick brown fox”—said the engineer—can’t beat 12:34 café naïve résumé über Straße! ", 28_000)
+            let tabbedProse = (0..<80).map { "col0_\($0)\tcol1_\($0)\tcol2_\($0)\t12:34" }.joined(separator: "\n")
+            let multilingualShowcase = """
+                ## Multilingual, BiDi, Typography & Decorations
+
+                > Nested quote with **bold**, *italic*, ~~strike~~, `inline_code`, 12:34, and [link](https://example.com).
+                > - [x] Completed verification task
+                > - [ ] Pending torture verification task
+
+                | Script | Sample | Time | Link |
+                | :--- | :---: | ---: | :--- |
+                | Arabic | مرحبا بالعالم 12345 | 12:34 | https://example.com/ar |
+                | Hebrew | שלום עולם 67890 | 09:45 | https://example.com/he |
+                | CJK | 日本語・中文テスト | 23:59 | https://example.com/ja |
+                | Emoji | 🚀👩🏽‍💻🇨🇦🇯🇵1️⃣2️⃣ | 120Hz | https://example.com/em |
+
+                \(arabic.prefix(4_000))
+
+                \(hebrew.prefix(3_000))
+
+                \(cjk.prefix(4_000))
+
+                \(thai.prefix(3_000))
+
+                \(devanagari.prefix(3_000))
+
+                \(emoji.prefix(3_000))
+
+                \(smartQuotes.prefix(4_000))
+
+                \(tabbedProse)
+                """
+
+            let fixtures = [
+                ChatMarkdownFixtures.longMarkdown, ChatMarkdownFixtures.codeHeavy,
+                ChatMarkdownFixtures.richBlocks, ChatMarkdownFixtures.essay(wordCount: 2_000),
+                ChatMarkdownFixtures.componentCatalog,
+            ]
+            let scriptPayloads = [cjk, arabic, hebrew, thai, devanagari, myanmar, emoji, smartQuotes]
+
+            let totalTurns = 100
+            var turns: [TurnView] = []
+            turns.reserveCapacity(totalTurns)
+            for turn in 0..<totalTurns {
+                let turnID = "\(identity)-turn-\(turn)"
+                let startedAt = base.addingTimeInterval(Double(turn) * 90)
+                var prompt = userPrompt(turn: turn)
+                var thought = unique(ChatMarkdownFixtures.essay(wordCount: 250), tag: "\(identity)-t-\(turn)")
+                var answer = ""
+                var includeTools = turn.isMultiple(of: 4)
+
+                switch turn {
+                case 0..<10:
+                    // Ten ~220 KB cold unparsed turns (>32 KB sync parse limit).
+                    prompt = "Cold >32 KB unparsed turn \(turn + 1)"
+                    var built = "## Unparsed >32 KB Turn \(turn + 1)\n\n"
+                    var idx = turn
+                    while built.utf8.count < 220_000 {
+                        built += fixtures[idx % fixtures.count] + "\n\n"
+                        idx += 1
+                    }
+                    answer = unique(built, tag: "\(identity)-big-\(turn)")
+                case 10:
+                    prompt = "20 KB single non-ASCII code line"
+                    answer = code20kNonASCII
+                case 11:
+                    prompt = "256 KB unspaced URL/token emergency wrap"
+                    answer = unspaced256KB
+                case 92:
+                    prompt = "Paste 500 KB logs:\n\n" + user500KB
+                    thought = thought500KB
+                    answer = para1MB
+                case 93:
+                    prompt = "Show 5,000-item list and 1 MB single list item"
+                    thought = thought500KB
+                    answer = list5000 + "\n\n" + listItem1MB
+                case 94:
+                    prompt = "Show 500 KB nested blockquote"
+                    answer = quote500KB
+                case 95:
+                    prompt = "Dump 50,000-line code file"
+                    answer = code50k
+                case 96:
+                    prompt = "Giant 120-row (720-cell) table (>32-cell sync limit)"
+                    answer = "### Giant 720-Cell Table\n\n" + giantTable
+                case 97:
+                    prompt = "Dump 1 MB minified JSON on one horizontal line"
+                    answer = code1MBLine
+                case 98:
+                    prompt = "Full multilingual + BiDi + emoji + smart quotes + tabs"
+                    answer = scriptPayloads.joined(separator: "\n\n")
+                case 99:
+                    prompt = "Torture end screen: العربية 日本語 🚀 12:34"
+                    answer = multilingualShowcase
+                    includeTools = true
+                default:
+                    if turn.isMultiple(of: 15) { prompt = user500KB }
+                    if turn.isMultiple(of: 17) {
+                        answer = "### Giant Table (Turn \(turn + 1))\n\n" + giantTable
+                    } else if turn.isMultiple(of: 9) {
+                        answer = unique(scriptPayloads[turn % scriptPayloads.count], tag: "\(identity)-s-\(turn)")
+                    } else {
+                        var built = ""
+                        var idx = turn
+                        while built.utf8.count < 110_000 {
+                            built += fixtures[idx % fixtures.count] + "\n\n"
+                            idx += 1
+                        }
+                        answer = unique(built, tag: "\(identity)-\(turn)")
+                    }
+                }
+
+                var entries = [
+                    ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt),
+                    ThreadFixtures.entry(ref: "\(turnID)-thought", kind: .reasoning, text: thought),
+                ]
+                if includeTools {
+                    for step in 0..<3 { entries.append(toolEntry(turnID: turnID, turn: turn, step: step)) }
+                }
+                entries.append(ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer))
+                turns.append(
+                    ThreadFixtures.turn(
+                        id: turnID, participant: summary.participants[0].id,
+                        startedAt: startedAt, settledAt: startedAt.addingTimeInterval(30), entries: entries))
+            }
+            return ThreadFixtures.detail(summary: summary, turns: turns)
+        }
+
+        /// Lazy sidebar catalog for `-ChatDevExtremeThreads YES`: one unified
+        /// kitchen-sink torture chat (plus a live-streaming variant for streaming
+        /// contention and warm thread-switch testing).
         static func devExtremeThreads() -> [(summary: ThreadSummary, build: () -> ThreadDetail)] {
             let base = Date(timeIntervalSince1970: 1_800_000_000)
             func summary(id: String, title: String, offset: TimeInterval) -> ThreadSummary {
@@ -440,36 +642,23 @@
                     createdAt: base.addingTimeInterval(offset),
                     updatedAt: base.addingTimeInterval(offset))
             }
-            var catalog: [(ThreadSummary, () -> ThreadDetail)] = [
+            return [
                 (
-                    summary(id: "synthetic-benchmark-blanking", title: "Blanking stress repro", offset: 1_100),
-                    { blankingStressThread() }
+                    summary(id: ultimateTortureID, title: "Ultimate Torture (All Limits, 25 MB)", offset: 1_000),
+                    { ultimateTortureThread() }
                 ),
                 (
-                    summary(id: extremeStreaming10MBID, title: "Extreme 10 MB live-streaming", offset: 1_050),
-                    { extremeStreaming10MBThread() }
-                ),
-                (
-                    summary(id: "synthetic-benchmark-20mb", title: "Extreme 20 MB mega-chat", offset: 1_000),
-                    { extremeMegaThread() }
-                ),
-                (
-                    summary(id: "synthetic-benchmark-5mb", title: "Large 5 MB session (40 turns)", offset: 900),
-                    { largeThread() }
-                ),
-                (
-                    summary(id: threadID, title: "Synthetic 1,000 turns (unique)", offset: 800),
-                    { thread(turnCount: 1_000, uniqueAnswers: true) }
+                    summary(
+                        id: ultimateTortureStreamingID,
+                        title: "Ultimate Torture + Live Streaming",
+                        offset: 900),
+                    {
+                        ultimateTortureThread(
+                            identity: ultimateTortureStreamingID,
+                            title: "Ultimate Torture + Live Streaming")
+                    }
                 ),
             ]
-            for (index, fixture) in giantFixtureCatalog().enumerated() {
-                let id = "synthetic-benchmark-giant-\(fixture.name)"
-                catalog.append((
-                    summary(id: id, title: "Giant \(fixture.name)", offset: Double(700 - index * 50)),
-                    fixture.build
-                ))
-            }
-            return catalog
         }
 
         // MARK: Content
