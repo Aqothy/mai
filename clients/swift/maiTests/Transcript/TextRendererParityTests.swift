@@ -58,7 +58,7 @@ struct TextRendererParityTests {
                 data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            )?.makeImage())
+            )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
         ours.draw(band, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -114,7 +114,7 @@ struct TextRendererParityTests {
                 data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            )?.makeImage())
+            )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
         ours.draw(band, in: CGRect(x: 0, y: 0, width: width, height: height))

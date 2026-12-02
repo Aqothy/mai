@@ -57,7 +57,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                 let result = await worker.run(
                     TranscriptStreamWorker.Update(
                         messageID: "m", text: text, isFinished: isFinished, width: width, style: style,
-                        codeColors: [:], isDark: true, drawing: nil))
+                        codeColors: [:], isDark: true))
                 for row in result.rows {
                     let fresh = RowLayoutBuilder.prepare(row.kind, width: width, style: style)
                     #expect(row.prepared.height == fresh.height, "seed \(seed) step \(step) row \(row.index) height")

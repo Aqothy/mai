@@ -284,4 +284,88 @@ struct TranscriptSelectionRegressionTests {
         #expect(rects.first?.rect.minX == columnX && rects.first?.rect.maxX == startCaret.minX)
         #expect(rects.last?.rect.minX == endCaret.minX && rects.last?.rect.maxX == columnX + 200)
     }
+
+    @Test func streamingAppendDoesNotNotifySelectedTextChangeWhenSelectedWordIsUnchanged() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let summary = ThreadFixtures.summary(
+            id: "synthetic-benchmark-stream-select", title: "Stream Select", cwd: "/tmp",
+            agent: ("a", "A"), status: .running, createdAt: base, updatedAt: base)
+        let turn = ThreadFixtures.turn(
+            id: "t1", participant: summary.participants[0].id, state: .running,
+            startedAt: base, settledAt: nil,
+            entries: [
+                ThreadFixtures.entry(
+                    ref: "a1", kind: .assistantMessage, text: "Alpha beta gamma delta", status: .inProgress)
+            ])
+        let detail = ThreadFixtures.detail(summary: summary, turns: [turn])
+        let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+        let host = FakeTranscriptHost()
+        host.controller = controller
+        controller.attach(host)
+        controller.canvas.columnWidth = 500
+        controller.start(store: store, threadID: detail.id)
+        for _ in 0..<40 {
+            controller.frameDidTick()
+            try await Task.sleep(for: .milliseconds(5))
+            if controller.rows.contains(where: { $0.id == "t1|a1#0" }),
+                let idx = controller.canvas.layout.index(for: "t1|a1#0"),
+                controller.canvas.selectableText(ofItemAt: idx)?.contains("delta") == true
+            {
+                break
+            }
+        }
+
+        let rowID = "t1|a1#0"
+        #expect(controller.canvas.layout.index(for: rowID) != nil)
+        // Select the earlier word "beta" (6..<10), not touching the growing tail.
+        controller.setSelection(
+            CanvasSelection(
+                anchor: TextPosition(itemID: rowID, offset: 6),
+                focus: TextPosition(itemID: rowID, offset: 10)))
+        #expect(controller.selectedText() == "beta")
+
+        let delta1 = ThreadEvent(
+            delivery: nil, entry: nil, kind: MaidThreadEventKind.text.rawValue,
+            participant: nil, plan: nil, request: nil, resolved: nil,
+            seq: detail.seq + 1, summary: nil,
+            text: TextAppend(entry: "a1", stream: "", text: " epsilon zeta eta", turn: "t1"),
+            thread: detail.id, turn: nil)
+        store.applySyntheticBenchmarkEvent(delta1)
+        for _ in 0..<40 {
+            controller.frameDidTick()
+            try await Task.sleep(for: .milliseconds(5))
+            if let idx = controller.canvas.layout.index(for: rowID),
+                controller.canvas.selectableText(ofItemAt: idx)?.contains("eta") == true
+            {
+                break
+            }
+        }
+        #expect(controller.selectedText() == "beta")
+        #expect(host.selectedTextWillChangeCount == 0)
+        #expect(host.selectedTextDidChangeCount == 0)
+
+        // Now select through the growing end of the streaming reply: it must grow and notify the host.
+        let idx = try #require(controller.canvas.layout.index(for: rowID))
+        let endLen = try #require(controller.canvas.selectableLength(ofItemAt: idx))
+        controller.setSelection(
+            CanvasSelection(
+                anchor: TextPosition(itemID: rowID, offset: 6),
+                focus: TextPosition(itemID: rowID, offset: endLen)))
+        let delta2 = ThreadEvent(
+            delivery: nil, entry: nil, kind: MaidThreadEventKind.text.rawValue,
+            participant: nil, plan: nil, request: nil, resolved: nil,
+            seq: detail.seq + 2, summary: nil,
+            text: TextAppend(entry: "a1", stream: "", text: " theta", turn: "t1"),
+            thread: detail.id, turn: nil)
+        store.applySyntheticBenchmarkEvent(delta2)
+        for _ in 0..<40 {
+            controller.frameDidTick()
+            try await Task.sleep(for: .milliseconds(5))
+            if controller.selectedText().contains("theta") { break }
+        }
+        #expect(controller.selectedText().contains("theta"))
+        #expect(host.selectedTextWillChangeCount > 0)
+        #expect(host.selectedTextDidChangeCount == host.selectedTextWillChangeCount)
+    }
 }

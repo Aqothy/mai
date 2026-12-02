@@ -299,6 +299,7 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
         _ = await benchmark.runHorizontalCodeScrubBenchmark(seconds: 3, label: "hscroll-1mb-code")
         _ = await benchmark.runSelectionScrubBenchmark(seconds: 3, label: "selection-scrub-bidi")
         _ = await benchmark.runChaosScrubBenchmark(seconds: 4, label: "chaos-scrub-14kpps")
+        await benchmark.scrollToFixedResizePosition()
 
         #if os(macOS)
             if let window = ChatBenchmarkModel.appWindow() {
@@ -318,12 +319,18 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
         _ = await benchmark.runChaosScrubBenchmark(seconds: 2.5, label: "stream-8kcps-chaos-scrub")
         await streamTask.value
 
-        let alt = ChatSyntheticBenchmarkThread.thread(turnCount: 200, identity: "torture-alt")
+        let alt = ChatSyntheticBenchmarkThread.thread(turnCount: 200, identity: "synthetic-benchmark-torture-alt")
         store.insertSyntheticBenchmarkThread(alt)
         _ = await measureOpenCheckpoint(threadID: alt.id, label: "open-alt-200", buildMs: 0)
         _ = await measureOpenCheckpoint(threadID: detail.id, label: "reopen-torture-warm", buildMs: 0)
 
         emitMemoryCheckpoint(label: "memory-final")
+        // Caches that trim themselves once scrolling stops in an open chat (switching chats already empties
+        // them) show up only after a pause.
+        _ = await benchmark.runChaosScrubBenchmark(seconds: 1.5, label: "idle-prelude-scrub")
+        emitMemoryCheckpoint(label: "memory-scrolled")
+        try? await Task.sleep(for: .seconds(5))
+        emitMemoryCheckpoint(label: "memory-idle")
     }
 
     /// Single-launch full benchmark covering every transcript hotspot:

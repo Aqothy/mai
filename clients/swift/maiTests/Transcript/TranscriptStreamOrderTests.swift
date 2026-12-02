@@ -41,31 +41,15 @@ struct TranscriptStreamOrderTests {
         let before = paragraph("The first words", version: 0)
         let after = paragraph(String(repeating: "the first words and many more after them ", count: 8), version: 1)
         let layer = mounted(before, palette: palette)
-        let drawn = DrawnBands.draw(
-            after, after: before, palette: palette, scale: 2, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        #expect(!drawn.bands.isEmpty)
         layer.frame.size.height = after.height
-        layer.show(itemID: "row", entry: after, palette: palette, drawsScrollableRegion: true, scale: 2, drawn: drawn)
+        layer.show(itemID: "row", entry: after, palette: palette, drawsScrollableRegion: true, scale: 2)
+        layer.drawBands(in: layer.bounds, visible: layer.bounds)
         let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(!bands.isEmpty)
         #expect(bands.allSatisfy { $0.isCurrent && $0.contents != nil })
         let expectedBounds = after.content.paintedBounds(
             drawsScrollableRegion: true, itemWidth: 400, itemHeight: after.height)
         #expect(bands.map(\.frame) == CanvasItemLayer.bandFrames(in: expectedBounds))
-    }
-
-    @Test func bandsDrawnWithAnotherPaletteAreNotShown() {
-        let before = paragraph("The first words", version: 0)
-        let after = paragraph("The first words and more", version: 1)
-        let layer = mounted(before, palette: TextPalette.resolveForTests)
-        let drawn = DrawnBands.draw(
-            after, after: before, palette: TextPalette.resolveForTests, scale: 2,
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        layer.show(
-            itemID: "row", entry: after, palette: TextPalette.resolveForTests, drawsScrollableRegion: true, scale: 2,
-            drawn: drawn)
-        let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
-        #expect(bands.contains { !$0.isCurrent })
     }
 
     @Test func aBandTakesAnyBitmapNewerThanItShowsButNotOlder() {
@@ -111,9 +95,10 @@ struct TranscriptStreamOrderTests {
     private static let freedMarkerKey = malloc(1)!
 
     @Test(arguments: [false, true]) func aBandFreesItsOldBitmapOffTheMainThread(replacing: Bool) async throws {
+        // A size no other test rasters, so no parallel test takes this surface out of the shared pool.
         let raster = BandRaster(
             content: EmptyPreparedItem(), palette: TextPalette.resolveForTests, drawsScrollableRegion: true,
-            rect: CGRect(x: 0, y: 0, width: 64, height: 64), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
+            rect: CGRect(x: 0, y: 0, width: 333, height: 333), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         let band = CanvasBandLayer()
         let freed = FreedThread()
         do {
@@ -126,10 +111,54 @@ struct TranscriptStreamOrderTests {
         } else {
             band.release()
         }
+        // A retired surface is recycled into the pool off main; draining the pool frees it.
         for _ in 0..<200 where freed.onMain.withLock({ $0 }) == nil {
+            BandRasterizer.drainSurfacePool()
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(freed.onMain.withLock { $0 } == false)
+    }
+
+    private struct TopRowFill: CanvasPreparedItem {
+        let height: CGFloat
+        func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
+        }
+    }
+
+    /// Pooled surfaces round up to size buckets, so a band's bitmap is often taller than the band; its top
+    /// rows must show at the band's top.
+    @Test func aBitmapTallerThanItsBandShowsFromItsTopRow() throws {
+        let rect = CGRect(x: 0, y: 0, width: 40, height: 37)
+        let bitmap = try #require(
+            BandRasterizer.bitmap(
+                BandRaster(
+                    content: TopRowFill(height: 37), palette: TextPalette.resolveForTests,
+                    drawsScrollableRegion: true, rect: rect, scale: 1, colorSpace: CanvasItemLayer.colorSpace)))
+        #expect(bitmap.surface.height > 37)
+        let band = CanvasBandLayer()
+        band.frame = rect
+        band.show(bitmap, generation: band.generation)
+        let root = CALayer()
+        root.frame = rect
+        root.addSublayer(band)
+        let context = try #require(
+            CGContext(
+                data: nil, width: 40, height: 37, bitsPerComponent: 8, bytesPerRow: 160,
+                space: CanvasItemLayer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        #if os(macOS)
+            root.isGeometryFlipped = true
+            let topRow = 36 * 160
+        #else
+            // UIKit draws layers into a context flipped to a top-left origin.
+            context.translateBy(x: 0, y: 37)
+            context.scaleBy(x: 1, y: -1)
+            let topRow = 0
+        #endif
+        root.render(in: context)
+        let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+        #expect(pixels[topRow] > 200)
     }
 
     @Test func rowsHoldBitmapsOnlyForWhatTheyPaint() {
@@ -168,14 +197,6 @@ struct TranscriptStreamOrderTests {
         let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(!bands.isEmpty)
         #expect(bands.allSatisfy { !$0.isCurrent })
-
-        let after = paragraph("Colors and more", version: 1)
-        let drawn = DrawnBands.draw(
-            after, after: before, palette: palette, scale: 2, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        layer.show(
-            itemID: "row", entry: after, palette: palette, drawsScrollableRegion: true, scale: 2, colorSpace: displayP3,
-            drawn: drawn)
-        #expect(bands.allSatisfy { $0.contents == nil || !$0.isCurrent })
     }
 
     #if os(macOS)
@@ -192,23 +213,6 @@ struct TranscriptStreamOrderTests {
         }
     #endif
 
-    @Test func wideCodePreDrawsItsChangedBodyBands() {
-        let palette = TextPalette.resolveForTests
-        let longLine = String(repeating: "x", count: 200)
-        let kind1 = TranscriptRowKind.markdownBlock(
-            .code(language: "go", code: longLine), .init(isFirst: true, isLast: true))
-        let kind2 = TranscriptRowKind.markdownBlock(
-            .code(language: "go", code: longLine + "\n" + longLine), .init(isFirst: true, isLast: true))
-        let key1 = LayoutKey(contentVersion: 0, width: 300, styleVersion: style.version)
-        let key2 = LayoutKey(contentVersion: 1, width: 300, styleVersion: style.version)
-        let l1 = RowLayoutBuilder.entry(rowID: "c", kind: kind1, key: key1, style: style)
-        let l2 = RowLayoutBuilder.entry(rowID: "c", kind: kind2, key: key2, style: style)
-        #expect((l2.content as? TranscriptPreparedRow)?.scrollableRegion != nil)
-        let drawn = DrawnBands.draw(
-            l2, after: l1, palette: palette, scale: 2, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        #expect(!drawn.regionBands.isEmpty)
-    }
-
     @Test func aTextSizeChangeMidStreamLaysTheReplyOutAgain() async {
         let worker = TranscriptStreamWorker()
         let bigger = TextStyle(version: style.version + 1) { role in
@@ -217,7 +221,7 @@ struct TranscriptStreamOrderTests {
         func update(_ style: TextStyle) -> TranscriptStreamWorker.Update {
             .init(
                 messageID: "m", text: "One\n\nTwo\n\nThr", isFinished: false, width: 400, style: style, codeColors: [:],
-                isDark: nil, drawing: nil)
+                isDark: nil)
         }
         _ = await worker.run(update(style))
         let result = await worker.run(update(bigger))
@@ -230,7 +234,7 @@ struct TranscriptStreamOrderTests {
         var accessoryOrigins: [String: CGPoint] = [:]
         func showScrollableRegion(
             itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
-            visible: CGRect, streamed: DrawnBands?
+            visible: CGRect
         ) { wideOrigins[itemID] = origin }
         func removeScrollableRegion(itemID: String) { wideOrigins[itemID] = nil }
         func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {}

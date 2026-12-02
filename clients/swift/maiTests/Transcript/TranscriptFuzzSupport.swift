@@ -263,11 +263,13 @@ nonisolated enum TranscriptFuzz {
         let surface = bitmap.surface
         surface.lock(options: .readOnly, seed: nil)
         defer { surface.unlock(options: .readOnly, seed: nil) }
-        let rowBytes = surface.width * 4
+        // A pooled surface can be larger than its band (size buckets); only the band's own pixels are shown.
+        let rowBytes = Int(rect.width.rounded(.up)) * 4
+        let rows = Int(rect.height.rounded(.up))
         var bytes: [UInt8] = []
-        bytes.reserveCapacity(rowBytes * surface.height)
+        bytes.reserveCapacity(rowBytes * rows)
         let base = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
-        for row in 0..<surface.height {
+        for row in 0..<rows {
             bytes.append(contentsOf: UnsafeBufferPointer(start: base + row * surface.bytesPerRow, count: rowBytes))
         }
         return bytes

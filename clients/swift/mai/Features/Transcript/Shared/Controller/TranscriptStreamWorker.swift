@@ -2,7 +2,7 @@ import AquaCanvas
 import CoreGraphics
 import Foundation
 
-/// Parses streaming messages and prepares + pre-draws changed blocks off the
+/// Parses streaming messages and prepares changed blocks off the
 /// main thread, one update per frame at most.
 actor TranscriptStreamWorker {
     struct Update: Sendable {
@@ -14,14 +14,12 @@ actor TranscriptStreamWorker {
         let style: TextStyle
         let codeColors: [String: CodeColors]
         let isDark: Bool?
-        let drawing: DrawnBands.Drawing?
     }
 
     struct Row: Sendable {
         let index: Int
         let kind: TranscriptRowKind
         let prepared: TranscriptPreparedRow
-        let drawn: DrawnBands?
     }
 
     struct Result: Sendable {
@@ -39,7 +37,7 @@ actor TranscriptStreamWorker {
     private struct ShownState {
         let width: CGFloat
         let styleVersion: Int
-        let rows: [(kind: TranscriptRowKind, entry: PreparedEntry, prepared: TranscriptPreparedRow)]
+        let rows: [(kind: TranscriptRowKind, prepared: TranscriptPreparedRow)]
     }
 
     private var parsers: [String: StreamingMarkdownParser] = [:]
@@ -61,7 +59,7 @@ actor TranscriptStreamWorker {
             $0.width == update.width && $0.styleVersion == update.style.version ? $0 : nil
         }
         let previous = state?.rows ?? []
-        var current: [(kind: TranscriptRowKind, entry: PreparedEntry, prepared: TranscriptPreparedRow)] = []
+        var current: [(kind: TranscriptRowKind, prepared: TranscriptPreparedRow)] = []
         current.reserveCapacity(kinds.count)
         var changed: [Row] = []
         for index in 0..<kinds.count {
@@ -82,16 +80,8 @@ actor TranscriptStreamWorker {
             }
             let prepared = RowLayoutBuilder.prepare(
                 kind, width: update.width, style: update.style, codeColors: colors, previous: prevContent)
-            let entry = PreparedEntry(
-                itemID: rowID,
-                key: LayoutKey(contentVersion: -1, width: update.width, styleVersion: update.style.version),
-                content: prepared)
-            let drawn = update.drawing.map {
-                DrawnBands.draw(
-                    entry, after: before?.entry, palette: $0.palette, scale: $0.scale, colorSpace: $0.colorSpace)
-            }
-            current.append((kind, entry, prepared))
-            changed.append(Row(index: index, kind: kind, prepared: prepared, drawn: drawn))
+            current.append((kind, prepared))
+            changed.append(Row(index: index, kind: kind, prepared: prepared))
         }
         if update.isFinished {
             shown[update.messageID] = nil

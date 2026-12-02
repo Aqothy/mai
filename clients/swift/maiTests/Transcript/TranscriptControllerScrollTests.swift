@@ -441,14 +441,17 @@ struct TranscriptControllerScrollTests {
         #expect(host.viewportTop < before + 200)
     }
 
-    @Test func aSelectionKeepsFollowing() {
+    @Test func aSelectionStopsFollowing() {
         let (controller, host) = make()
         controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
         controller.setSelection(
             CanvasSelection(
                 anchor: TextPosition(itemID: "row-8", offset: 0), focus: TextPosition(itemID: "row-9", offset: 1)))
         controller.setHeights(["row-9": 300])
-        #expect(host.viewportTop == 1_000)
+        #expect(host.viewportTop == 800)
+        #expect(!controller.isFollowing)
+        controller.setSelection(nil)
+        host.readerScroll(toTop: 1_000)
         #expect(controller.isFollowing)
     }
 

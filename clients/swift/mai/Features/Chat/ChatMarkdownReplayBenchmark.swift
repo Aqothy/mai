@@ -40,12 +40,6 @@
                     ("long-paragraph", longParagraph(words: 2500)),
                 ]
             let style = TextStyle.current()
-            #if os(macOS)
-                let palette = TextPalette.resolve(for: NSAppearance(named: .darkAqua) ?? NSAppearance.currentDrawing())
-            #else
-                let palette = TextPalette.resolve(for: UITraitCollection(userInterfaceStyle: .dark))
-            #endif
-            let drawing = DrawnBands.Drawing(palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
             for fixture in fixtures {
                 let bytes = fixture.text.utf8.count
                 let started = ContinuousClock.now
@@ -54,30 +48,25 @@
                 print(result(["fixture": fixture.name, "mode": "one-shot parse", "bytes": bytes, "totalMilliseconds": parse,
                     "mebibytesPerSecond": Double(bytes) / 1_048_576 / max(parse / 1000, 1e-9)]))
                 for chunk in isExtreme ? [256] : [24, 256] {
-                    for draws in isExtreme ? [true] : [false, true] {
-                        let times = await replay(
-                            fixture.text, chunk: chunk, style: style, drawing: draws ? drawing : nil)
-                        let sorted = times.sorted()
-                        let tail = Array(times.suffix(max(1, times.count / 10))).sorted()
-                        print(result([
-                            "fixture": fixture.name, "mode": draws ? "parse+layout+draw" : "parse+layout",
-                            "chunkBytes": chunk, "bytes": bytes, "updates": times.count,
-                            "totalMilliseconds": times.reduce(0, +),
-                            "medianMilliseconds": sorted[sorted.count / 2],
-                            "p95Milliseconds": sorted[min(sorted.count - 1, sorted.count * 95 / 100)],
-                            "maxMilliseconds": sorted.last ?? 0,
-                            "lastTenthMedianMilliseconds": tail[tail.count / 2],
-                        ]))
-                    }
+                    let times = await replay(fixture.text, chunk: chunk, style: style)
+                    let sorted = times.sorted()
+                    let tail = Array(times.suffix(max(1, times.count / 10))).sorted()
+                    print(result([
+                        "fixture": fixture.name, "mode": "parse+layout",
+                        "chunkBytes": chunk, "bytes": bytes, "updates": times.count,
+                        "totalMilliseconds": times.reduce(0, +),
+                        "medianMilliseconds": sorted[sorted.count / 2],
+                        "p95Milliseconds": sorted[min(sorted.count - 1, sorted.count * 95 / 100)],
+                        "maxMilliseconds": sorted.last ?? 0,
+                        "lastTenthMedianMilliseconds": tail[tail.count / 2],
+                    ]))
                 }
             }
         }
 
         /// Per-update durations of streaming `text` in `chunk`-byte appends
         /// (whole characters), ending with the final parse.
-        private static func replay(
-            _ text: String, chunk: Int, style: TextStyle, drawing: DrawnBands.Drawing?
-        ) async -> [Double] {
+        private static func replay(_ text: String, chunk: Int, style: TextStyle) async -> [Double] {
             let worker = TranscriptStreamWorker()
             let utf8 = text.utf8
             var times: [Double] = []
@@ -90,7 +79,7 @@
                 }
                 let update = TranscriptStreamWorker.Update(
                     messageID: "replay", text: String(text[..<end]), isFinished: isFinished, width: 700, style: style,
-                    codeColors: [:], isDark: true, drawing: drawing)
+                    codeColors: [:], isDark: true)
                 let started = ContinuousClock.now
                 _ = await worker.run(update)
                 times.append(milliseconds(started.duration(to: .now)))
@@ -376,7 +365,7 @@
                     while end < utf8.endIndex, end.samePosition(in: text) == nil { utf8.formIndex(after: &end) }
                     let update = TranscriptStreamWorker.Update(
                         messageID: "s", text: String(text[..<end]), isFinished: false, width: 728, style: style,
-                        codeColors: [:], isDark: true, drawing: nil)
+                        codeColors: [:], isDark: true)
                     let start = ContinuousClock.now
                     _ = await worker.run(update)
                     times.append(milliseconds(start.duration(to: .now)))

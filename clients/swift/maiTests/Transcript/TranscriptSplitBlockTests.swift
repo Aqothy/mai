@@ -52,7 +52,7 @@ nonisolated struct TranscriptSplitBlockTests {
             if let region {
                 document.showScrollableRegion(
                     itemID: row.id, region: region, key: entry.key,
-                    origin: .zero, drawn: .null, visible: .null, streamed: nil)
+                    origin: .zero, drawn: .null, visible: .null)
             }
             #expect(document.wideBlocks[row.id]?.scrollX == 700)
 
@@ -67,7 +67,7 @@ nonisolated struct TranscriptSplitBlockTests {
             if let narrowRegion = (narrowEntry.content as? TranscriptPreparedRow)?.scrollableRegion {
                 document.showScrollableRegion(
                     itemID: narrow.id, region: narrowRegion, key: narrowEntry.key,
-                    origin: .zero, drawn: .null, visible: .null, streamed: nil)
+                    origin: .zero, drawn: .null, visible: .null)
             }
             #expect(controller.canvas.scrollableRegionOffsets[narrow.id] == nil)
             #expect(document.wideBlocks[narrow.id]?.scrollX == 0)

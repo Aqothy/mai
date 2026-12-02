@@ -54,6 +54,10 @@ nonisolated struct ChatFramePacingReport: Codable, Equatable, Sendable {
     /// Visible rows placed at another height than their layout's (overlap or
     /// gap); 0 when correct. Nil for the old transcript.
     var misplacedRows: Int?
+    /// CPU time of every thread in the process during the pass (user + system).
+    /// Main-thread time alone hides work moved to background raster and layout
+    /// threads, which still costs battery and competes for cores.
+    var processCPUMilliseconds: Double?
 
     var summary: String {
         """
@@ -62,6 +66,7 @@ nonisolated struct ChatFramePacingReport: Codable, Equatable, Sendable {
         callback interval ms: p50 \(p50FrameMilliseconds.formatted(.number.precision(.fractionLength(2)))) · p95 \(p95FrameMilliseconds.formatted(.number.precision(.fractionLength(2)))) · p99 \(p99FrameMilliseconds.formatted(.number.precision(.fractionLength(2)))) · max \(maxFrameMilliseconds.formatted(.number.precision(.fractionLength(2)))) (target \(expectedFrameMilliseconds.formatted(.number.precision(.fractionLength(2)))))
         late callbacks: \(hitchCount) · \(hitchTimeMillisecondsPerSecond.formatted(.number.precision(.fractionLength(2)))) excess ms/s
         main-thread work ms per frame: p50 \(p50MainThreadMilliseconds.formatted(.number.precision(.fractionLength(2)))) · p95 \(p95MainThreadMilliseconds.formatted(.number.precision(.fractionLength(2)))) · p99 \(p99MainThreadMilliseconds.formatted(.number.precision(.fractionLength(2)))) · max \(maxMainThreadMilliseconds.formatted(.number.precision(.fractionLength(2)))) · over 8.33 ms: \(framesOver120HzBudget) · over 16.67 ms: \(framesOver60HzBudget)
+        process CPU ms (all threads): \((processCPUMilliseconds ?? 0).formatted(.number.precision(.fractionLength(0))))
         """
     }
 
@@ -93,7 +98,16 @@ final class ChatFramePacingMonitor: NSObject {
     /// How long the run loop has been awake since the last callback.
     private var busyTime: CFTimeInterval = 0
     private var mainThreadWork: [CFTimeInterval] = []
+    private var startCPUTime: Double = 0
     private(set) var displayMaximumFPS = 60
+
+    /// User + system CPU seconds of every thread in this process so far.
+    static func processCPUSeconds() -> Double {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
+        func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1e6 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
 
     func start(
         in window: ChatBenchmarkWindow?,
@@ -146,6 +160,7 @@ final class ChatFramePacingMonitor: NSObject {
         )
         link.add(to: .main, forMode: .common)
         displayLink = link
+        startCPUTime = Self.processCPUSeconds()
         observeMainRunLoop()
         watchdog = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(maximumWallSeconds)) } catch { return }
@@ -243,7 +258,8 @@ final class ChatFramePacingMonitor: NSObject {
             p99MainThreadMilliseconds: percentile(0.99, of: work),
             maxMainThreadMilliseconds: (work.last ?? 0) * 1_000,
             framesOver120HzBudget: work.count { $0 > 1.0 / 120 },
-            framesOver60HzBudget: work.count { $0 > 1.0 / 60 }
+            framesOver60HzBudget: work.count { $0 > 1.0 / 60 },
+            processCPUMilliseconds: (Self.processCPUSeconds() - startCPUTime) * 1_000
         )
     }
 
@@ -511,17 +527,18 @@ final class ChatBenchmarkModel {
             return nil
         }
         targetItemY = findWideBlockY()
-        if targetItemY == nil {
+        // The wide line may sit in an unexpanded message anywhere in the chat: jump to the item
+        // whose source holds the longest line, let it expand and lay out, then look again.
+        if targetItemY == nil, let index = Self.longestLineItemIndex(in: controller) {
             let (minY, maxY) = Self.scrollableRange(of: scrollView)
-            var probeY = maxY
-            for _ in 0..<25 {
-                Self.setContentOffsetY(max(minY, probeY), on: scrollView)
-                try? await Task.sleep(for: .milliseconds(40))
+            for _ in 0..<20 {
+                let current = Self.longestLineItemIndex(in: controller) ?? index
+                Self.setContentOffsetY(min(max(minY, controller.layout.offset(at: current) - 60), maxY), on: scrollView)
+                try? await Task.sleep(for: .milliseconds(50))
                 if let found = findWideBlockY() {
                     targetItemY = found
                     break
                 }
-                probeY -= 500
             }
         }
         if let targetY = targetItemY {
@@ -622,6 +639,34 @@ final class ChatBenchmarkModel {
         return finish(monitor, label: label)
     }
 
+    /// The item (row or unexpanded message) whose text holds the longest single line.
+    private static func longestLineItemIndex(in controller: CanvasController) -> Int? {
+        var best: (index: Int, length: Int)?
+        for (index, item) in controller.items.enumerated() {
+            let text: String
+            if let pending = item as? TranscriptPendingItem {
+                text = pending.source
+            } else if let row = item as? TranscriptRow, case .markdownBlock(.code(_, let code), _) = row.kind {
+                text = code
+            } else {
+                continue
+            }
+            var longest = 0
+            var run = 0
+            for byte in text.utf8 {
+                if byte == UInt8(ascii: "\n") {
+                    longest = max(longest, run)
+                    run = 0
+                } else {
+                    run += 1
+                }
+            }
+            longest = max(longest, run)
+            if longest > 5_000, longest > (best?.length ?? 0) { best = (index, longest) }
+        }
+        return best?.index
+    }
+
     /// Drives live selection dragging across mixed blocks, BiDi paragraphs, and
     /// wide code, plus word selection, select-all copy, and scrolling with active selection.
     func runSelectionScrubBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
@@ -683,7 +728,7 @@ final class ChatBenchmarkModel {
                     controller.setSelection(word)
                 } else if frameIdx % 60 == 30 {
                     controller.selectAll()
-                    copiedChars = controller.selectedText().count
+                    copiedChars = controller.selectedText().utf16.count
                 } else if let anchor,
                     let focus = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16)
                 {
@@ -703,6 +748,15 @@ final class ChatBenchmarkModel {
         }
         ChatBenchmarkAutoRun.trace("selection-scrub frames=\(frameIdx) rectQueries=\(rectQueries) selectAllChars=\(copiedChars)")
         return finish(monitor, label: label)
+    }
+
+    /// Jumps to a deterministic offset near the bottom (over the multilingual showcase) so
+    /// resize runs measure the same rows instead of wherever chaos-scrub happened to stop.
+    func scrollToFixedResizePosition(offsetFromEnd: CGFloat = 900) async {
+        guard let window = Self.appWindow(), let scrollView = Self.transcriptScrollView(in: window) else { return }
+        let (minY, maxY) = Self.scrollableRange(of: scrollView)
+        Self.setContentOffsetY(max(minY, maxY - offsetFromEnd), on: scrollView)
+        try? await Task.sleep(for: .milliseconds(100))
     }
 
     #if os(iOS)

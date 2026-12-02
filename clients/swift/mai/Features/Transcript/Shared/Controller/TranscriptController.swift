@@ -14,7 +14,7 @@ final class TranscriptController {
         parsedMessages = [:]
         turns = []
         turnRevisions = []
-        Task.detached(priority: .userInitiated) { _ = retained }
+        Task.detached(priority: .utility) { withExtendedLifetime(retained) {} }
     }
 
     let canvas: CanvasController

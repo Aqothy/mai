@@ -17,6 +17,8 @@ final class FakeTranscriptHost: CanvasViewportHost {
     private(set) var offset: CGFloat = 0
     private(set) var isContentVisible = false
     private(set) var rowPlacements = 0
+    private(set) var selectedTextWillChangeCount = 0
+    private(set) var selectedTextDidChangeCount = 0
 
     var animatesJumps = false
 
@@ -53,6 +55,10 @@ final class FakeTranscriptHost: CanvasViewportHost {
     func setNeedsItemPlacement() { rowPlacements += 1 }
 
     func setNeedsFrameUpdates(_ needed: Bool) {}
+
+    func selectedTextWillChange() { selectedTextWillChangeCount += 1 }
+
+    func selectedTextDidChange() { selectedTextDidChangeCount += 1 }
 
     func readerScroll(toOffset offset: CGFloat) {
         moved { self.offset = offset }

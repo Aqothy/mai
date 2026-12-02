@@ -114,19 +114,6 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         rowLayer.releaseBands(outside: farRect)
         let afterRelease = rowLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(afterRelease.isEmpty)
-
-        // Streaming DrawnBands pre-draw must also stay bounded to leftmost 2 columns.
-        let streamed = DrawnBands.draw(
-            entry, after: nil, palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
-        #expect(!streamed.regionBands.isEmpty)
-        #expect(streamed.regionBands.count <= 2)
-        for item in streamed.regionBands {
-            #expect(item.frame.width <= CanvasItemLayer.bandWidth)
-            #expect(item.bitmap != nil)
-            if let surface = item.bitmap?.surface {
-                #expect(surface.allocationSize <= 16 * 1024 * 1024)
-            }
-        }
     }
 
     @Test func horizontalGlyphCullingMatchesFullRenderBitForBit() async throws {
@@ -544,31 +531,5 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(layout.lines.map(\.range) == refRanges)
         #expect(layout.lines.count == 2)
         #expect(layout.caretOffsets(forLineAt: 1).first == 0)
-    }
-
-    @Test func drawnBandsRedrawsShrunkWideTile() async {
-        let style = await TextStyle.current()
-        let wideLine = String(repeating: "W", count: 160)
-        let narrowerLine = String(repeating: "W", count: 130)
-        let key1 = LayoutKey(contentVersion: 1, width: 728, styleVersion: style.version)
-        let key2 = LayoutKey(contentVersion: 2, width: 728, styleVersion: style.version)
-        let l1 = RowLayoutBuilder.entry(
-            rowID: "c", kind: .markdownBlock(.code(language: nil, code: wideLine), .single), key: key1, style: style)
-        let l2 = RowLayoutBuilder.entry(
-            rowID: "c", kind: .markdownBlock(.code(language: nil, code: narrowerLine), .single), key: key2, style: style)
-        guard let b1 = (l1.content as? TranscriptPreparedRow)?.scrollableRegion,
-            let b2 = (l2.content as? TranscriptPreparedRow)?.scrollableRegion
-        else {
-            Issue.record("Expected wide bodies")
-            return
-        }
-        #expect(b1.contentWidth > CanvasItemLayer.bandWidth)
-        #expect(b2.contentWidth > CanvasItemLayer.bandWidth)
-        #expect(b2.contentWidth < b1.contentWidth)
-        let palette = await TextPalette.resolveForTests
-        let drawn = DrawnBands.draw(l2, after: l1, palette: palette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
-        let shrunkCol1Frame = CGRect(
-            x: CanvasItemLayer.bandWidth, y: 0, width: b2.contentWidth - CanvasItemLayer.bandWidth, height: b2.frame.height)
-        #expect(drawn.regionBands.contains { $0.frame == shrunkCol1Frame })
     }
 }

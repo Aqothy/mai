@@ -209,15 +209,9 @@ extension TranscriptController {
             guard stream.isFinishing || stream.releasedLength > shown else { continue }
             stream.isInFlight = true
             streams[messageID] = stream
-            let drawing = canvas.palette.map { palette in
-                DrawnBands.Drawing(
-                    palette: palette, scale: canvas.host?.scale ?? 2,
-                    colorSpace: canvas.host?.colorSpace ?? CanvasItemLayer.colorSpace)
-            }
             let update = TranscriptStreamWorker.Update(
                 messageID: messageID, kind: stream.kind, text: released, isFinished: stream.isFinishing,
-                width: canvas.columnWidth, style: canvas.style, codeColors: [:], isDark: canvas.palette?.isDark,
-                drawing: drawing)
+                width: canvas.columnWidth, style: canvas.style, codeColors: [:], isDark: canvas.palette?.isDark)
             let worker = streamWorker
             Task { [weak self] in
                 let result = await worker.run(update)
@@ -280,57 +274,92 @@ extension TranscriptController {
                 1
             }
         let selectionFollows = selectionEnd(atEndOf: existing)
-        let selectionTouchesStream: Bool = {
-            guard let ordered = canvas.orderedSelection(), let first = existing.first, let last = existing.last else {
-                return false
-            }
-            return ordered.start.index <= last && ordered.end.index >= first
-        }()
-        if selectionTouchesStream { canvas.host?.selectedTextWillChange() }
-
         let laidOut = result.width == canvas.columnWidth && result.styleVersion == canvas.style.version ? result.rows : []
         var heights: [String: CGFloat] = [:]
         let sameCountAndIDs =
             existing.count == expectedRowCount
             && (existing.isEmpty || canvas.items[existing[existing.count - 1]].id == message.parsedRowID(at: existing.count - 1))
-        let lastRowID: String?
+
+        var changedRows: [(Int, TranscriptRow)] = []
+        var replacementRows: [TranscriptRow] = []
         if sameCountAndIDs, !existing.isEmpty {
-            var changed: [(Int, TranscriptRow)] = []
-            changed.reserveCapacity(result.rows.count)
+            changedRows.reserveCapacity(result.rows.count)
             for row in result.rows where row.index < existing.count {
                 let id = message.parsedRowID(at: row.index)
                 let rowMetrics = row.index < result.metrics.count ? result.metrics[row.index] : nil
                 let updated = TranscriptRow(
                     id: id, sourceID: messageID, kind: row.kind, messageID: message.messageID, role: message.role,
                     turnID: turnID, metrics: rowMetrics)
-                changed.append((existing[row.index], updated))
+                changedRows.append((existing[row.index], updated))
             }
-            for row in laidOut where row.index < existing.count {
-                let id = message.parsedRowID(at: row.index)
-                heights[id] = row.prepared.height
-                canvas.measuredItemHeights[id] = row.prepared.height
-            }
-            updateRows(changed, heights: heights)
-            lastRowID = message.parsedRowID(at: existing.count - 1)
         } else {
             let kinds = TranscriptMessage.rowKinds(for: result.blocks, kind: result.kind)
-            let newRows = kinds.enumerated().map { index, kind in
+            replacementRows = kinds.enumerated().map { index, kind in
                 let rowMetrics = index < result.metrics.count ? result.metrics[index] : nil
                 return TranscriptRow(
                     id: message.parsedRowID(at: index), sourceID: messageID, kind: kind,
                     messageID: message.messageID, role: message.role, turnID: turnID, metrics: rowMetrics)
             }
-            for row in laidOut where row.index < newRows.count && newRows[row.index].kind == row.kind {
-                heights[newRows[row.index].id] = row.prepared.height
-                canvas.measuredItemHeights[newRows[row.index].id] = row.prepared.height
+        }
+
+        // Only notify UIKit's textWillChange/textDidChange when the selected text itself actually changes
+        // (or grows at the stream tail); firing it on every streaming tick dismisses UIKit's edit menu.
+        let selectedTextChanges: Bool = {
+            if selectionFollows != nil { return true }
+            guard let ordered = canvas.orderedSelection(), let first = existing.first, let last = existing.last,
+                ordered.start.index <= last && ordered.end.index >= first
+            else { return false }
+            let lo = max(ordered.start.index, first)
+            let hi = min(ordered.end.index, last)
+            let updatedByIndex: [Int: TranscriptRow] =
+                if sameCountAndIDs {
+                    Dictionary(uniqueKeysWithValues: changedRows)
+                } else {
+                    Dictionary(
+                        uniqueKeysWithValues: replacementRows.enumerated().compactMap { offset, row in
+                            offset < existing.count ? (existing[offset], row) : nil
+                        })
+                }
+            for idx in lo...hi {
+                if !sameCountAndIDs, (idx - first) >= replacementRows.count { return true }
+                guard let nextRow = updatedByIndex[idx] else { continue }
+                guard let oldText = canvas.selectableText(ofItemAt: idx) else { return true }
+                let newText = RowSelectableText.string(for: nextRow.kind, style: canvas.style) ?? ""
+                let oldNS = oldText as NSString
+                let newNS = newText as NSString
+                let from = idx == ordered.start.index ? min(ordered.start.offset, oldNS.length) : 0
+                let to = idx == ordered.end.index ? min(ordered.end.offset, oldNS.length) : oldNS.length
+                if to > newNS.length { return true }
+                if from < to {
+                    let slice = NSRange(location: from, length: to - from)
+                    if oldNS.substring(with: slice) != newNS.substring(with: slice) { return true }
+                }
+            }
+            return false
+        }()
+        if selectedTextChanges { canvas.host?.selectedTextWillChange() }
+
+        let lastRowID: String?
+        if sameCountAndIDs, !existing.isEmpty {
+            for row in laidOut where row.index < existing.count {
+                let id = message.parsedRowID(at: row.index)
+                heights[id] = row.prepared.height
+                canvas.measuredItemHeights[id] = row.prepared.height
+            }
+            updateRows(changedRows, heights: heights)
+            lastRowID = message.parsedRowID(at: existing.count - 1)
+        } else {
+            for row in laidOut where row.index < replacementRows.count && replacementRows[row.index].kind == row.kind {
+                heights[replacementRows[row.index].id] = row.prepared.height
+                canvas.measuredItemHeights[replacementRows[row.index].id] = row.prepared.height
             }
             if let first = existing.first, let last = existing.last {
-                replaceRows(first..<(last + 1), with: newRows, heights: heights, shouldSchedule: false)
+                replaceRows(first..<(last + 1), with: replacementRows, heights: heights, shouldSchedule: false)
             } else {
                 rebuildRows()
                 setHeights(heights)
             }
-            lastRowID = newRows.last?.id
+            lastRowID = replacementRows.last?.id
         }
         for row in laidOut where row.index < expectedRowCount {
             let id = message.parsedRowID(at: row.index)
@@ -338,7 +367,6 @@ extension TranscriptController {
             let key = canvas.currentKey(forItemAt: rowIndex)
             let entry = PreparedEntry(itemID: id, key: key, content: row.prepared)
             canvas.storePreparedItem(entry)
-            if let drawn = row.drawn { canvas.setPreDrawnBands(drawn, for: entry) }
         }
         if !sameCountAndIDs || (laidOut.isEmpty && !result.rows.isEmpty) {
             canvas.scheduleWork()
@@ -353,7 +381,7 @@ extension TranscriptController {
             canvas.selection = selection
             selectionGrew = true
         }
-        if selectionTouchesStream { canvas.host?.selectedTextDidChange() }
+        if selectedTextChanges { canvas.host?.selectedTextDidChange() }
         if selectionGrew { canvas.host?.setNeedsSelectionDisplay() }
         canvas.host?.setNeedsItemPlacement()
     }

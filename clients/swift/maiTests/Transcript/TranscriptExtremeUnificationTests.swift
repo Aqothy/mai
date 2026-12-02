@@ -80,7 +80,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let result = await worker.run(
             TranscriptStreamWorker.Update(
                 messageID: "t|a", text: text, isFinished: true, width: 520, style: style,
-                codeColors: [:], isDark: false, drawing: nil))
+                codeColors: [:], isDark: false))
         let settled = TranscriptMessage(kind: .assistant, turnID: "t", ref: "a").rows(from: result.blocks)
         #expect(settled.count == 1)
         #expect(result.metrics.count == 1)
