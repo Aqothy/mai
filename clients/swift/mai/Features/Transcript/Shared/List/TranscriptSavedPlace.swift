@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaDisplay
 import CoreGraphics
 import Foundation
 

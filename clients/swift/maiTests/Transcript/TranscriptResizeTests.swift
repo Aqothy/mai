@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -11,7 +12,7 @@ import Testing
 /// keep their bitmaps.
 @MainActor
 struct TranscriptResizeTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private func layout(
         _ kind: TranscriptRowKind, width: CGFloat, previous: (TranscriptRowKind, TranscriptPreparedRow)? = nil
@@ -112,7 +113,7 @@ struct TranscriptResizeTests {
             [.paragraph([MarkdownInline(text: "abc", style: .strikethrough)])], width: 400, style: style)
         #expect(TextDiff.unchangedHeight(plain, struck) < .infinity)
 
-        let bigger = TextStyle(version: style.version + 1) { role in
+        let bigger = TranscriptStyle(version: style.version + 1) { role in
             CTFontCreateCopyWithAttributes(style.font(role).font, CTFontGetSize(style.font(role).font) + 4, nil, nil)
         }
         let small = CodeLayout.make(code: "let a = 1", language: "swift", colors: nil, width: 400, style: style)

@@ -1,8 +1,10 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
+import CoreText
 import Foundation
 
-/// Prepared chat row conforming to `AquaCanvas`'s item-rendering, selection,
+/// Prepared chat row conforming to `AquaDisplay`'s item-rendering, selection,
 /// scrollable-region, and accessory protocols.
 nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegionPreparedItem, AccessoryPreparedItem {
     let height: CGFloat
@@ -19,14 +21,14 @@ nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegi
 
     var backgroundShape: CanvasBackgroundShape? {
         switch content {
-        case .bubble(_, let frame, _):
-            CanvasBackgroundShape(frame: frame, fill: .accentSurface, cornerRadius: TextStyle.bubbleCornerRadius)
+        case .bubble(_, let frame, _, _):
+            CanvasBackgroundShape(frame: frame, fill: .accentSurface, cornerRadius: TranscriptStyle.bubbleCornerRadius)
         case .code(_, let frame):
             CanvasBackgroundShape(
-                frame: frame, fill: .surfaceBackground, cornerRadius: TextStyle.codeCornerRadius,
+                frame: frame, fill: .surfaceBackground, cornerRadius: TranscriptStyle.codeCornerRadius,
                 borderWidth: 1, borderColor: .surfaceBorder)
         case .notice(_, let frame, _):
-            CanvasBackgroundShape(frame: frame, fill: .warning, cornerRadius: TextStyle.noticeCornerRadius)
+            CanvasBackgroundShape(frame: frame, fill: .warning, cornerRadius: TranscriptStyle.noticeCornerRadius)
         default:
             nil
         }
@@ -49,8 +51,12 @@ nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegi
         content.paintedBounds(drawsWideBody: drawsScrollableRegion, rowWidth: itemWidth, rowHeight: itemHeight)
     }
 
-    func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
-        RowPainter.draw(content, clip: clip, palette: palette, drawsWideBody: drawsScrollableRegion, in: context)
+    func draw(
+        in context: CGContext, clip: CGRect, displayContext: DisplayContext, drawsScrollableRegion: Bool
+    ) {
+        RowPainter.draw(
+            content, clip: clip, palette: TranscriptPalette.from(displayContext),
+            drawsWideBody: drawsScrollableRegion, in: context)
     }
 
     func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat {
@@ -67,6 +73,14 @@ nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegi
     func accessories() -> [CanvasAccessory] { content.accessories() }
 }
 
+nonisolated private func transcriptStyle(from context: DisplayContext) -> TranscriptStyle {
+    if let style = context.theme(as: TranscriptStyle.self) { return style }
+    return TranscriptStyle(version: context.themeVersion) { _ in
+        CTFontCreateUIFontForLanguage(.system, 15, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, 15, nil)
+    }
+}
+
 nonisolated extension TranscriptRow: CanvasItem, SelectableCanvasItem, AccessibleCanvasItem {
     var groupID: String { sourceID }
     var selectionGroupID: String? { messageID }
@@ -77,28 +91,31 @@ nonisolated extension TranscriptRow: CanvasItem, SelectableCanvasItem, Accessibl
         return kind == other.kind
     }
 
-    func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat {
-        HeightEstimator.estimate(self, width: width, style: style)
+    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
+        HeightEstimator.estimate(self, width: width, style: transcriptStyle(from: context))
     }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
         let prev = (previous as? TranscriptPreparedRow).flatMap { row in
             row.kind.map { (kind: $0, styleVersion: row.styleVersion, content: row.content) }
         }
-        return RowLayoutBuilder.prepare(kind, width: width, style: style, previous: prev)
+        return RowLayoutBuilder.prepare(
+            kind, width: width, style: transcriptStyle(from: context), previous: prev)
     }
 
-    func selectableUTF16Length(style: TextStyle) -> Int? {
+    func selectableUTF16Length(context: DisplayContext) -> Int? {
         guard kind.isSelectable else { return nil }
         return metrics.selectableUTF16 ?? RowSelectableText.utf16Length(for: kind)
     }
 
-    func selectableText(style: TextStyle) -> String? {
+    func selectableText(context: DisplayContext) -> String? {
         guard kind.isSelectable else { return nil }
-        return RowSelectableText.string(for: kind, style: style)
+        return RowSelectableText.string(for: kind, style: transcriptStyle(from: context))
     }
 
-    func accessibilityDescriptor(style: TextStyle) -> CanvasAccessibilityDescriptor? {
+    func accessibilityDescriptor(context: DisplayContext) -> CanvasAccessibilityDescriptor? {
         switch kind {
         case .turnHeader(let header):
             return CanvasAccessibilityDescriptor(
@@ -109,7 +126,7 @@ nonisolated extension TranscriptRow: CanvasItem, SelectableCanvasItem, Accessibl
         case .working:
             return CanvasAccessibilityDescriptor(label: "Agent working", role: .staticText)
         default:
-            guard let text = selectableText(style: style), !text.isEmpty else { return nil }
+            guard let text = selectableText(context: context), !text.isEmpty else { return nil }
             let speaker: String
             switch kind {
             case .userMessage: speaker = "You: "
@@ -138,32 +155,35 @@ nonisolated struct TranscriptPendingItem: ExpandableCanvasItem, SelectableCanvas
         return message == other.message && source == other.source
     }
 
-    func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat {
-        HeightEstimator.estimate(row, width: width, style: style)
+    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
+        HeightEstimator.estimate(row, width: width, style: transcriptStyle(from: context))
     }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
-        EmptyPreparedItem(height: estimatedHeight(width: width, style: style))
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
+        EmptyPreparedItem(height: estimatedHeight(width: width, context: context))
     }
 
-    func expand(style: TextStyle) -> [any CanvasItem] {
+    func expand(context: DisplayContext) -> [any CanvasItem] {
         let blocks = MarkdownPlanner.blocks(from: source)
         return message.rows(from: blocks)
     }
 
-    func renderedSelectableText(style: TextStyle) -> String? {
-        RowSelectableText.renderedPendingString(message: message, source: source, style: style)
+    func renderedSelectableText(context: DisplayContext) -> String? {
+        RowSelectableText.renderedPendingString(
+            message: message, source: source, style: transcriptStyle(from: context))
     }
 
-    func selectableUTF16Length(style: TextStyle) -> Int? {
+    func selectableUTF16Length(context: DisplayContext) -> Int? {
         source.utf16.count
     }
 
-    func selectableText(style: TextStyle) -> String? {
+    func selectableText(context: DisplayContext) -> String? {
         source
     }
 
-    func accessibilityDescriptor(style: TextStyle) -> CanvasAccessibilityDescriptor? {
+    func accessibilityDescriptor(context: DisplayContext) -> CanvasAccessibilityDescriptor? {
         guard !source.isEmpty else { return nil }
         let speaker = message.kind == .user ? "You: " : ""
         return CanvasAccessibilityDescriptor(label: speaker + source, role: .staticText)

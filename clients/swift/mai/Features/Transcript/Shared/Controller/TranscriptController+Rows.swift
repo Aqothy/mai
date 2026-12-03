@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import Observation
@@ -211,7 +212,7 @@ extension TranscriptController {
             streams[messageID] = stream
             let update = TranscriptStreamWorker.Update(
                 messageID: messageID, kind: stream.kind, text: released, isFinished: stream.isFinishing,
-                width: canvas.columnWidth, style: canvas.style, codeColors: [:], isDark: canvas.palette?.isDark)
+                width: canvas.columnWidth, style: style, codeColors: [:], isDark: canvas.appearance.isDark)
             let worker = streamWorker
             Task { [weak self] in
                 let result = await worker.run(update)
@@ -274,7 +275,7 @@ extension TranscriptController {
                 1
             }
         let selectionFollows = selectionEnd(atEndOf: existing)
-        let laidOut = result.width == canvas.columnWidth && result.styleVersion == canvas.style.version ? result.rows : []
+        let laidOut = result.width == canvas.columnWidth && result.styleVersion == style.version ? result.rows : []
         var heights: [String: CGFloat] = [:]
         let sameCountAndIDs =
             existing.count == expectedRowCount
@@ -324,7 +325,7 @@ extension TranscriptController {
                 if !sameCountAndIDs, (idx - first) >= replacementRows.count { return true }
                 guard let nextRow = updatedByIndex[idx] else { continue }
                 guard let oldText = canvas.selectableText(ofItemAt: idx) else { return true }
-                let newText = RowSelectableText.string(for: nextRow.kind, style: canvas.style) ?? ""
+                let newText = RowSelectableText.string(for: nextRow.kind, style: style) ?? ""
                 let oldNS = oldText as NSString
                 let newNS = newText as NSString
                 let from = idx == ordered.start.index ? min(ordered.start.offset, oldNS.length) : 0

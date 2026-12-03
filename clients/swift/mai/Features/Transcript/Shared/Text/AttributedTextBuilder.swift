@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -19,36 +19,45 @@ nonisolated struct AttributedTextBuilder {
     }
 
     private struct Inline {
-        var role: TextStyle.FontRole = .body
+        var role: TranscriptStyle.FontRole = .body
         var bold = false
         var color: TextColor = .primary
     }
 
-    let style: TextStyle
+    let style: TranscriptStyle
     let baseColor: TextColor
     private(set) var text: StyledText
+    private(set) var paragraphDecorations: MarkdownTextDecorations
     /// The font of the last text appended: the newline ending its paragraph
     /// takes it, since a line is as tall as its tallest run.
-    private var lastFont: CanvasFont?
+    private var lastFont: TextFont?
 
-    init(style: TextStyle, color: TextColor = .primary, existingLinks: [URL] = []) {
+    init(style: TranscriptStyle, color: TextColor = .primary, existingLinks: [URL] = []) {
         self.style = style
         baseColor = color
         text = StyledText(existingLinks: existingLinks)
+        paragraphDecorations = MarkdownTextDecorations(quoteBarWidth: style.quoteBarWidth)
     }
 
     static func build(
-        _ blocks: [MarkdownBlock], style: TextStyle, color: TextColor = .primary
+        _ blocks: [MarkdownBlock], style: TranscriptStyle, color: TextColor = .primary
     ) -> StyledText {
+        buildWithDecorations(blocks, style: style, color: color).text
+    }
+
+    static func buildWithDecorations(
+        _ blocks: [MarkdownBlock], style: TranscriptStyle, color: TextColor = .primary
+    ) -> (text: StyledText, decorations: MarkdownTextDecorations) {
         var builder = AttributedTextBuilder(style: style, color: color)
         let root = Environment(blockSpacing: style.blockSpacing)
         for block in blocks { builder.append(block, environment: root) }
-        return builder.text
+        return (builder.text, builder.paragraphDecorations)
     }
 
     /// Plain text in one font and color, its line breaks kept.
     static func plain(
-        _ string: String, role: TextStyle.FontRole, color: TextColor, bold: Bool = false, style: TextStyle
+        _ string: String, role: TranscriptStyle.FontRole, color: TextColor, bold: Bool = false,
+        style: TranscriptStyle
     ) -> StyledText {
         var builder = AttributedTextBuilder(style: style)
         builder.beginParagraph(Environment(blockSpacing: 0))
@@ -126,7 +135,7 @@ nonisolated struct AttributedTextBuilder {
             first.indent = nested.indent
             beginParagraph(
                 first, headIndent: nested.indent,
-                taskMarker: StyledParagraph.TaskMarker(x: environment.indent, checked: checked))
+                taskMarker: MarkdownParagraphDecoration.TaskMarker(x: environment.indent, checked: checked))
         } else {
             beginParagraph(first, headIndent: nested.indent)
             if let start = list.startIndex {
@@ -157,11 +166,13 @@ nonisolated struct AttributedTextBuilder {
 
     private mutating func append(_ inlines: [MarkdownInline], _ base: Inline) {
         for inline in inlines {
-            let role: TextStyle.FontRole = inline.style.contains(.code) ? .code : base.role
+            let role: TranscriptStyle.FontRole = inline.style.contains(.code) ? .code : base.role
             let font = style.font(
                 role, bold: base.bold || inline.style.contains(.strong), italic: inline.style.contains(.emphasis))
             var runStyle = TextRunStyle(color: base.color)
-            runStyle.isInlineCode = inline.style.contains(.code)
+            if inline.style.contains(.code) {
+                runStyle.backgroundColor = .inlineCodeBackground
+            }
             runStyle.isStruck = inline.style.contains(.strikethrough)
             if let url = inline.link {
                 runStyle.isUnderlined = true
@@ -171,7 +182,7 @@ nonisolated struct AttributedTextBuilder {
         }
     }
 
-    private mutating func appendRun(_ string: String, font: CanvasFont, style: TextRunStyle) {
+    private mutating func appendRun(_ string: String, font: TextFont, style: TextRunStyle) {
         guard !string.isEmpty else { return }
         text.append(string, font: font, style: style)
         lastFont = font
@@ -179,15 +190,20 @@ nonisolated struct AttributedTextBuilder {
 
     private mutating func beginParagraph(
         _ environment: Environment, headIndent: CGFloat? = nil, isRule: Bool = false,
-        taskMarker: StyledParagraph.TaskMarker? = nil
+        taskMarker: MarkdownParagraphDecoration.TaskMarker? = nil
     ) {
         let isFirst = text.length == 0
         if !isFirst { text.append("\n", font: lastFont ?? style.font(.body), style: TextRunStyle()) }
+        let paragraphIndex = text.paragraphs.count
         text.paragraphs.append(
             StyledParagraph(
                 start: text.length, firstLineIndent: environment.indent,
                 headIndent: headIndent ?? environment.indent,
-                spacingBefore: isFirst ? 0 : environment.blockSpacing,
-                quoteBars: environment.quoteBars, isRule: isRule, taskMarker: taskMarker))
+                spacingBefore: isFirst ? 0 : environment.blockSpacing))
+        let decoration = MarkdownParagraphDecoration(
+            quoteBars: environment.quoteBars, isRule: isRule, taskMarker: taskMarker)
+        if !decoration.isEmpty {
+            paragraphDecorations.byParagraph[paragraphIndex] = decoration
+        }
     }
 }

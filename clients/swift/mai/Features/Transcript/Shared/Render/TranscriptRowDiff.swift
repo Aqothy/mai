@@ -1,12 +1,17 @@
-import AquaCanvas
+import AquaText
 import CoreGraphics
 import Foundation
 
 nonisolated enum TranscriptRowDiff {
     static func unchangedHeight(_ old: RowContentLayout, _ new: RowContentLayout) -> CGFloat {
         switch (old, new) {
-        case (.text(let before, let oldOrigin), .text(let after, let newOrigin)) where oldOrigin == newOrigin:
-            return oldOrigin.y + TextDiff.unchangedHeight(before, after)
+        case (
+            .text(let before, let oldOrigin, let oldDecs),
+            .text(let after, let newOrigin, let newDecs)
+        ) where oldOrigin == newOrigin:
+            return oldOrigin.y
+                + MarkdownTextDecorations.unchangedHeight(
+                    before: before, beforeDecorations: oldDecs, after: after, afterDecorations: newDecs)
         case (.code(let before, let oldFrame), .code(let after, let newFrame))
         where oldFrame.origin == newFrame.origin
             && before.bodyOrigin == after.bodyOrigin

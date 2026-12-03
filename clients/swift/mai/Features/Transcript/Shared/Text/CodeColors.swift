@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaText
 import Foundation
 
 /// Syntax colors made for one code block's text, in one theme (colors are

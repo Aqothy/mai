@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaDisplay
 import Foundation
 import Observation
 

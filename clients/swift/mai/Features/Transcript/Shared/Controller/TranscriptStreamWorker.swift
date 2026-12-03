@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaDisplay
 import CoreGraphics
 import Foundation
 
@@ -11,7 +11,7 @@ actor TranscriptStreamWorker {
         let text: String
         let isFinished: Bool
         let width: CGFloat
-        let style: TextStyle
+        let style: TranscriptStyle
         let codeColors: [String: CodeColors]
         let isDark: Bool?
     }

@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -36,9 +37,9 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     private func checkStreamedLayouts(
         seed: UInt64, iterations: Int, vocabulary: [String], fenceTokens: [String]
     ) async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: seed)
-        let palette = await TextPalette.resolveForTests
+        let appearance = await DisplayAppearance.resolveForTests
         for _ in 0..<(iterations * TranscriptFuzz.scale) {
             let document = TranscriptFuzz.markdownDocument(
                 &rng, blocks: rng.int(in: 1..<8), vocabulary: vocabulary, fenceTokens: fenceTokens)
@@ -68,7 +69,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                     if let old = shown[row.index] {
                         checkKeptBands(
                             old: old.prepared, oldWidth: old.width, new: row.prepared, newWidth: width,
-                            palette: palette, context: "seed \(seed) step \(step)")
+                            appearance: appearance, context: "seed \(seed) step \(step)")
                     }
                     shown[row.index] = (row.prepared, width)
                 }
@@ -78,7 +79,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
 
     private func checkKeptBands(
         old: TranscriptPreparedRow, oldWidth: CGFloat, new: TranscriptPreparedRow, newWidth: CGFloat,
-        palette: TextPalette, context: String
+        appearance: DisplayAppearance, context: String
     ) {
         func check(
             _ before: RowContentLayout, _ after: RowContentLayout, height: (CGFloat, CGFloat),
@@ -93,8 +94,8 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                 .filter { $0.maxY <= unchanged && oldFrames.contains("\($0)") }
             guard let maxY = kept.map(\.maxY).max() else { return }
             for frame in kept where frame.maxY == maxY {
-                let keptPixels = TranscriptFuzz.pixels(before, rect: frame, drawsWideBody: drawsWideBody, palette: palette)
-                let fresh = TranscriptFuzz.pixels(after, rect: frame, drawsWideBody: drawsWideBody, palette: palette)
+                let keptPixels = TranscriptFuzz.pixels(before, rect: frame, drawsWideBody: drawsWideBody, appearance: appearance)
+                let fresh = TranscriptFuzz.pixels(after, rect: frame, drawsWideBody: drawsWideBody, appearance: appearance)
                 let matches = keptPixels == fresh
                 #expect(matches, "\(context): kept band \(frame) is stale (unchanged \(unchanged))")
             }
@@ -123,7 +124,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// scratch (`REDESIGN.md §7 R1–R2`).
     @Test(arguments: 0..<2)
     func preparedTextMatchesCoreTextExactly(seed: Int) async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: Self.slidingWindowSeed &+ UInt64(seed))
         for iteration in 0..<(4 * TranscriptFuzz.scale) {
             let testCase = realisticCase(&rng, style: style)
@@ -138,7 +139,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// bounded widths, and bit-exact `resized(toWidth:)` equivalence.
     @Test(arguments: 0..<2)
     func preparedTextAndResizeHoldForEveryKindOfCharacter(seed: Int) async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: Self.slidingWindowSeed &+ 0x100 &+ UInt64(seed))
         let tokens = TranscriptFuzz.adversarialTokens + TranscriptFuzz.unicodeEdgeTokens
         for iteration in 0..<(4 * TranscriptFuzz.scale) {
@@ -149,7 +150,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
 
     @Test(arguments: zip([2, 3], [260, 247]))
     func preparedTextRegressions(seed: Int, iteration: Int) async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: Self.slidingWindowSeed &+ UInt64(seed))
         for _ in 0..<iteration { _ = slidingWindowCase(&rng, style: style) }
         checkAdversarialInvariants(
@@ -166,7 +167,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
         "1,234.56", "$100", "fi", "ffl", "AVATAR", "Toyota",
     ]
 
-    private func realisticCase(_ rng: inout FuzzRNG, style: TextStyle) -> (text: StyledText, width: CGFloat) {
+    private func realisticCase(_ rng: inout FuzzRNG, style: TranscriptStyle) -> (text: StyledText, width: CGFloat) {
         var text = TranscriptFuzz.adversarialText(
             &rng, utf16Length: rng.int(in: 2_000..<6_000), newlines: rng.chance(40), tokens: Self.realisticTokens)
         while text.utf16.count > 8_000 { text.removeLast() }
@@ -186,7 +187,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// Random text past 4 KB in styled runs (fonts change inside lines, as in
     /// real replies), and a width.
     private func slidingWindowCase(
-        _ rng: inout FuzzRNG, style: TextStyle, tokens: [String] = TranscriptFuzz.adversarialTokens
+        _ rng: inout FuzzRNG, style: TranscriptStyle, tokens: [String] = TranscriptFuzz.adversarialTokens
     ) -> (text: StyledText, width: CGFloat) {
         var text = TranscriptFuzz.adversarialText(
             &rng, utf16Length: rng.int(in: 4_200..<10_000), newlines: rng.chance(30), tokens: tokens)
@@ -205,9 +206,9 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     }
 
     private func checkPreparedMatchesCoreText(
-        _ testCase: (text: StyledText, width: CGFloat), style: TextStyle, context: String
+        _ testCase: (text: StyledText, width: CGFloat), style: TranscriptStyle, context: String
     ) {
-        let options = TextLayoutEngine.Options(lineSpacing: style.lineSpacing, quoteBarWidth: style.quoteBarWidth)
+        let options = TextLayoutOptions(lineSpacing: style.lineSpacing)
         let layout = TextLayoutEngine.layout(testCase.text, width: testCase.width, options: options)
         let diff =
             Self.differenceFromOneTypesetter(layout, testCase.text, width: testCase.width, lineSpacing: style.lineSpacing)
@@ -221,9 +222,9 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     }
 
     private func checkAdversarialInvariants(
-        _ testCase: (text: StyledText, width: CGFloat), style: TextStyle, context: String
+        _ testCase: (text: StyledText, width: CGFloat), style: TranscriptStyle, context: String
     ) {
-        let options = TextLayoutEngine.Options(lineSpacing: style.lineSpacing, quoteBarWidth: style.quoteBarWidth)
+        let options = TextLayoutOptions(lineSpacing: style.lineSpacing)
         let layout = TextLayoutEngine.layout(testCase.text, width: testCase.width, options: options)
         let total = testCase.text.length
         #expect(!layout.lines.isEmpty, "\(context): empty lines")
@@ -246,11 +247,11 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// whether it is alone or has tens of kilobytes of text around it: Core
     /// Text drops kerning and ligatures in strings over 10,240 units, which
     /// windows never reach.
-    @Test(arguments: [TextStyle.FontRole.body, .code])
-    func linesLayOutTheSameHoweverMuchTextSurroundsThem(role: TextStyle.FontRole) async {
-        let style = await TextStyle.current()
+    @Test(arguments: [TranscriptStyle.FontRole.body, .code])
+    func linesLayOutTheSameHoweverMuchTextSurroundsThem(role: TranscriptStyle.FontRole) async {
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: 0x5A3E)
-        let options = TextLayoutEngine.Options(lineSpacing: 0, wraps: role == .body)
+        let options = TextLayoutOptions(lineSpacing: 0, wraps: role == .body)
         let filler = String(repeating: "lorem ipsum dolor sit amet\n", count: 12_000 / 27)
         for iteration in 0..<(3 * TranscriptFuzz.scale) {
             // Ends in a newline wherever it sits, so its lines' ranges match.
@@ -289,7 +290,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// drew its base (one code line past 10,240 units), Indic spacing marks,
     /// © and ® joined to an emoji by a ZWJ.
     @Test func caretsNeverLandInsideAGraphemeCluster() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         var rng = FuzzRNG(seed: 0xC1_5751)
         var texts = [
             "का कि की कु क्ष त्र श्र", "রাষ্ট্র্রে অপার্টমেন্ট", "✌︎ and ✌️, ❤︎ and ❤️, e\u{0301} n\u{0308}",
@@ -305,7 +306,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
                     tokens: TranscriptFuzz.adversarialTokens + TranscriptFuzz.unicodeEdgeTokens))
         }
         for (index, text) in texts.enumerated() {
-            for role in [TextStyle.FontRole.body, .code] {
+            for role in [TranscriptStyle.FontRole.body, .code] {
                 let layout = TextLayoutEngine.layout(
                     AttributedTextBuilder.plain(text, role: role, color: .primary, style: style), width: 500,
                     options: .init(lineSpacing: 0, wraps: role == .body))

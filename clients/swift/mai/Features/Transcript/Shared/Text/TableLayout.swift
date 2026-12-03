@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -29,7 +29,7 @@ nonisolated struct TableLayout: Sendable {
     var isWiderThanBlock: Bool { gridSize.width > size.width + 0.5 }
 
     static func make(
-        _ table: MarkdownTable, width: CGFloat, style: TextStyle, previous: TableLayout? = nil
+        _ table: MarkdownTable, width: CGFloat, style: TranscriptStyle, previous: TableLayout? = nil
     ) -> TableLayout {
         let columns = table.columnCount
         let rows = [table.header] + table.rows

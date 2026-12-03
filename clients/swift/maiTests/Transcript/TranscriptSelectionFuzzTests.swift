@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -11,7 +12,7 @@ import Testing
 /// each checked against a model of the transcript as one string.
 @MainActor
 struct TranscriptSelectionFuzzTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private func text(_ rng: inout FuzzRNG, _ length: Int, tokens: [String]) -> String {
         TranscriptFuzz.adversarialText(&rng, utf16Length: rng.int(in: 1..<length), newlines: rng.chance(30), tokens: tokens)

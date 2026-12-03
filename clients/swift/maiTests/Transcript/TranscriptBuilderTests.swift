@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -159,7 +160,7 @@ struct TranscriptBuilderTests {
 
         let expectedURL = try #require(URL(string: "https://example.com/ref"))
         if let prepared = controller.canvas.preparedEntry(forItemAt: 0)?.content as? TranscriptPreparedRow,
-            case .bubble(let userLayout, _, _) = prepared.content
+            case .bubble(let userLayout, _, _, _) = prepared.content
         {
             #expect(userLayout.string == "See ref and bold.")
             #expect(userLayout.links == [expectedURL])
@@ -168,7 +169,7 @@ struct TranscriptBuilderTests {
         }
 
         if let prepared = controller.canvas.preparedEntry(forItemAt: 1)?.content as? TranscriptPreparedRow,
-            case .text(let thoughtLayout, _) = prepared.content
+            case .text(let thoughtLayout, _, _) = prepared.content
         {
             #expect(thoughtLayout.string == "Reasoning with emphasis and code.")
             #expect(thoughtLayout.prepared.runs.allSatisfy { $0.style.color == .secondary })

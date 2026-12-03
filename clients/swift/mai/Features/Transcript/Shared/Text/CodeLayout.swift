@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -25,7 +25,7 @@ nonisolated struct CodeLayout: Sendable {
     var isWiderThanBlock: Bool { contentWidth > size.width + 0.5 }
 
     static func make(
-        code: String, language: String?, colors: CodeColors?, width: CGFloat, style: TextStyle,
+        code: String, language: String?, colors: CodeColors?, width: CGFloat, style: TranscriptStyle,
         previous: CodeLayout? = nil
     ) -> CodeLayout {
         let colors = colors?.code == code ? colors : nil
@@ -34,9 +34,11 @@ nonisolated struct CodeLayout: Sendable {
             previous.flatMap { $0.label.string == display && $0.styleVersion == style.version ? $0.label : nil }
             ?? TextLayoutEngine.layout(
                 AttributedTextBuilder.plain(display, role: .callout, color: .secondary, style: style),
-                width: .greatestFiniteMagnitude, options: .init(lineSpacing: 0))
+                width: .greatestFiniteMagnitude, options: TextLayoutOptions(lineSpacing: 0))
         let colorSpans = colors?.runs.map { TextColorSpan(range: $0.range, color: $0.color) } ?? []
-        let prepared = PreparedText(code: code, colorSpans: colorSpans, style: style)
+        let prepared = PreparedText(
+            code: code, font: style.font(.code), lineHeight: style.codeLineHeight,
+            tabInterval: style.codeTabInterval, colorSpans: colorSpans)
         let body = prepared.fit(width: .greatestFiniteMagnitude)
         let headerHeight = style.codeHeaderHeight
         let contentWidth = ceil(body.size.width + 2 * style.codeHorizontalInset)
@@ -49,13 +51,13 @@ nonisolated struct CodeLayout: Sendable {
     }
 
     /// Analytic height (independent of width and syntax colors).
-    static func height(for code: String, style: TextStyle) -> CGFloat {
+    static func height(for code: String, style: TranscriptStyle) -> CGFloat {
         let lineCount = max(1, code.utf8.reduce(into: 1) { count, byte in if byte == 0x0A { count += 1 } })
         return height(lines: lineCount, style: style)
     }
 
     /// O(1) analytic height from precomputed line count.
-    static func height(lines: Int, style: TextStyle) -> CGFloat {
+    static func height(lines: Int, style: TranscriptStyle) -> CGFloat {
         ceil(style.codeHeaderHeight + CGFloat(max(1, lines)) * style.codeLineHeight + style.codeBottomInset)
     }
 
@@ -67,8 +69,8 @@ nonisolated struct CodeLayout: Sendable {
             colors: colors, styleVersion: styleVersion)
     }
 
-    func drawBody(at origin: CGPoint, clip: CGRect, palette: TextPalette, in context: CGContext) {
-        TextRenderer.draw(body, at: origin, clip: clip, palette: palette, in: context)
+    func drawBody(at origin: CGPoint, clip: CGRect, colors: any TextColorResolving, in context: CGContext) {
+        TextRenderer.draw(body, at: origin, clip: clip, colors: colors, in: context)
     }
 
     func offset(closestTo local: CGPoint) -> Int {

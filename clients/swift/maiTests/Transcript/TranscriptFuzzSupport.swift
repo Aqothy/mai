@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -220,8 +221,10 @@ nonisolated enum TranscriptFuzz {
 
     static func difference(_ a: RowContentLayout, _ b: RowContentLayout) -> String? {
         switch (a, b) {
-        case (.text(let x, let xo), .text(let y, let yo)):
-            return xo != yo ? "origin" : difference(x, y)
+        case (.text(let x, let xo, let xd), .text(let y, let yo, let yd)):
+            guard xo == yo else { return "origin" }
+            guard xd == yd else { return "markdown decorations" }
+            return difference(x, y)
         case (.code(let x, let xf), .code(let y, let yf)):
             guard xf == yf, x.size == y.size, x.contentWidth == y.contentWidth, x.headerHeight == y.headerHeight,
                 x.code == y.code
@@ -259,11 +262,14 @@ nonisolated enum TranscriptFuzz {
     }
 
     /// `content` rasterized at `rect` the way a band is, as bytes.
-    static func pixels(_ content: RowContentLayout, rect: CGRect, drawsWideBody: Bool, palette: TextPalette) -> [UInt8]? {
+    static func pixels(
+        _ content: RowContentLayout, rect: CGRect, drawsWideBody: Bool, appearance: DisplayAppearance
+    ) -> [UInt8]? {
         guard
             let bitmap = BandRasterizer.bitmap(
                 BandRaster(
-                    content: TranscriptPreparedRow(height: max(1, rect.maxY), content: content), palette: palette,
+                    content: TranscriptPreparedRow(height: max(1, rect.maxY), content: content),
+                    appearance: appearance,
                     drawsScrollableRegion: drawsWideBody, rect: rect, scale: 1,
                     colorSpace: CanvasItemLayer.colorSpace))
         else { return nil }

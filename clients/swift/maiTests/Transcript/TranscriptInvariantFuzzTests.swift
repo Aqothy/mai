@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -18,9 +19,9 @@ nonisolated struct TranscriptInvariantFuzzTests {
     /// Drawn bands always cover what was asked, sit on the tile grid inside
     /// the painted area, and releasing leaves no bitmap outside what is kept.
     @MainActor @Test func bandsCoverRequestedRectsAndReleaseEverythingElse() {
-        let style = TextStyle.current()
+        let style = TranscriptStyle.current()
         var rng = FuzzRNG(seed: 0x711E)
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
         for iteration in 0..<(2 * TranscriptFuzz.scale) {
             // Each iteration's bitmaps go when the app lets them go, at the end
             // of a run loop turn: its autorelease pool drained and transaction
@@ -31,7 +32,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 let lines = (0..<rng.int(in: 1..<150)).map { index in
                     "line \(index)" + (wide ? String(repeating: " wide", count: rng.int(in: 0..<250)) : "")
                 }
-                let key = LayoutKey(contentVersion: 0, width: CGFloat(rng.int(in: 200..<760)), styleVersion: style.version)
+                let key = LayoutKey(contentVersion: 0, width: CGFloat(rng.int(in: 200..<760)), themeVersion: style.version)
                 let prepared = RowLayoutBuilder.prepare(
                     .markdownBlock(.code(language: nil, code: lines.joined(separator: "\n")), .single),
                     width: key.width, style: style)
@@ -48,7 +49,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 row.frame = CGRect(origin: .zero, size: size)
                 row.show(
                     itemID: "r", entry: PreparedEntry(itemID: "r", key: key, content: content),
-                    palette: palette, drawsScrollableRegion: true, scale: 1)
+                    appearance: appearance, drawsScrollableRegion: true, scale: 1)
                 let bounds = content.paintedBounds(drawsScrollableRegion: true, itemWidth: size.width, itemHeight: size.height)
                 for step in 0..<12 {
                     let rect = CGRect(
@@ -291,7 +292,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
     // MARK: Compact PreparedText memory footprint
 
     @MainActor @Test func giantSingleLineRowsStayCompactInMemory() async {
-        let style = TextStyle.current()
+        let style = TranscriptStyle.current()
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let host = FakeTranscriptHost()
         host.size = CGSize(width: 800, height: 600)
@@ -379,7 +380,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
             (0..<300).map { String(repeating: "  ", count: $0) + "* a" }.joined(separator: "\n"),
             String(repeating: "> ", count: 200) + String(repeating: "- 1. ", count: 40) + "x",
         ]
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         let survived = await Task.detached(priority: .userInitiated) {
             for source in sources {
                 let blocks = MarkdownPlanner.blocks(from: source)

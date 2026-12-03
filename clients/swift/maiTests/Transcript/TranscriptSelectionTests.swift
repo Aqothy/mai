@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -7,7 +8,7 @@ import Testing
 
 @MainActor
 struct TranscriptSelectionTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private let table = MarkdownTable(
         alignments: [.leading, .leading],

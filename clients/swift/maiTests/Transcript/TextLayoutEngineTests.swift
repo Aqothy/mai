@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -11,7 +12,7 @@ import Testing
 /// indents, carets and decorations line up with the glyphs.
 @MainActor
 struct TextLayoutEngineTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private func layout(_ blocks: [MarkdownBlock], width: CGFloat) -> TextLayout {
         RowLayoutBuilder.prose(blocks, width: width, style: style)
@@ -53,8 +54,8 @@ struct TextLayoutEngineTests {
 
     @Test func taskListItemsEmitCheckboxDecorationsAndIndentFirstLine() {
         let blocks = MarkdownPlanner.blocks(from: "- [ ] First task\n- [x] Second task\n")
-        let rendered = layout(blocks, width: 300)
-        #expect(rendered.decorations.map(\.kind) == [.taskUnchecked, .taskChecked])
+        let (rendered, decorations) = RowLayoutBuilder.proseWithDecorations(blocks, width: 300, style: style)
+        #expect(decorations.allRendered(for: rendered).map(\.kind) == [.taskUnchecked, .taskChecked])
         #expect(rendered.lines.count == 2)
         #expect(rendered.lines.allSatisfy { $0.x == style.listIndent })
         #expect(rendered.string == "First task\nSecond task")
@@ -115,7 +116,7 @@ struct TextLayoutEngineTests {
                 ])
             ], width: 1_000)
         let kinds = text.decorations.map(\.kind)
-        #expect(kinds.contains(.inlineCodeBackground))
+        #expect(kinds.contains(.background(cornerRadius: 4)))
         #expect(kinds.contains(.underline))
         #expect(kinds.contains(.strikethrough))
         #expect(text.links.first == URL(string: "https://example.com"))
@@ -232,7 +233,7 @@ struct TextLayoutEngineTests {
             kind2, width: 420, style: style, previous: (kind1, style.version, first.content))
         let full = RowLayoutBuilder.prepare(kind2, width: 420, style: style)
         #expect(incremental.height == full.height)
-        if case .text(let a, _) = incremental.content, case .text(let b, _) = full.content {
+        if case .text(let a, _, _) = incremental.content, case .text(let b, _, _) = full.content {
             #expect(a.size == b.size)
             #expect(a.lines.count == b.lines.count)
             #expect(TextDiff.unchangedHeight(a, b) == .infinity)
@@ -292,7 +293,7 @@ struct TextLayoutEngineTests {
         }
 
         let full = RowLayoutBuilder.prepare(prevKind, width: 300, style: style)
-        if case .text(let incText, _) = prevLayout.content, case .text(let fullText, _) = full.content {
+        if case .text(let incText, _, _) = prevLayout.content, case .text(let fullText, _, _) = full.content {
             #expect(incText.links == [url])
             #expect(incText.links == fullText.links)
             #expect(incText.decorations.count == fullText.decorations.count)

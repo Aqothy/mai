@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -18,31 +19,31 @@ import Testing
 /// its new size.
 @MainActor
 struct TranscriptStreamOrderTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private func paragraph(_ text: String, version: Int) -> PreparedEntry {
         let kind = TranscriptRowKind.markdownBlock(
             .paragraph([MarkdownInline(text: text)]), .init(isFirst: true, isLast: true))
         return RowLayoutBuilder.entry(
             rowID: "row", kind: kind,
-            key: LayoutKey(contentVersion: version, width: 400, styleVersion: style.version), style: style)
+            key: LayoutKey(contentVersion: version, width: 400, themeVersion: style.version), style: style)
     }
 
-    private func mounted(_ entry: PreparedEntry, palette: TextPalette) -> CanvasItemLayer {
+    private func mounted(_ entry: PreparedEntry, appearance: DisplayAppearance) -> CanvasItemLayer {
         let layer = CanvasItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: entry.key.width, height: entry.height)
-        layer.show(itemID: "row", entry: entry, palette: palette, drawsScrollableRegion: true, scale: 2)
+        layer.show(itemID: "row", entry: entry, appearance: appearance, drawsScrollableRegion: true, scale: 2)
         layer.drawBands(in: layer.bounds, visible: layer.bounds)
         return layer
     }
 
     @Test func aStreamedBlockShowsItsNewTextWithItsNewSize() {
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
         let before = paragraph("The first words", version: 0)
         let after = paragraph(String(repeating: "the first words and many more after them ", count: 8), version: 1)
-        let layer = mounted(before, palette: palette)
+        let layer = mounted(before, appearance: appearance)
         layer.frame.size.height = after.height
-        layer.show(itemID: "row", entry: after, palette: palette, drawsScrollableRegion: true, scale: 2)
+        layer.show(itemID: "row", entry: after, appearance: appearance, drawsScrollableRegion: true, scale: 2)
         layer.drawBands(in: layer.bounds, visible: layer.bounds)
         let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(!bands.isEmpty)
@@ -97,7 +98,7 @@ struct TranscriptStreamOrderTests {
     @Test(arguments: [false, true]) func aBandFreesItsOldBitmapOffTheMainThread(replacing: Bool) async throws {
         // A size no other test rasters, so no parallel test takes this surface out of the shared pool.
         let raster = BandRaster(
-            content: EmptyPreparedItem(), palette: TextPalette.resolveForTests, drawsScrollableRegion: true,
+            content: EmptyPreparedItem(), appearance: DisplayAppearance.resolveForTests, drawsScrollableRegion: true,
             rect: CGRect(x: 0, y: 0, width: 333, height: 333), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         let band = CanvasBandLayer()
         let freed = FreedThread()
@@ -121,7 +122,7 @@ struct TranscriptStreamOrderTests {
 
     private struct TopRowFill: CanvasPreparedItem {
         let height: CGFloat
-        func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext, drawsScrollableRegion: Bool) {
             context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
         }
@@ -134,7 +135,7 @@ struct TranscriptStreamOrderTests {
         let bitmap = try #require(
             BandRasterizer.bitmap(
                 BandRaster(
-                    content: TopRowFill(height: 37), palette: TextPalette.resolveForTests,
+                    content: TopRowFill(height: 37), appearance: DisplayAppearance.resolveForTests,
                     drawsScrollableRegion: true, rect: rect, scale: 1, colorSpace: CanvasItemLayer.colorSpace)))
         #expect(bitmap.surface.height > 37)
         let band = CanvasBandLayer()
@@ -162,11 +163,11 @@ struct TranscriptStreamOrderTests {
     }
 
     @Test func rowsHoldBitmapsOnlyForWhatTheyPaint() {
-        let palette = TextPalette.resolveForTests
-        let key = LayoutKey(contentVersion: 0, width: 300, styleVersion: style.version)
+        let appearance = DisplayAppearance.resolveForTests
+        let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: style.version)
         let actions = RowLayoutBuilder.entry(
             rowID: "a", kind: .turnActions(turnID: "t", hasReply: true), key: key, style: style)
-        let actionsLayer = mounted(actions, palette: palette)
+        let actionsLayer = mounted(actions, appearance: appearance)
         let actionBands = actionsLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(actionBands.isEmpty)
 
@@ -179,7 +180,7 @@ struct TranscriptStreamOrderTests {
         #expect(codeEntry.height > CanvasItemLayer.bandHeight)
         let codeLayer = CanvasItemLayer()
         codeLayer.frame = CGRect(x: 0, y: 0, width: 300, height: codeEntry.height)
-        codeLayer.show(itemID: "c", entry: codeEntry, palette: palette, drawsScrollableRegion: false, scale: 2)
+        codeLayer.show(itemID: "c", entry: codeEntry, appearance: appearance, drawsScrollableRegion: false, scale: 2)
         codeLayer.drawBands(in: codeLayer.bounds, visible: codeLayer.bounds)
         let codeBands = codeLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(codeBands.count == 1)
@@ -187,12 +188,12 @@ struct TranscriptStreamOrderTests {
     }
 
     @Test func aRowDrawsInItsWindowsColorSpace() {
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
         let before = paragraph("Colors", version: 0)
-        let layer = mounted(before, palette: palette)
+        let layer = mounted(before, appearance: appearance)
         let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
         layer.show(
-            itemID: "row", entry: before, palette: palette, drawsScrollableRegion: true, scale: 2,
+            itemID: "row", entry: before, appearance: appearance, drawsScrollableRegion: true, scale: 2,
             colorSpace: displayP3)
         let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
         #expect(!bands.isEmpty)
@@ -201,12 +202,12 @@ struct TranscriptStreamOrderTests {
 
     #if os(macOS)
         @Test func increasedContrastRedrawsAMountedRow() {
-            let normal = TextPalette.resolve(for: NSAppearance(named: .aqua)!)
-            let contrast = TextPalette.resolve(for: NSAppearance(named: .accessibilityHighContrastAqua)!)
+            let normal = DisplayAppearance.system(for: NSAppearance(named: .aqua)!)
+            let contrast = DisplayAppearance.system(for: NSAppearance(named: .accessibilityHighContrastAqua)!)
             #expect(normal.isDark == contrast.isDark)
             let layout = paragraph("Contrast", version: 0)
-            let layer = mounted(layout, palette: normal)
-            layer.show(itemID: "row", entry: layout, palette: contrast, drawsScrollableRegion: true, scale: 2)
+            let layer = mounted(layout, appearance: normal)
+            layer.show(itemID: "row", entry: layout, appearance: contrast, drawsScrollableRegion: true, scale: 2)
             let bands = layer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
             #expect(!bands.isEmpty)
             #expect(bands.allSatisfy { !$0.isCurrent })
@@ -215,10 +216,10 @@ struct TranscriptStreamOrderTests {
 
     @Test func aTextSizeChangeMidStreamLaysTheReplyOutAgain() async {
         let worker = TranscriptStreamWorker()
-        let bigger = TextStyle(version: style.version + 1) { role in
+        let bigger = TranscriptStyle(version: style.version + 1) { role in
             CTFontCreateCopyWithAttributes(style.font(role).font, CTFontGetSize(style.font(role).font) + 4, nil, nil)
         }
-        func update(_ style: TextStyle) -> TranscriptStreamWorker.Update {
+        func update(_ style: TranscriptStyle) -> TranscriptStreamWorker.Update {
             .init(
                 messageID: "m", text: "One\n\nTwo\n\nThr", isFinished: false, width: 400, style: style, codeColors: [:],
                 isDark: nil)
@@ -277,7 +278,7 @@ struct TranscriptStreamOrderTests {
         func place(at top: CGFloat) {
             mounter.place(
                 controller.canvas, visible: CGRect(x: 0, y: top, width: width, height: 400), documentWidth: width,
-                palette: TextPalette.resolveForTests, scale: 2, showsContent: true)
+                appearance: DisplayAppearance.resolveForTests, scale: 2, showsContent: true)
         }
         place(at: 0)
         #expect(recorder.wideOrigins["m#0"]?.y == 400)

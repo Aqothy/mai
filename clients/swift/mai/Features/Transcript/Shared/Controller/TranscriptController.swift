@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -36,7 +37,10 @@ final class TranscriptController {
     let streamWorker = TranscriptStreamWorker()
 
     init(configuration: CanvasConfiguration = TranscriptController.defaultConfiguration) {
-        canvas = CanvasController(configuration: configuration)
+        let initialStyle = TranscriptStyle.current()
+        let initialAppearance = DisplayAppearance.fallback.with(
+            colors: TranscriptPalette.fallback, theme: initialStyle, themeVersion: initialStyle.version)
+        canvas = CanvasController(configuration: configuration, appearance: initialAppearance)
         wireCanvasCallbacks()
     }
 
@@ -52,6 +56,16 @@ final class TranscriptController {
     }
 
     private func wireCanvasCallbacks() {
+        canvas.appearanceProvider = { base in
+            base.with(colors: TranscriptPalette.resolve(isDark: base.isDark))
+        }
+        canvas.onEnvironmentChange = { [weak self] in
+            guard let self else { return }
+            let updated = TranscriptStyle.current()
+            if updated.version != self.style.version {
+                self.canvas.setTheme(updated, version: updated.version)
+            }
+        }
         canvas.onFrameTick = { [weak self] in self?.streamFrameDidTick() }
         canvas.onNearLeadingEdge = { [weak self] in self?.loadOlderTurnsIfNearTop() }
         canvas.onExpanded = { [weak self] source, expanded in
@@ -135,11 +149,11 @@ final class TranscriptController {
     var isFollowing: Bool { canvas.isFollowing }
     var isAwaitingInitialEnd: Bool { canvas.isAwaitingInitialAlignment }
     var columnWidth: CGFloat { canvas.columnWidth }
-    var style: TextStyle {
-        get { canvas.style }
-        set { canvas.style = newValue }
+    var style: TranscriptStyle {
+        get { canvas.context.theme(as: TranscriptStyle.self) ?? TranscriptStyle.current() }
+        set { canvas.setTheme(newValue, version: newValue.version) }
     }
-    var palette: TextPalette? { canvas.palette }
+    var palette: TranscriptPalette { TranscriptPalette.from(canvas.context) }
     var viewportTop: CGFloat { canvas.viewportTop }
     var lastViewport: CanvasViewport? { canvas.lastViewport }
     var selection: CanvasSelection? { canvas.selection }
@@ -149,7 +163,9 @@ final class TranscriptController {
     func viewportDidChange() { canvas.viewportDidChange() }
     func jumpToEnd(animated: Bool) { canvas.jumpToEnd(animated: animated) }
     func noteExpansion() { canvas.noteExpansion() }
-    func setPalette(_ palette: TextPalette) { canvas.setPalette(palette) }
+    func setPalette(_ palette: TranscriptPalette) {
+        canvas.setAppearance(canvas.appearance.with(colors: palette))
+    }
     func setSelection(_ newSelection: CanvasSelection?) { canvas.setSelection(newSelection) }
     func selectAll() { canvas.selectAll() }
     func selectCurrentMessage() { canvas.selectCurrentGroup() }

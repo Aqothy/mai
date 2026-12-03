@@ -1,6 +1,6 @@
 #if os(macOS)
     import AppKit
-    import AquaCanvas
+    import AquaDisplay
     import CoreGraphics
     import Foundation
     import Testing

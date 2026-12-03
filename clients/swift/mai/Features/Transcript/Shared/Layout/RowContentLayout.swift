@@ -1,12 +1,13 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 
 /// A row's laid-out content, in row coordinates (the column's top left).
 nonisolated enum RowContentLayout: Sendable {
-    case text(TextLayout, origin: CGPoint)
+    case text(TextLayout, origin: CGPoint, decorations: MarkdownTextDecorations = .empty)
     /// A user message: its bubble and the text inside it.
-    case bubble(TextLayout, frame: CGRect, textOrigin: CGPoint)
+    case bubble(TextLayout, frame: CGRect, textOrigin: CGPoint, decorations: MarkdownTextDecorations = .empty)
     case code(CodeLayout, frame: CGRect)
     /// A wide code block's lines alone, in its horizontal scroller.
     case codeBody(CodeLayout)
@@ -28,7 +29,7 @@ nonisolated extension RowContentLayout {
     /// layouts: 41 MB here, 119 MB of heap).
     var retainedBytes: Int {
         switch self {
-        case .text(let layout, _), .bubble(let layout, _, _), .header(let layout, _, _), .notice(let layout, _, _):
+        case .text(let layout, _, _), .bubble(let layout, _, _, _), .header(let layout, _, _), .notice(let layout, _, _):
             layout.retainedBytes
         case .code(let code, _), .codeBody(let code):
             code.retainedBytes
@@ -76,9 +77,9 @@ nonisolated extension RowContentLayout {
             }
             return clipped
         }
-        func textRect(_ layout: TextLayout, at origin: CGPoint) -> CGRect {
+        func textRect(_ layout: TextLayout, at origin: CGPoint, hasParagraphDecorations: Bool = false) -> CGRect {
             guard !layout.lines.isEmpty else { return .zero }
-            if layout.prepared.hasParagraphDecorations {
+            if hasParagraphDecorations {
                 return clamp(CGRect(x: 0, y: origin.y - 4, width: rowWidth, height: layout.size.height + 8))
             }
             let minLineX: CGFloat =
@@ -95,10 +96,10 @@ nonisolated extension RowContentLayout {
         switch self {
         case .actions, .empty:
             return .zero
-        case .text(let layout, let origin):
-            return textRect(layout, at: origin)
-        case .bubble(let layout, _, let textOrigin):
-            return textRect(layout, at: textOrigin)
+        case .text(let layout, let origin, let decorations):
+            return textRect(layout, at: origin, hasParagraphDecorations: !decorations.isEmpty)
+        case .bubble(let layout, _, let textOrigin, let decorations):
+            return textRect(layout, at: textOrigin, hasParagraphDecorations: !decorations.isEmpty)
         case .notice(let layout, let frame, let textOrigin):
             return textRect(layout, at: CGPoint(x: frame.minX + textOrigin.x, y: textOrigin.y))
         case .header:

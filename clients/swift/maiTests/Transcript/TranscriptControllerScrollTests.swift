@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -294,7 +295,7 @@ struct TranscriptControllerScrollTests {
             kind: .markdownBlock(.paragraph([MarkdownInline(text: longText)]), .single))
         let initialEntry = RowLayoutBuilder.entry(
             rowID: row.id, kind: row.kind,
-            key: LayoutKey(contentVersion: 0, width: controller.columnWidth, styleVersion: controller.style.version),
+            key: LayoutKey(contentVersion: 0, width: controller.columnWidth, themeVersion: controller.style.version),
             style: controller.style)
         controller.setRows([row], measuredHeights: [row.id: initialEntry.height])
         controller.canvas.storePreparedItem(initialEntry)
@@ -762,7 +763,7 @@ struct TranscriptControllerScrollTests {
         let mounter = CanvasItemMounter(container: CALayer())
         mounter.place(
             controller.canvas, visible: CGRect(x: 0, y: 0, width: 400, height: 200), documentWidth: 400,
-            palette: TextPalette.resolveForTests, scale: 2, showsContent: true)
+            appearance: DisplayAppearance.resolveForTests, scale: 2, showsContent: true)
 
         for _ in 0..<50 where controller.rows.contains(where: { $0.id == pendingRow.id }) {
             try await Task.sleep(for: .milliseconds(20))
@@ -801,7 +802,7 @@ struct TranscriptControllerScrollTests {
             style: controller.style)
         controller.canvas.storePreparedItem(secondEntry)
         if let prepared = controller.canvas.preparedEntry(forItemAt: 1)?.content as? TranscriptPreparedRow,
-            case .text(let textLayout, _) = prepared.content
+            case .text(let textLayout, _, _) = prepared.content
         {
             #expect(textLayout.string.contains("Tinkering"))
         } else {
@@ -933,10 +934,10 @@ struct TranscriptControllerScrollTests {
 
         let gate = DispatchSemaphore(value: 0)
         let stale = CanvasMeasuredSizes(
-            width: persisted.width, styleVersion: persisted.styleVersion,
+            width: persisted.width, themeVersion: persisted.themeVersion,
             itemHeights: [firstRowID: 99], groupHeights: [:])
         let newer = CanvasMeasuredSizes(
-            width: persisted.width, styleVersion: persisted.styleVersion,
+            width: persisted.width, themeVersion: persisted.themeVersion,
             itemHeights: [firstRowID: 288], groupHeights: [:])
         store.saveTranscriptMeasuredHeights(for: thread.id) {
             gate.wait()

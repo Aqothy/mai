@@ -1,10 +1,10 @@
-import AquaCanvas
+import AquaText
 import Foundation
 
 /// A row's selectable text without its layout: built by the same code the
 /// layout's text comes from, so offsets agree (`RowContentLayout.selectableString`).
 nonisolated enum RowSelectableText {
-    static func string(for kind: TranscriptRowKind, style: TextStyle) -> String? {
+    static func string(for kind: TranscriptRowKind, style: TranscriptStyle) -> String? {
         switch kind {
         case .markdownBlock(.code(_, let code), _):
             return code
@@ -26,7 +26,7 @@ nonisolated enum RowSelectableText {
 
     /// Parses an unparsed `.pendingMessage` on demand when the user copies it,
     /// returning the exact same plain text it produces once parsed.
-    static func renderedPendingString(message: TranscriptMessage, source: String, style: TextStyle) -> String {
+    static func renderedPendingString(message: TranscriptMessage, source: String, style: TranscriptStyle) -> String {
         let blocks = MarkdownPlanner.blocks(from: source)
         let rows = message.rows(from: blocks)
         var result = ""

@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -9,9 +10,9 @@ nonisolated extension RowContentLayout {
     /// The laid-out pieces of the row's text, in reading order.
     var textSegments: [TextSegment] {
         switch self {
-        case .text(let layout, let origin):
+        case .text(let layout, let origin, _):
             return [TextSegment(layout: layout, origin: origin, start: 0, hitRect: nil)]
-        case .bubble(let layout, _, let textOrigin):
+        case .bubble(let layout, _, let textOrigin, _):
             return [TextSegment(layout: layout, origin: textOrigin, start: 0, hitRect: nil)]
         case .notice(let layout, let frame, let textOrigin):
             return [

@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaDisplay
 import SwiftUI
 
 /// A chat's transcript powered by `AquaCanvas`, on both macOS and iOS.

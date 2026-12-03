@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 
@@ -6,12 +7,12 @@ import Foundation
 /// size (`TranscriptRow.metrics`) at the column width — strictly O(1), never
 /// scanning text on the main thread.
 nonisolated enum HeightEstimator {
-    static func estimate(_ row: TranscriptRow, width: CGFloat, style: TextStyle) -> CGFloat {
+    static func estimate(_ row: TranscriptRow, width: CGFloat, style: TranscriptStyle) -> CGFloat {
         estimate(row.kind, metrics: row.metrics, width: width, style: style)
     }
 
     static func estimate(
-        _ kind: TranscriptRowKind, metrics: TextMetrics? = nil, width: CGFloat, style: TextStyle
+        _ kind: TranscriptRowKind, metrics: TextMetrics? = nil, width: CGFloat, style: TranscriptStyle
     ) -> CGFloat {
         let body = style.font(.body)
         let lineHeight = body.lineHeight + style.lineSpacing
@@ -56,7 +57,7 @@ nonisolated enum HeightEstimator {
         return max(1, ceil(height))
     }
 
-    private static func blockGaps(_ metrics: TextMetrics, _ style: TextStyle) -> CGFloat {
+    private static func blockGaps(_ metrics: TextMetrics, _ style: TranscriptStyle) -> CGFloat {
         CGFloat(max(0, metrics.blocks - 1)) * style.blockSpacing
     }
 }

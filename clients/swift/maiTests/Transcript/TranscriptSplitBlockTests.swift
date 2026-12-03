@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -61,7 +62,7 @@ nonisolated struct TranscriptSplitBlockTests {
                 kind: .markdownBlock(.code(language: nil, code: String(repeating: "x", count: 120)), .single))
             let narrowEntry = RowLayoutBuilder.entry(
                 rowID: narrow.id, kind: narrow.kind,
-                key: LayoutKey(contentVersion: 0, width: controller.columnWidth, styleVersion: controller.style.version),
+                key: LayoutKey(contentVersion: 0, width: controller.columnWidth, themeVersion: controller.style.version),
                 style: controller.style)
             document.removeScrollableRegion(itemID: row.id)
             if let narrowRegion = (narrowEntry.content as? TranscriptPreparedRow)?.scrollableRegion {

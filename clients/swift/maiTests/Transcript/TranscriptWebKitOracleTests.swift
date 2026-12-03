@@ -1,6 +1,7 @@
 #if os(macOS)
     import AppKit
-    import AquaCanvas
+    import AquaDisplay
+    import AquaText
     import CoreGraphics
     import Foundation
     import Testing
@@ -107,7 +108,7 @@
         /// order when rendered by our engine vs live WebKit DOM elements.
         @Test(arguments: 0..<2)
         func webKitBlockStructureAndTextMatchMarkdownPlanner(seed: Int) async throws {
-            let style = TextStyle.current()
+            let style = TranscriptStyle.current()
             let (webView, waiter) = makeWebView()
             var rng = FuzzRNG(seed: 0x0FAC_1E00 &+ UInt64(seed))
 
@@ -264,7 +265,7 @@
             #expect(webRight > Double(width) - 20)
             #expect(webLeft > Double(width) * 0.4)
 
-            let style = TextStyle.current()
+            let style = TranscriptStyle.current()
             let layout = RowLayoutBuilder.prose([.paragraph([MarkdownInline(text: arabic)])], width: width, style: style)
             let firstLine = try #require(layout.lines.first)
             #expect(abs((firstLine.x + firstLine.width) - width) < 1)

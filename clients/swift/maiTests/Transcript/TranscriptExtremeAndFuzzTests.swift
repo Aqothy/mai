@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -16,7 +17,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     // MARK: 1. Sliding-Window CTTypesetter (Extreme Length, BiDi, Zalgo)
 
     @Test func giantSingleParagraphStaysLinearWithSpacesAndZeroSpaces() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         // 256 KB prose without newlines (used to take ~3,000 ms with O(N^2) ICU).
         let word = "performance "
         let spaced = String(repeating: word, count: 256 * 1024 / word.utf8.count)
@@ -44,7 +45,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     }
 
     @Test func biDiArabicAndZalgoStressRemainValidAndBounded() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         // Mixed Arabic RTL + Eastern Arabic numerals + Latin exceeding 4 KB.
         let arabicChunk = "مرحبا بالعالم ٢٥ Hello world שלום 👋 עולם أبا "
         let longBiDi = String(repeating: arabicChunk, count: 160)
@@ -68,11 +69,11 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     // MARK: 2. Horizontal + Vertical 2D Tiling & Wide Blocks
 
     @MainActor @Test func giantSingleCodeLineTilesHorizontallyWithinSurfaceMemoryCap() async {
-        let style = TextStyle.current()
+        let style = TranscriptStyle.current()
         // 100 KB single minified JSON line inside a code block.
         let unit = #"{"id":12345,"name":"transcript-engine","ok":true},"#
         let longLine = "[" + String(repeating: unit, count: 100_000 / unit.utf8.count) + "]"
-        let key = LayoutKey(contentVersion: 0, width: 700, styleVersion: style.version)
+        let key = LayoutKey(contentVersion: 0, width: 700, themeVersion: style.version)
         let entry = await Task.detached {
             RowLayoutBuilder.entry(
                 rowID: "wide-code",
@@ -85,13 +86,13 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         #expect(wide.contentWidth > 100_000)
 
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
         let rowLayer = CanvasItemLayer()
         rowLayer.frame = CGRect(x: 0, y: 0, width: wide.contentWidth, height: wide.frame.height)
         rowLayer.show(
             itemID: "wide-code",
             entry: PreparedEntry(itemID: "wide-code", key: key, content: wide.content),
-            palette: palette, drawsScrollableRegion: true, scale: 2)
+            appearance: appearance, drawsScrollableRegion: true, scale: 2)
 
         // Draw only a viewport window at x = 50,000 (simulating scrolled-right wide code).
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
@@ -117,10 +118,10 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     }
 
     @Test func horizontalGlyphCullingMatchesFullRenderBitForBit() async throws {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         let code = (0..<200).map { "token_\($0)_value" }.joined(separator: " ")
         let codeLayout = CodeLayout.make(code: code, language: "swift", colors: nil, width: 400, style: style)
-        let palette = await TextPalette.resolveForTests
+        let palette = TranscriptPalette.resolveForTests
         let tile = CGRect(x: 768, y: 0, width: 768, height: min(512, codeLayout.bodySize.height + 16))
 
         func render(clipped: Bool) -> [UInt8] {
@@ -141,7 +142,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                 let drawClip = clipped
                     ? tile
                     : CGRect(x: 0, y: tile.minY, width: codeLayout.contentWidth + 100, height: tile.height)
-                codeLayout.drawBody(at: CGPoint(x: codeLayout.bodyOrigin.x, y: 0), clip: drawClip, palette: palette, in: ctx)
+                codeLayout.drawBody(at: CGPoint(x: codeLayout.bodyOrigin.x, y: 0), clip: drawClip, colors: palette, in: ctx)
             }
             return pixels
         }
@@ -153,7 +154,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     }
 
     @Test func giantTablesTileWithinMemoryLimits() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         // 500 rows x 10 cols (tall) and 5 rows x 100 cols (wide).
         let tallHeader = (0..<10).map { [MarkdownInline(text: "Col \($0)")] }
         let tallRows = (0..<500).map { r in (0..<10).map { c in [MarkdownInline(text: "r\(r)c\(c)")] } }
@@ -171,12 +172,12 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(wideLayout.isWiderThanBlock)
         #expect(wideLayout.gridSize.width > 10_000)
 
-        let palette = await TextPalette.resolveForTests
+        let appearance = await DisplayAppearance.resolveForTests
         let tile = CGRect(x: 3_072, y: 0, width: CanvasItemLayer.bandWidth, height: min(CanvasItemLayer.bandHeight, wideLayout.gridSize.height))
         let bitmap = BandRasterizer.bitmap(
             BandRaster(
                 content: TranscriptPreparedRow(height: wideLayout.gridSize.height, content: .tableBody(wideLayout)),
-                palette: palette, drawsScrollableRegion: true, rect: tile, scale: 2,
+                appearance: appearance, drawsScrollableRegion: true, rect: tile, scale: 2,
                 colorSpace: CanvasItemLayer.colorSpace))
         #expect(bitmap != nil)
         if let surface = bitmap?.surface {
@@ -187,8 +188,8 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     // MARK: 3. Compact PreparedText Memory Footprint
 
     @MainActor @Test func wideCodeBlocksAndProseStayCompactWithoutEviction() async {
-        let style = TextStyle.current()
-        let key = LayoutKey(contentVersion: 0, width: 600, styleVersion: style.version)
+        let style = TranscriptStyle.current()
+        let key = LayoutKey(contentVersion: 0, width: 600, themeVersion: style.version)
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
 
         let chunk = (0..<200).map { "let line\($0) = " + String(repeating: "x", count: 160) }.joined(separator: "\n")
@@ -447,7 +448,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     // MARK: Adversarial Review Regression Tests
 
     @Test func unchunkedUserAndThoughtSelectableTextMatchesLaidOutText() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         let source = "Check **bold**, *italic*, `code`, and [link](https://example.com)."
         let blocks = MarkdownPlanner.blocks(from: source)
         for kind in [TranscriptRowKind.userMessage(blocks), TranscriptRowKind.thought(blocks)] {
@@ -511,7 +512,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     }
 
     @Test func slidingWindowExpandsWhenSingleLineExceedsWindowSize() async {
-        let style = await TextStyle.current()
+        let style = await TranscriptStyle.current()
         let text = "a" + String(repeating: " ", count: 5_000) + "b"
         let styled = AttributedTextBuilder.plain(text, role: .body, color: .primary, style: style)
         let layout = TextLayoutEngine.layout(

@@ -1,5 +1,5 @@
 #if DEBUG
-import AquaCanvas
+import AquaDisplay
 import OSLog
 import SwiftUI
 

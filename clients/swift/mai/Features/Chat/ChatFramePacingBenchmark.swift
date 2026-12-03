@@ -1,5 +1,5 @@
 #if DEBUG
-import AquaCanvas
+import AquaDisplay
 import Darwin.Mach
 import OSLog
 import QuartzCore

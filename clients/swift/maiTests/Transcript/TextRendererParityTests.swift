@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -34,13 +35,14 @@ struct TextRendererParityTests {
     func glyphRunsDrawLikeTheirLine(text: String) throws {
         let font = CTFontCreateUIFontForLanguage(.system, 15, nil) ?? CTFontCreateWithName("Helvetica" as CFString, 15, nil)
         var styled = StyledText()
-        styled.paragraphs = [StyledParagraph(start: 0, firstLineIndent: 0, headIndent: 0, spacingBefore: 0, quoteBars: [])]
-        styled.append(text, font: CanvasFont(font: font), style: TextRunStyle())
-        let layout = TextLayoutEngine.layout(styled, width: 2_000, options: .init(lineSpacing: 0))
+        styled.paragraphs = [StyledParagraph(start: 0, firstLineIndent: 0, headIndent: 0, spacingBefore: 0)]
+        styled.append(text, font: TextFont(font: font), style: TextRunStyle())
+        let layout = TextLayoutEngine.layout(styled, width: 2_000, options: TextLayoutOptions(lineSpacing: 0))
         let line = try #require(layout.lines.first)
         let scale = 2
         let (width, height) = (Int(ceil(layout.size.width) + 8) * scale, Int(ceil(line.height) + 8) * scale)
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
+        let palette = TranscriptPalette.resolveForTests
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmap = try #require(
@@ -48,7 +50,7 @@ struct TextRendererParityTests {
                 BandRaster(
                     content: TranscriptPreparedRow(
                         height: CGFloat(height / scale), content: .text(layout, origin: CGPoint(x: 4, y: 4))),
-                    palette: palette, drawsScrollableRegion: true,
+                    appearance: appearance, drawsScrollableRegion: true,
                     rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale), colorSpace: sRGB)))
         let surface = bitmap.surface
@@ -90,13 +92,14 @@ struct TextRendererParityTests {
         "\tlet x = 1\t// tabbed code line",
     ])
     func slicedASCIICodeDrawsLikeCTLine(code: String) throws {
-        let style = TextStyle.current()
+        let style = TranscriptStyle.current()
         let layout = CodeLayout.make(code: code, language: "swift", colors: nil, width: 200, style: style)
         let line = try #require(layout.body.lines.first)
         #expect(line.fastASCIIByteRange != nil)
         let scale = 2
         let (width, height) = (Int(ceil(layout.body.size.width) + 16) * scale, Int(ceil(line.height) + 8) * scale)
-        let palette = TextPalette.resolveForTests
+        let appearance = DisplayAppearance.resolveForTests
+        let palette = TranscriptPalette.resolveForTests
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmap = try #require(
@@ -104,7 +107,7 @@ struct TextRendererParityTests {
                 BandRaster(
                     content: TranscriptPreparedRow(
                         height: CGFloat(height / scale), content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
-                    palette: palette, drawsScrollableRegion: true,
+                    appearance: appearance, drawsScrollableRegion: true,
                     rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale), colorSpace: sRGB)))
         let surface = bitmap.surface
@@ -157,13 +160,22 @@ struct TextRendererParityTests {
     }
 }
 
-extension TextPalette {
+extension TranscriptPalette {
     /// Fixed colors, so tests don't depend on the system appearance.
-    static var resolveForTests: TextPalette {
+    static var resolveForTests: TranscriptPalette {
         let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
-        return TextPalette(
+        return TranscriptPalette(
             primary: black, secondary: black, tertiary: black, separator: black, inlineCodeBackground: black,
             surfaceBackground: black, surfaceBorder: black, accentSurface: black, warning: black, error: black,
-            selection: black, inactiveSelection: black, isDark: false)
+            isDark: false)
+    }
+}
+
+extension DisplayAppearance {
+    static var resolveForTests: DisplayAppearance {
+        let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        return DisplayAppearance(
+            isDark: false, selectionColor: black, inactiveSelectionColor: black,
+            colors: TranscriptPalette.resolveForTests)
     }
 }

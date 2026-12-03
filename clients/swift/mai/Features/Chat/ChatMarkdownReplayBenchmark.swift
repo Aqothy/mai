@@ -1,5 +1,6 @@
 #if DEBUG
-    import AquaCanvas
+    import AquaDisplay
+    import AquaText
     import CoreGraphics
     import Foundation
 
@@ -39,7 +40,7 @@
                     ("long-fence", longFence(lines: 800)),
                     ("long-paragraph", longParagraph(words: 2500)),
                 ]
-            let style = TextStyle.current()
+            let style = TranscriptStyle.current()
             for fixture in fixtures {
                 let bytes = fixture.text.utf8.count
                 let started = ContinuousClock.now
@@ -66,7 +67,7 @@
 
         /// Per-update durations of streaming `text` in `chunk`-byte appends
         /// (whole characters), ending with the final parse.
-        private static func replay(_ text: String, chunk: Int, style: TextStyle) async -> [Double] {
+        private static func replay(_ text: String, chunk: Int, style: TranscriptStyle) async -> [Double] {
             let worker = TranscriptStreamWorker()
             let utf8 = text.utf8
             var times: [Double] = []
@@ -120,12 +121,9 @@
         /// `-ChatAutoBenchmark markdown -ChatMarkdownReplayEngine YES`:
         /// optimized `-O` measurements of every Part 1 extreme workload.
         @MainActor private static func runExtremeEngineBenchmarks() async {
-            let style = TextStyle.current()
-            #if os(macOS)
-                let palette = TextPalette.resolve(for: NSAppearance(named: .darkAqua) ?? NSAppearance.currentDrawing())
-            #else
-                let palette = TextPalette.resolve(for: UITraitCollection(userInterfaceStyle: .dark))
-            #endif
+            let style = TranscriptStyle.current()
+            let appearance = DisplayAppearance.fallback.with(
+                colors: TranscriptPalette.resolve(isDark: true), theme: style, themeVersion: style.version)
 
             func emit(_ name: String, ms: Double, extra: [String: Any] = [:]) {
                 var fields: [String: Any] = [
@@ -164,7 +162,8 @@
                     let tile = CGRect(x: 50_000, y: 0, width: CanvasItemLayer.bandWidth, height: wide.frame.height)
                     let bmp = BandRasterizer.bitmap(
                         BandRaster(
-                            content: wide.content, palette: palette, drawsScrollableRegion: true, rect: tile, scale: 2,
+                            content: wide.content, appearance: appearance, drawsScrollableRegion: true, rect: tile,
+                            scale: 2,
                             colorSpace: CanvasItemLayer.colorSpace))
                     tileBytes = bmp?.surface.allocationSize ?? 0
                 }
@@ -257,14 +256,14 @@
                 let ms = milliseconds(start.duration(to: .now))
                 emit("geometry-10k-50-splices", ms: ms)
             }
-            await runStressBenchmarks(style: style, palette: palette) { emit($0, ms: $1, extra: $2) }
+            await runStressBenchmarks(style: style, appearance: appearance) { emit($0, ms: $1, extra: $2) }
         }
 
         /// Inputs past normal use, each the median of 5 runs: long pasted
         /// text, large code chunks and lines, non-Latin paragraphs, streaming a
         /// megabyte, and what off-screen layouts keep in memory.
         private static func runStressBenchmarks(
-            style: TextStyle, palette: TextPalette, emit: (String, Double, [String: Any]) -> Void
+            style: TranscriptStyle, appearance: DisplayAppearance, emit: (String, Double, [String: Any]) -> Void
         ) async {
             func median(_ body: () -> Void) -> Double {
                 var times: [Double] = []
@@ -275,7 +274,7 @@
                 }
                 return times.sorted()[2]
             }
-            let key = LayoutKey(contentVersion: 0, width: 728, styleVersion: style.version)
+            let key = LayoutKey(contentVersion: 0, width: 728, themeVersion: style.version)
             func layout(_ kind: TranscriptRowKind) -> TranscriptPreparedRow {
                 RowLayoutBuilder.prepare(kind, width: 728, style: style)
             }
@@ -285,7 +284,9 @@
             let pastedBlocks = MarkdownPlanner.blocks(from: pasted)
             var pastedLayout: TranscriptPreparedRow?
             let pastedMs = median { pastedLayout = layout(.thought(pastedBlocks)) }
-            let firstLine = pastedLayout.flatMap { if case .text(let text, _) = $0.content { text.lines.first } else { nil } }
+            let firstLine = pastedLayout.flatMap {
+                if case .text(let text, _, _) = $0.content { text.lines.first } else { nil }
+            }
             emit("thought-12kb-200-lines", pastedMs, ["firstLineWidth": firstLine?.width ?? 0])
             let codeChunk = (0..<200).map { "    let value\($0) = compute(input[\($0)], \"step\") // " + String(repeating: "x", count: 110) }
                 .joined(separator: "\n")
@@ -338,17 +339,17 @@
                         height: code2.size.height, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size)))
                     streamed.append(
                         PreparedEntry(
-                            itemID: "s", key: LayoutKey(contentVersion: version, width: 728, styleVersion: style.version),
+                            itemID: "s", key: LayoutKey(contentVersion: version, width: 728, themeVersion: style.version),
                             content: prepared))
                 }
                 let row = CanvasItemLayer()
                 row.frame = CGRect(x: 0, y: 0, width: 728, height: streamed[0].height)
-                row.show(itemID: "s", entry: streamed[0], palette: palette, drawsScrollableRegion: true, scale: 2)
+                row.show(itemID: "s", entry: streamed[0], appearance: appearance, drawsScrollableRegion: true, scale: 2)
                 var times: [Double] = []
                 for entry in streamed.dropFirst() {
                     row.frame.size.height = entry.height
                     let start = ContinuousClock.now
-                    row.show(itemID: "s", entry: entry, palette: palette, drawsScrollableRegion: true, scale: 2)
+                    row.show(itemID: "s", entry: entry, appearance: appearance, drawsScrollableRegion: true, scale: 2)
                     times.append(milliseconds(start.duration(to: .now)))
                 }
                 emit("stream-25k-line-row-show-main", times.sorted()[1], [:])

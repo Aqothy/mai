@@ -1,4 +1,4 @@
-import AquaCanvas
+import AquaDisplay
 import Foundation
 import Observation
 import Synchronization
@@ -194,7 +194,7 @@ struct ThreadStoreTests {
         await waitUntil { store.subscribedThreadIDs.contains("thread-0") }
 
         let measured = CanvasMeasuredSizes(
-            width: 320, styleVersion: 1, itemHeights: ["reply": 84], groupHeights: ["reply": 84])
+            width: 320, themeVersion: 1, itemHeights: ["reply": 84], groupHeights: ["reply": 84])
         store.setTranscriptMeasuredHeights(measured, for: "thread-0")
         #expect(store.transcriptMeasuredHeights(for: "thread-0") == measured)
 

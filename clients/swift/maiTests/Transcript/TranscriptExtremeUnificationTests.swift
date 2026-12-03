@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -16,8 +17,8 @@ import Testing
 /// and code blocks render as one row per block with no slicing seams, whole-
 /// block triple-click, exact copy, arithmetic resize, and O(viewport) drawing.
 nonisolated struct TranscriptExtremeUnificationTests {
-    private func makeStyle() async -> TextStyle { await TextStyle.current() }
-    private func makePalette() async -> TextPalette { await TextPalette.resolveForTests }
+    private func makeStyle() async -> TranscriptStyle { await TranscriptStyle.current() }
+    private func makeAppearance() async -> DisplayAppearance { await DisplayAppearance.resolveForTests }
 
     @Test func oneRowPerBlockForAllMessageKindsEvenWhenGiant() async {
         let style = await makeStyle()
@@ -90,7 +91,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
     @Test func unifiedCodeHandles50kLinesAnd1MBSingleHorizontalLineInOViewport() async {
         let style = await makeStyle()
-        let palette = await makePalette()
+        let appearance = await makeAppearance()
         let verticalCode = (0..<50_000).map { "let line\($0) = compute(\($0)) // ok" }.joined(separator: "\n")
         let vertical = CodeLayout.make(code: verticalCode, language: "swift", colors: nil, width: 600, style: style)
         #expect(vertical.retainedBytes < 8_000_000)
@@ -102,7 +103,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let midY = 25_000 * style.codeLineHeight
         let midRaster = BandRaster(
             content: TranscriptPreparedRow(height: vertical.bodySize.height, content: .codeBody(vertical)),
-            palette: palette, drawsScrollableRegion: true,
+            appearance: appearance, drawsScrollableRegion: true,
             rect: CGRect(x: 0, y: midY, width: 600, height: 512), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(midRaster) != nil)
 
@@ -112,7 +113,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         #expect(horizontal.utf16Length == horizontalCode.utf16.count)
         let farRaster = BandRaster(
             content: TranscriptPreparedRow(height: horizontal.bodySize.height, content: .codeBody(horizontal)),
-            palette: palette, drawsScrollableRegion: true,
+            appearance: appearance, drawsScrollableRegion: true,
             rect: CGRect(x: 500_000, y: 0, width: 768, height: style.codeLineHeight), scale: 2,
             colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(farRaster) != nil)
@@ -148,7 +149,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
     }
 
     @MainActor @Test func positionVerticallyStepsInsideAndAcrossCode() {
-        let style = TextStyle.current()
+        let style = TranscriptStyle.current()
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         controller.canvas.columnWidth = 520
         let code = (0..<600).map { "let item\($0) = \($0) // line" }.joined(separator: "\n")
@@ -171,7 +172,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             entries.append(
                 RowLayoutBuilder.entry(
                     rowID: row.id, kind: row.kind,
-                    key: LayoutKey(contentVersion: 0, width: 520, styleVersion: style.version),
+                    key: LayoutKey(contentVersion: 0, width: 520, themeVersion: style.version),
                     style: style))
         }
         controller.replaceRows(
@@ -200,14 +201,14 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
     @Test func codeHandlesNegativeClipCRLFBiDiAndBlankSelections() async {
         let style = await makeStyle()
-        let palette = await makePalette()
+        let appearance = await makeAppearance()
 
         let crlfCode = (0..<500).map { "line_\($0)_ascii_payload" }.joined(separator: "\r\n")
         let crlfBlock = CodeLayout.make(code: crlfCode, language: nil, colors: nil, width: 520, style: style)
         #expect(crlfBlock.body.lines.allSatisfy { $0.fastASCIIByteRange != nil })
         let negRaster = BandRaster(
             content: TranscriptPreparedRow(height: crlfBlock.bodySize.height, content: .codeBody(crlfBlock)),
-            palette: palette, drawsScrollableRegion: true,
+            appearance: appearance, drawsScrollableRegion: true,
             rect: CGRect(x: -500, y: 0, width: 100, height: 100), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
         #expect(BandRasterizer.bitmap(negRaster) != nil)
 

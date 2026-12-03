@@ -7,7 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		F366980530BA4B8000631DAE /* AquaCanvas in Frameworks */ = {isa = PBXBuildFile; productRef = F366980430BA4B8000631DAE /* AquaCanvas */; };
+		F3E6437530C1184600B9C335 /* AquaDisplay in Frameworks */ = {isa = PBXBuildFile; productRef = F3E6437430C1184600B9C335 /* AquaDisplay */; };
+		F3E6437730C1184600B9C335 /* AquaText in Frameworks */ = {isa = PBXBuildFile; productRef = F3E6437630C1184600B9C335 /* AquaText */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -59,7 +60,8 @@
 		000000000000000130000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
-				F366980530BA4B8000631DAE /* AquaCanvas in Frameworks */,
+				F3E6437730C1184600B9C335 /* AquaText in Frameworks */,
+				F3E6437530C1184600B9C335 /* AquaDisplay in Frameworks */,
 			);
 		};
 		F3C108CC300EB34000EF5F93 /* Frameworks */ = {
@@ -107,7 +109,8 @@
 			);
 			name = mai;
 			packageProductDependencies = (
-				F366980430BA4B8000631DAE /* AquaCanvas */,
+				F3E6437430C1184600B9C335 /* AquaDisplay */,
+				F3E6437630C1184600B9C335 /* AquaText */,
 			);
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* mai.app */;
@@ -163,7 +166,7 @@
 			mainGroup = 000000000000000000000001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				F366980330BA4B8000631DAE /* XCLocalSwiftPackageReference "../../../AquaCanvas" */,
+				F3E6437330C1184600B9C335 /* XCLocalSwiftPackageReference "../../../AquaDisplay" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 000000000000000000000020 /* Products */;
@@ -700,16 +703,20 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		F366980330BA4B8000631DAE /* XCLocalSwiftPackageReference "../../../AquaCanvas" */ = {
+		F3E6437330C1184600B9C335 /* XCLocalSwiftPackageReference "../../../AquaDisplay" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../../AquaCanvas;
+			relativePath = ../../../AquaDisplay;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		F366980430BA4B8000631DAE /* AquaCanvas */ = {
+		F3E6437430C1184600B9C335 /* AquaDisplay */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = AquaCanvas;
+			productName = AquaDisplay;
+		};
+		F3E6437630C1184600B9C335 /* AquaText */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AquaText;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -1,9 +1,8 @@
-import AquaCanvas
 import CoreGraphics
 import Foundation
 
 /// Where a block sits in its message, which decides the space around it:
-/// the message's inset at its ends, `TextStyle.blockSpacing` between blocks
+/// the message's inset at its ends, `TranscriptStyle.blockSpacing` between blocks
 /// of every kind.
 nonisolated struct TranscriptBlockPosition: Hashable, Sendable {
     var isFirst: Bool
@@ -16,11 +15,11 @@ nonisolated struct TranscriptBlockPosition: Hashable, Sendable {
         TranscriptBlockPosition(isFirst: index == 0, isLast: index == blocks.count - 1)
     }
 
-    func spacingAbove(_ style: TextStyle) -> CGFloat {
+    func spacingAbove(_ style: TranscriptStyle) -> CGFloat {
         isFirst ? style.messageVerticalInset : style.blockSpacing
     }
 
-    func spacingBelow(_ style: TextStyle) -> CGFloat {
+    func spacingBelow(_ style: TranscriptStyle) -> CGFloat {
         isLast ? style.messageVerticalInset : 0
     }
 }

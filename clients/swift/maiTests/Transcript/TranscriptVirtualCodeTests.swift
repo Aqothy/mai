@@ -1,4 +1,5 @@
-import AquaCanvas
+import AquaDisplay
+import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -12,7 +13,7 @@ import Testing
 /// per-line hit testing.
 @MainActor
 struct TranscriptVirtualCodeTests {
-    private let style = TextStyle.current()
+    private let style = TranscriptStyle.current()
 
     private func exactBodyWidth(_ code: String) -> CGFloat {
         let attr = StyledText.attributedSlice(
