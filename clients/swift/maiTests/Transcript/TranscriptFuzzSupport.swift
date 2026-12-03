@@ -6,6 +6,13 @@ import IOSurface
 
 @testable import mai
 
+extension TextLayout {
+    /// Every caret on a line, through the lookup the app uses.
+    nonisolated func caretOffsets(forLineAt index: Int) -> [CGFloat] {
+        (0...lines[index].range.count).map { caretX(forLocalOffset: $0, inLineAt: index) }
+    }
+}
+
 /// SplitMix64: every fuzz case is reproducible from its seed on any machine.
 nonisolated struct FuzzRNG {
     private var state: UInt64
