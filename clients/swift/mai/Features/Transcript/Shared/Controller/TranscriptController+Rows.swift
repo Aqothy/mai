@@ -201,7 +201,7 @@ extension TranscriptController {
 
     func streamFrameDidTick() {
         guard canvas.columnWidth > 0 else { return }
-        let reducesMotion = CanvasMotion.isReduced
+        let reducesMotion = DisplayMotion.isReduced
         for (messageID, var stream) in streams where !stream.isInFlight {
             let text = stream.currentText
             guard stream.isFinishing || stream.releasedLength < text.utf8.count else { continue }
@@ -345,14 +345,12 @@ extension TranscriptController {
             for row in laidOut where row.index < existing.count {
                 let id = message.parsedRowID(at: row.index)
                 heights[id] = row.prepared.height
-                canvas.measuredItemHeights[id] = row.prepared.height
             }
             updateRows(changedRows, heights: heights)
             lastRowID = message.parsedRowID(at: existing.count - 1)
         } else {
             for row in laidOut where row.index < replacementRows.count && replacementRows[row.index].kind == row.kind {
                 heights[replacementRows[row.index].id] = row.prepared.height
-                canvas.measuredItemHeights[replacementRows[row.index].id] = row.prepared.height
             }
             if let first = existing.first, let last = existing.last {
                 replaceRows(first..<(last + 1), with: replacementRows, heights: heights, shouldSchedule: false)

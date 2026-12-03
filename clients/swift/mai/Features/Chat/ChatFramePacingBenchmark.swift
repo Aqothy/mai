@@ -314,29 +314,35 @@ final class ChatBenchmarkModel {
 
     private(set) var isRunning = false
     @ObservationIgnored private var misplacedRowsAtStart = 0
-    @ObservationIgnored private weak var activeMounter: CanvasItemMounter?
+    #if os(macOS)
+        private typealias BenchmarkDisplayView = DisplayDocumentView
+    #else
+        private typealias BenchmarkDisplayView = DisplayScrollView
+    #endif
+
+    @ObservationIgnored private weak var activeDisplayView: BenchmarkDisplayView?
 
     private func noteStart(_ label: String, window: ChatBenchmarkWindow) {
-        let mounter = Self.canvasMounter(in: window)
-        activeMounter = mounter
-        mounter?.tracksPlacementMetrics = true
-        misplacedRowsAtStart = mounter?.placementMetrics.misplacedItems ?? 0
+        let displayView = Self.displayView(in: window)
+        activeDisplayView = displayView
+        displayView?.tracksPlacementMetrics = true
+        misplacedRowsAtStart = displayView?.placementMetrics.misplacedItems ?? 0
         Self.note("benchmark start: \(label)")
     }
 
-    private static func canvasMounter(in window: ChatBenchmarkWindow) -> CanvasItemMounter? {
+    private static func displayView(in window: ChatBenchmarkWindow) -> BenchmarkDisplayView? {
         #if os(macOS)
             guard let root = window.contentView else { return nil }
             var queue: [NSView] = [root]
             while let view = queue.popLast() {
-                if let document = view as? CanvasDocumentView { return document.mounter }
+                if let document = view as? DisplayDocumentView { return document }
                 queue.append(contentsOf: view.subviews)
             }
             return nil
         #else
             var queue: [UIView] = [window]
             while let view = queue.popLast() {
-                if let scroll = view as? CanvasScrollView { return scroll.mounter }
+                if let scroll = view as? DisplayScrollView { return scroll }
                 queue.append(contentsOf: view.subviews)
             }
             return nil
@@ -430,19 +436,19 @@ final class ChatBenchmarkModel {
         return finish(monitor, label: label)
     }
 
-    private static func canvasController(in window: ChatBenchmarkWindow) -> CanvasController? {
+    private static func canvasController(in window: ChatBenchmarkWindow) -> DisplayController? {
         #if os(macOS)
             guard let root = window.contentView else { return nil }
             var queue: [NSView] = [root]
             while let view = queue.popLast() {
-                if let doc = view as? CanvasDocumentView { return doc.controller }
+                if let doc = view as? DisplayDocumentView { return doc.controller }
                 queue.append(contentsOf: view.subviews)
             }
             return nil
         #else
             var queue: [UIView] = [window]
             while let view = queue.popLast() {
-                if let scroll = view as? CanvasScrollView { return scroll.controller }
+                if let scroll = view as? DisplayScrollView { return scroll.controller }
                 queue.append(contentsOf: view.subviews)
             }
             return nil
@@ -517,7 +523,7 @@ final class ChatBenchmarkModel {
         var targetItemY: CGFloat?
         func findWideBlockY() -> CGFloat? {
             for (idx, item) in controller.items.enumerated().reversed() {
-                if let entry = controller.preparedItems[item.id],
+                if let entry = controller.preparedEntry(forItemID: item.id),
                     let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
                     region.contentWidth > 5_000
                 {
@@ -579,10 +585,10 @@ final class ChatBenchmarkModel {
                 #if os(macOS)
                     if let root = window.contentView {
                         var queue: [NSView] = [root]
-                        var widest: CanvasWideBlockScrollView?
+                        var widest: DisplayPlatformScrollView?
                         while let view = queue.popLast() {
-                            if let doc = view as? CanvasDocumentView {
-                                widest = doc.wideBlocks.values.max {
+                            if let doc = view as? DisplayDocumentView {
+                                widest = doc.scrollableRegionViews.values.max {
                                     ($0.documentView?.frame.width ?? 0) < ($1.documentView?.frame.width ?? 0)
                                 }
                                 break
@@ -606,10 +612,10 @@ final class ChatBenchmarkModel {
                     }
                 #else
                     var queue: [UIView] = [window]
-                    var widest: CanvasWideBlockScroller?
+                    var widest: DisplayPlatformScrollView?
                     while let view = queue.popLast() {
-                        if let csv = view as? CanvasScrollView {
-                            widest = csv.wideBlocks.values.max { $0.contentSize.width < $1.contentSize.width }
+                        if let csv = view as? DisplayScrollView {
+                            widest = csv.scrollableRegionViews.values.max { $0.contentSize.width < $1.contentSize.width }
                             break
                         }
                         queue.append(contentsOf: view.subviews)
@@ -640,7 +646,7 @@ final class ChatBenchmarkModel {
     }
 
     /// The item (row or unexpanded message) whose text holds the longest single line.
-    private static func longestLineItemIndex(in controller: CanvasController) -> Int? {
+    private static func longestLineItemIndex(in controller: DisplayController) -> Int? {
         var best: (index: Int, length: Int)?
         for (index, item) in controller.items.enumerated() {
             let text: String
@@ -732,7 +738,7 @@ final class ChatBenchmarkModel {
                 } else if let anchor,
                     let focus = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16)
                 {
-                    controller.setSelection(CanvasSelection(anchor: anchor, focus: focus))
+                    controller.setSelection(DisplaySelection(anchor: anchor, focus: focus))
                 }
                 let rects = controller.currentSelectionRects(columnX: 16, scrollX: { _ in 0 }, fullWidth: true)
                 rectQueries += rects.count
@@ -760,13 +766,13 @@ final class ChatBenchmarkModel {
     }
 
     #if os(iOS)
-        /// Sweeps the iOS CanvasScrollView width frame-by-frame (rotation / Split View reflow).
+        /// Sweeps the iOS DisplayScrollView width frame-by-frame (rotation / Split View reflow).
         func runIOSWidthSweepBenchmark(seconds: TimeInterval, label: String) async -> ChatFramePacingReport? {
             guard !isRunning, let window = Self.appWindow() else { return nil }
-            var found: CanvasScrollView?
+            var found: DisplayScrollView?
             var queue: [UIView] = [window]
             while let view = queue.popLast() {
-                if let scroll = view as? CanvasScrollView {
+                if let scroll = view as? DisplayScrollView {
                     found = scroll
                     break
                 }
@@ -861,14 +867,14 @@ final class ChatBenchmarkModel {
                     if !Self.isWindowVisible(window) { encounteredOcclusion = true }
                     if started != nil {
                         frames += 1
-                        if (self.activeMounter?.placementMetrics.staleVisibleItems ?? 0) > 0 {
+                        if (self.activeDisplayView?.placementMetrics.staleVisibleItems ?? 0) > 0 {
                             staleFrames += 1
                             staleRun += 1
                             longestStaleRun = max(longestStaleRun, staleRun)
                         } else {
                             staleRun = 0
                         }
-                        let lag = self.activeMounter?.placementMetrics.visibleWidthLag ?? 0
+                        let lag = self.activeDisplayView?.placementMetrics.visibleWidthLag ?? 0
                         lagSum += lag
                         if lag > 16 {
                             laggingFrames += 1
@@ -985,10 +991,10 @@ final class ChatBenchmarkModel {
         label: String
     ) -> ChatFramePacingReport? {
         guard var report = monitor.stop(label: label) else { return nil }
-        let mounter = activeMounter
-        activeMounter = nil
-        mounter?.tracksPlacementMetrics = false
-        report.misplacedRows = (mounter?.placementMetrics.misplacedItems ?? 0) - misplacedRowsAtStart
+        let displayView = activeDisplayView
+        activeDisplayView = nil
+        displayView?.tracksPlacementMetrics = false
+        report.misplacedRows = (displayView?.placementMetrics.misplacedItems ?? 0) - misplacedRowsAtStart
         Self.logger.notice("\(report.summary, privacy: .public)")
         Self.logger.notice(
             "CHAT_BENCHMARK_RESULT \(report.machineReadable, privacy: .public)"

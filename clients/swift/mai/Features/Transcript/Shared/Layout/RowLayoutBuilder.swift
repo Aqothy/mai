@@ -156,7 +156,7 @@ nonisolated enum RowLayoutBuilder {
             return (dividerY + 1 + 2, .header(layout, origin: CGPoint(x: 0, y: 6), dividerY: dividerY))
         case .turnActions(let turnID, let hasReply):
             return (
-                CanvasAccessory.defaultSize + 6,
+                TranscriptAccessoryKind.defaultSize + 6,
                 .actions(turnID: turnID, hasReply: hasReply, origin: CGPoint(x: -4, y: 2))
             )
         case .working(let phrase):

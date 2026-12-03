@@ -69,10 +69,10 @@ nonisolated extension RowContentLayout {
         func clamp(_ rect: CGRect) -> CGRect {
             var clipped = rect.integral.intersection(rowRect)
             guard !clipped.isNull, !clipped.isEmpty else { return .zero }
-            if clipped.maxX > CanvasItemLayer.bandWidth {
+            if clipped.maxX > DisplayRasterizer.tileSize.width {
                 clipped = CGRect(x: 0, y: clipped.minY, width: clipped.maxX, height: clipped.height)
             }
-            if clipped.maxY > CanvasItemLayer.bandHeight {
+            if clipped.maxY > DisplayRasterizer.tileSize.height {
                 clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
             }
             return clipped
@@ -130,17 +130,17 @@ nonisolated extension RowContentLayout {
         }
     }
 
-    var scrollableRegion: CanvasScrollableRegion? {
+    var scrollableRegion: DisplayScrollableRegion? {
         switch self {
         case .code(let code, let frame) where code.isWiderThanBlock:
             let height = max(1, frame.height - code.headerHeight)
-            return CanvasScrollableRegion(
+            return DisplayScrollableRegion(
                 content: TranscriptPreparedRow(height: height, content: .codeBody(code)),
                 frame: CGRect(x: frame.minX, y: frame.minY + code.headerHeight, width: frame.width, height: height),
                 contentWidth: code.contentWidth)
         case .table(let table, let frame) where table.isWiderThanBlock:
             let height = max(1, table.gridSize.height)
-            return CanvasScrollableRegion(
+            return DisplayScrollableRegion(
                 content: TranscriptPreparedRow(height: height, content: .tableBody(table)),
                 frame: CGRect(x: frame.minX, y: frame.minY + table.toolbarHeight, width: frame.width, height: height),
                 contentWidth: table.gridSize.width)

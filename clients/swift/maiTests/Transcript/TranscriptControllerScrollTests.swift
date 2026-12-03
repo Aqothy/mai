@@ -260,9 +260,9 @@ struct TranscriptControllerScrollTests {
 
         controller.canvas.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 400, height: 300))
         #expect(controller.rows.contains { $0.id == "\(smallMessage.id)#0" })
-        #expect(controller.canvas.preparedItems["\(smallMessage.id)#0"] != nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "\(smallMessage.id)#0") != nil)
         #expect(controller.rows.contains { $0.id == "\(giantMessage.id)#0" })
-        #expect(controller.canvas.preparedItems["\(giantMessage.id)#0"] != nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "\(giantMessage.id)#0") != nil)
 
         let header = (0..<4).map { [MarkdownInline(text: "H\($0)")] }
         let tableRows = (0..<40).map { r in (0..<4).map { c in [MarkdownInline(text: "r\(r)c\(c)")] } }
@@ -278,8 +278,8 @@ struct TranscriptControllerScrollTests {
         controller.setRows([underNav, bigTable], measuredHeights: ["under-nav": 40, "big-table": 400])
         host.readerScroll(toOffset: 0)
         controller.canvas.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 400, height: 300))
-        #expect(controller.canvas.preparedItems["under-nav"] != nil)
-        #expect(controller.canvas.preparedItems["big-table"] != nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "under-nav") != nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "big-table") != nil)
     }
 
     @Test func widthChangeRefitsVisibleRowsInFrameAndAnchorsReadingLine() {
@@ -309,7 +309,7 @@ struct TranscriptControllerScrollTests {
             closestTo: CGPoint(x: 0, y: midY))
 
         host.resize(to: CGSize(width: 360, height: 300))
-        let resizedEntry = controller.canvas.preparedItems[row.id]
+        let resizedEntry = controller.canvas.preparedEntry(forItemID: row.id)
         #expect(resizedEntry?.key.width == controller.canvas.columnWidth(for: 360))
         #expect((resizedEntry?.height ?? 0) > initialEntry.height)
         if let anchoredChar,
@@ -446,7 +446,7 @@ struct TranscriptControllerScrollTests {
         let (controller, host) = make()
         controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "row-8", offset: 0), focus: TextPosition(itemID: "row-9", offset: 1)))
         controller.setHeights(["row-9": 300])
         #expect(host.viewportTop == 800)
@@ -617,11 +617,10 @@ struct TranscriptControllerScrollTests {
             ],
             measuredHeights: ["user-0": 100, "t|msg-1#pending": 200, "tail": 400])
 
-        let target = controller.canvas.initialTargetTop(CanvasViewport(size: host.size, topInset: 0, bottomInset: 0))
-        #expect(target.restored)
-        #expect(target.top == 299)
+        #expect(host.viewportTop == 299)
         #expect(controller.isAwaitingInitialEnd)
-        #expect(!controller.canvas.isInitialScreenReady(CanvasViewport(size: host.size, topInset: 0, bottomInset: 0)))
+        controller.canvas.alignInitialIfPossible()
+        #expect(controller.isAwaitingInitialEnd)
     }
 
     @Test func restoringPlaceNowNearEndResumesFollowingInsteadOfWedging() throws {
@@ -760,10 +759,7 @@ struct TranscriptControllerScrollTests {
         controller.setHeights(["u0": 40])
         #expect(controller.rows.contains { $0.id == pendingRow.id })
 
-        let mounter = CanvasItemMounter(container: CALayer())
-        mounter.place(
-            controller.canvas, visible: CGRect(x: 0, y: 0, width: 400, height: 200), documentWidth: 400,
-            appearance: DisplayAppearance.resolveForTests, scale: 2, showsContent: true)
+        controller.canvas.scheduleWork()
 
         for _ in 0..<50 where controller.rows.contains(where: { $0.id == pendingRow.id }) {
             try await Task.sleep(for: .milliseconds(20))
@@ -789,14 +785,14 @@ struct TranscriptControllerScrollTests {
             rowID: "working", kind: working1.kind, key: controller.canvas.currentKey(forItemAt: 1),
             style: controller.style)
         controller.canvas.storePreparedItem(firstEntry)
-        #expect(controller.canvas.preparedItems["working"] != nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "working") != nil)
 
         controller.replaceRows(1..<2, with: [], heights: [:])
-        #expect(controller.canvas.preparedItems["working"] == nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "working") == nil)
 
         let working2 = TranscriptRow(id: "working", kind: .working(phrase: "Tinkering with a much longer phrase…"))
         controller.replaceRows(1..<1, with: [working2], heights: [:])
-        #expect(controller.canvas.preparedItems["working"] == nil)
+        #expect(controller.canvas.preparedEntry(forItemID: "working") == nil)
         let secondEntry = RowLayoutBuilder.entry(
             rowID: "working", kind: working2.kind, key: controller.canvas.currentKey(forItemAt: 1),
             style: controller.style)
@@ -813,50 +809,51 @@ struct TranscriptControllerScrollTests {
     #if os(iOS)
         @Test func verticalDragStartingOnAccessoryButtonScrollsTranscript() {
             let controller = TranscriptController()
-            let scrollView = CanvasScrollView(controller: controller.canvas)
+            let scrollView = DisplayScrollView(controller: controller.canvas)
             let button = UIButton()
             #expect(scrollView.touchesShouldCancel(in: button))
         }
 
         @Test func iosEditMenuPromotesCommentAndWindowDetachClearsSelection() throws {
             let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-            let scrollView = CanvasScrollView(controller: controller.canvas)
+            let scrollView = DisplayScrollView(controller: controller.canvas)
             let row = TranscriptRow(
                 id: "r0", sourceID: "m",
                 kind: .markdownBlock(.paragraph([MarkdownInline(text: "Hello world")]), .single),
                 messageID: "m", role: .assistant)
             controller.setRows([row], measuredHeights: ["r0": 40])
             controller.setSelection(
-                CanvasSelection(
+                DisplaySelection(
                     anchor: TextPosition(itemID: "r0", offset: 0),
                     focus: TextPosition(itemID: "r0", offset: 5)))
             scrollView.menuActions = { _ in
-                [CanvasMenuAction(title: "Comment…", systemImage: "text.bubble") {}]
+                [DisplayMenuAction(title: "Comment…", systemImage: "text.bubble") {}]
             }
 
             let standardEdit = UIMenu(identifier: .standardEdit, children: [])
             let lookup = UIMenu(identifier: .lookup, children: [])
-            let textRange = try #require(scrollView.contentView.selectedTextRange)
+            let textRange = try #require(scrollView.textInputView.selectedTextRange)
             let menu = try #require(
-                scrollView.contentView.editMenu(for: textRange, suggestedActions: [standardEdit, lookup]))
+                scrollView.textInputView.editMenu?(for: textRange, suggestedActions: [standardEdit, lookup]))
             #expect(menu.children.count == 3)
             #expect((menu.children[0] as? UIMenu)?.identifier == .standardEdit)
             #expect((menu.children[1] as? UIAction)?.title == "Comment…")
             #expect((menu.children[2] as? UIMenu)?.identifier == .lookup)
 
-            scrollView.contentView.willMove(toWindow: nil)
+            scrollView.textInputView.willMove(toWindow: nil)
             #expect(controller.selection == nil)
 
             let r1 = TranscriptRow(
                 id: "r1", sourceID: "m2",
                 kind: .markdownBlock(.paragraph([MarkdownInline(text: "Second row")]), .single))
             controller.setRows([row, r1], measuredHeights: ["r0": 40, "r1": 40])
-            let startOfR0 = scrollView.contentView.beginningOfDocument
-            let endOfR0 = try #require(scrollView.contentView.position(from: startOfR0, offset: 11))
-            #expect(scrollView.contentView.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.backward)))
-            #expect(!scrollView.contentView.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.forward)))
-            #expect(scrollView.contentView.position(from: startOfR0, toBoundary: .word, inDirection: .storage(.backward)) == nil)
-            #expect(scrollView.contentView.position(from: endOfR0, toBoundary: .word, inDirection: .storage(.forward)) == nil)
+            let startOfR0 = scrollView.textInputView.beginningOfDocument
+            let endOfR0 = try #require(scrollView.textInputView.position(from: startOfR0, offset: 11))
+            let tokenizer = scrollView.textInputView.tokenizer
+            #expect(tokenizer.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.backward)))
+            #expect(!tokenizer.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.forward)))
+            #expect(tokenizer.position(from: startOfR0, toBoundary: .word, inDirection: .storage(.backward)) == nil)
+            #expect(tokenizer.position(from: endOfR0, toBoundary: .word, inDirection: .storage(.forward)) == nil)
         }
     #endif
 
@@ -873,8 +870,7 @@ struct TranscriptControllerScrollTests {
         ]
         let parsedRows = msg.rows(from: blocks)
         first.setRows(parsedRows, measuredHeights: [parsedRows[0].id: 123, parsedRows[1].id: 234])
-        first.canvas.measuredItemHeights[parsedRows[0].id] = 123
-        first.canvas.measuredItemHeights[parsedRows[1].id] = 234
+        first.canvas.recordMeasuredHeights([parsedRows[0].id: 123, parsedRows[1].id: 234])
         let snapshot = try #require(first.snapshotMeasuredHeights())
         #expect(snapshot.width == first.columnWidth)
         #expect(snapshot.itemHeights[parsedRows[0].id] == 123)
@@ -882,7 +878,7 @@ struct TranscriptControllerScrollTests {
         #expect(snapshot.groupHeights[msg.id] == 357)
 
         let second = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        second.canvas.rememberedSizes = snapshot
+        second.canvas.seedMeasuredSizes(snapshot)
         let secondHost = FakeTranscriptHost()
         secondHost.size = CGSize(width: 600, height: 400)
         secondHost.controller = second
@@ -895,7 +891,7 @@ struct TranscriptControllerScrollTests {
         #expect(second.canvas.layout.height(at: 1) == 234)
 
         let third = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        third.canvas.rememberedSizes = snapshot
+        third.canvas.seedMeasuredSizes(snapshot)
         let thirdHost = FakeTranscriptHost()
         thirdHost.size = CGSize(width: 400, height: 400)
         thirdHost.controller = third
@@ -908,7 +904,7 @@ struct TranscriptControllerScrollTests {
             kind: .markdownBlock(
                 .paragraph([MarkdownInline(text: String(repeating: "Expanded content ", count: 80))]), .single))
         first.replaceRows(0..<1, with: [replacedRow], heights: [:])
-        #expect(first.canvas.measuredItemHeights[parsedRows[0].id] == nil)
+        #expect(first.snapshotMeasuredHeights()?.itemHeights[parsedRows[0].id] == nil)
         #expect(first.canvas.layout.height(at: 0) != 123)
     }
 
@@ -923,7 +919,7 @@ struct TranscriptControllerScrollTests {
         controller.attach(host)
         controller.start(store: store, threadID: thread.id)
         let firstRowID = try #require(controller.rows.first?.id)
-        controller.canvas.measuredItemHeights[firstRowID] = 142
+        controller.canvas.recordMeasuredHeights([firstRowID: 142])
 
         controller.detach(host)
         for _ in 0..<100 where store.transcriptMeasuredHeights(for: thread.id) == nil {
@@ -933,10 +929,10 @@ struct TranscriptControllerScrollTests {
         #expect(persisted.itemHeights[firstRowID] == 142)
 
         let gate = DispatchSemaphore(value: 0)
-        let stale = CanvasMeasuredSizes(
+        let stale = DisplayMeasuredSizes(
             width: persisted.width, themeVersion: persisted.themeVersion,
             itemHeights: [firstRowID: 99], groupHeights: [:])
-        let newer = CanvasMeasuredSizes(
+        let newer = DisplayMeasuredSizes(
             width: persisted.width, themeVersion: persisted.themeVersion,
             itemHeights: [firstRowID: 288], groupHeights: [:])
         store.saveTranscriptMeasuredHeights(for: thread.id) {

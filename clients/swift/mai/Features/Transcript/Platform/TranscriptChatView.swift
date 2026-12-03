@@ -1,7 +1,7 @@
 import AquaDisplay
 import SwiftUI
 
-/// A chat's transcript powered by `AquaCanvas`, on both macOS and iOS.
+/// A chat's transcript powered by `AquaDisplay`, on both macOS and iOS.
 struct TranscriptChatView: View {
     let store: ThreadStore
     let threadID: String
@@ -10,24 +10,25 @@ struct TranscriptChatView: View {
     let forkAction: ChatForkAction?
 
     @State private var controller = TranscriptController()
+    @State private var overlayProvider = TranscriptOverlayProvider()
     #if os(iOS)
         @State private var insets = EdgeInsets()
     #endif
 
     var body: some View {
-        AquaCanvasView(
+        let provider = configuredOverlayProvider()
+        DisplayView(
             controller: controller.canvas,
             menuActions: { context in
                 let target = controller.selectionCommentTarget()
                 return [
-                    CanvasMenuAction(title: "Comment…", systemImage: "text.bubble") {
+                    DisplayMenuAction(title: "Comment…", systemImage: "text.bubble") {
                         annotationModel.beginComment(
                             quote: context.selectedText, messageID: target.messageID, role: target.role)
                     }
                 ]
             },
-            accessoryMenu: forkAction.map { fork in { turnID in forkMenu(turnID: turnID, fork: fork) } },
-            onResolveCopy: { turnID in controller.replyMarkdown(forTurnID: turnID) },
+            overlayProvider: provider,
             onTapItem: { itemID, _ in controller.handleTap(itemID: itemID) },
             accessibilityLabel: "Transcript"
         )
@@ -56,29 +57,39 @@ struct TranscriptChatView: View {
         }
     }
 
-    private func forkMenu(turnID: String, fork: ChatForkAction) -> CanvasMenu {
+    private func configuredOverlayProvider() -> TranscriptOverlayProvider {
+        overlayProvider.onResolveCopy = { [controller] turnID in
+            controller.replyMarkdown(forTurnID: turnID)
+        }
+        overlayProvider.menuProvider = forkAction.map { fork in
+            { turnID in forkMenu(turnID: turnID, fork: fork) }
+        }
+        return overlayProvider
+    }
+
+    private func forkMenu(turnID: String, fork: ChatForkAction) -> TranscriptMenu {
         let prompt = store.selectedThread?.turns.first { $0.id == turnID }?.entries
             .first { $0.itemKind == .userMessage }
             .map { ChatMessage(turnID: turnID, entry: $0) }
         var items = [
-            CanvasMenu.Item(title: "Fork from Here", systemImage: "arrow.triangle.branch") {
+            TranscriptMenu.Item(title: "Fork from Here", systemImage: "arrow.triangle.branch") {
                 fork(.through(turnID: turnID))
             }
         ]
         if let prompt {
             items.append(
-                CanvasMenu.Item(title: "Edit Prompt in New Chat", systemImage: "pencil") {
+                TranscriptMenu.Item(title: "Edit Prompt in New Chat", systemImage: "pencil") {
                     fork(.before(turnID: turnID), editing: prompt)
                 })
         }
         if !fork.otherAgents.isEmpty {
             items.append(
-                CanvasMenu.Item(
+                TranscriptMenu.Item(
                     title: "Continue in", systemImage: "arrow.forward.circle",
                     children: fork.otherAgents.map { agent in
-                        CanvasMenu.Item(title: agent.title) { fork(.through(turnID: turnID), into: agent.id) }
+                        TranscriptMenu.Item(title: agent.title) { fork(.through(turnID: turnID), into: agent.id) }
                     }))
         }
-        return CanvasMenu(items: items)
+        return TranscriptMenu(items: items)
     }
 }

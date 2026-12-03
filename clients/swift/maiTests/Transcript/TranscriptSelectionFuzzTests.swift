@@ -111,7 +111,7 @@ struct TranscriptSelectionFuzzTests {
             }
 
             for (rowIndex, _) in selectable {
-                guard let entry = controller.canvas.preparedItems[controller.rows[rowIndex].id],
+                guard let entry = controller.canvas.preparedEntry(forItemID: controller.rows[rowIndex].id),
                     let prep = entry.content as? any SelectablePreparedItem
                 else { continue }
                 for segment in prep.textSegments {
@@ -133,7 +133,7 @@ struct TranscriptSelectionFuzzTests {
             for step in 0..<40 {
                 let a = randomPosition()
                 let b = randomPosition()
-                controller.setSelection(CanvasSelection(anchor: a, focus: b))
+                controller.setSelection(DisplaySelection(anchor: a, focus: b))
                 let (low, high) = (min(global(a), global(b)), max(global(a), global(b)))
                 let expected = String(decoding: modelUTF16[low..<high], as: UTF16.self)
                 #expect(controller.selectedText() == expected, "\(context) step \(step): copy")

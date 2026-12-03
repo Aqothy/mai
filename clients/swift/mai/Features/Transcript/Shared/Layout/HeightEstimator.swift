@@ -52,7 +52,7 @@ nonisolated enum HeightEstimator {
         case .turnHeader:
             height = 17 + style.font(.callout).lineHeight
         case .turnActions:
-            height = CanvasAccessory.defaultSize + 6
+            height = TranscriptAccessoryKind.defaultSize + 6
         }
         return max(1, ceil(height))
     }

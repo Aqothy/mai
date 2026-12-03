@@ -203,7 +203,7 @@ struct TranscriptSelectionRegressionTests {
         ]
         controller.setRows(rows)
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "a1", offset: 0),
                 focus: TextPosition(itemID: "a1", offset: 5)))
         controller.selectCurrentMessage()
@@ -321,7 +321,7 @@ struct TranscriptSelectionRegressionTests {
         #expect(controller.canvas.layout.index(for: rowID) != nil)
         // Select the earlier word "beta" (6..<10), not touching the growing tail.
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: rowID, offset: 6),
                 focus: TextPosition(itemID: rowID, offset: 10)))
         #expect(controller.selectedText() == "beta")
@@ -350,7 +350,7 @@ struct TranscriptSelectionRegressionTests {
         let idx = try #require(controller.canvas.layout.index(for: rowID))
         let endLen = try #require(controller.canvas.selectableLength(ofItemAt: idx))
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: rowID, offset: 6),
                 focus: TextPosition(itemID: rowID, offset: endLen)))
         let delta2 = ThreadEvent(

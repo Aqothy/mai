@@ -17,7 +17,7 @@
         private struct Fixture {
             let window: NSWindow
             let scroll: NSScrollView
-            let document: CanvasDocumentView
+            let document: DisplayDocumentView
             let controller: TranscriptController
 
             var clip: NSClipView { scroll.contentView }
@@ -33,7 +33,7 @@
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
             scroll.hasVerticalScroller = false
             scroll.automaticallyAdjustsContentInsets = false
-            let document = CanvasDocumentView(controller: controller.canvas)
+            let document = DisplayDocumentView(controller: controller.canvas)
             scroll.documentView = document
             let window = NSWindow(
                 contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)

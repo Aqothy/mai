@@ -114,7 +114,7 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
             scrollView.hasHorizontalScroller = false
             scrollView.autohidesScrollers = true
             scrollView.drawsBackground = false
-            let document = CanvasDocumentView(controller: bareController.canvas)
+            let document = DisplayDocumentView(controller: bareController.canvas)
             scrollView.documentView = document
             let bareWindow = NSWindow(
                 contentRect: NSRect(origin: .zero, size: targetContent),

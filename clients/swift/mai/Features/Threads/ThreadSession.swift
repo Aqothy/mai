@@ -25,7 +25,7 @@ struct ThreadSession {
     var savedTranscriptPlace: TranscriptSavedPlace?
     /// Remembered measured row heights keyed by `(columnWidth, styleVersion)`
     /// so reopening a thread starts with exact geometry (zero scrollbar jump).
-    var transcriptMeasuredHeights: CanvasMeasuredSizes?
+    var transcriptMeasuredHeights: DisplayMeasuredSizes?
     /// In-flight off-main height snapshot for this session; cancelled on a
     /// newer save, direct overwrite, or unsubscribe so stale snapshots never land.
     var measuredHeightsTask: Task<Void, Never>?

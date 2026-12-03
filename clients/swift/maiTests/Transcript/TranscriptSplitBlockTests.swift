@@ -19,7 +19,7 @@ nonisolated struct TranscriptSplitBlockTests {
             let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 600))
             scroll.automaticallyAdjustsContentInsets = false
-            let document = CanvasDocumentView(controller: controller.canvas)
+            let document = DisplayDocumentView(controller: controller.canvas)
             scroll.documentView = document
             let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -32,46 +32,51 @@ nonisolated struct TranscriptSplitBlockTests {
             let row = TranscriptRow(
                 id: "m#0", sourceID: "m", kind: .markdownBlock(.code(language: nil, code: code), .single),
                 messageID: "m", role: .assistant, turnID: "t")
-            controller.setRows([row])
+            let spacer = TranscriptRow(id: "spacer", kind: .notice(title: "spacer", text: nil))
+            let narrow = TranscriptRow(
+                id: "narrow#0",
+                kind: .markdownBlock(.code(language: nil, code: String(repeating: "x", count: 120)), .single))
+            controller.setRows([row, spacer, narrow], measuredHeights: ["spacer": 4_000])
             let entry = RowLayoutBuilder.entry(
                 rowID: row.id, kind: row.kind, key: controller.canvas.currentKey(forItemAt: 0), style: controller.style)
+            let narrowEntry = RowLayoutBuilder.entry(
+                rowID: narrow.id, kind: narrow.kind, key: controller.canvas.currentKey(forItemAt: 2),
+                style: controller.style)
             controller.canvas.storePreparedItem(entry)
-            controller.setHeights([row.id: entry.height])
+            controller.canvas.storePreparedItem(narrowEntry)
+            controller.setHeights([row.id: entry.height, "spacer": 4_000, narrow.id: narrowEntry.height])
             controller.canvas.alignInitialIfPossible()
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            document.needsLayout = true
             document.layoutSubtreeIfNeeded()
-            guard let scroller = document.wideBlocks[row.id] else {
+
+            guard let scroller = document.scrollableRegionViews[row.id] else {
                 Issue.record("expected wide block scroller")
                 return
             }
             #expect(scroller.hasHorizontalScroller)
 
             scroller.contentView.scroll(to: NSPoint(x: 700, y: 0))
+            scroller.reflectScrolledClipView(scroller.contentView)
             #expect(controller.canvas.scrollableRegionOffsets[row.id] == 700)
 
-            let region = (entry.content as? TranscriptPreparedRow)?.scrollableRegion
-            document.removeScrollableRegion(itemID: row.id)
-            if let region {
-                document.showScrollableRegion(
-                    itemID: row.id, region: region, key: entry.key,
-                    origin: .zero, drawn: .null, visible: .null)
-            }
-            #expect(document.wideBlocks[row.id]?.scrollX == 700)
-
-            let narrow = TranscriptRow(
-                id: "narrow#0",
-                kind: .markdownBlock(.code(language: nil, code: String(repeating: "x", count: 120)), .single))
-            let narrowEntry = RowLayoutBuilder.entry(
-                rowID: narrow.id, kind: narrow.kind,
-                key: LayoutKey(contentVersion: 0, width: controller.columnWidth, themeVersion: controller.style.version),
-                style: controller.style)
-            document.removeScrollableRegion(itemID: row.id)
-            if let narrowRegion = (narrowEntry.content as? TranscriptPreparedRow)?.scrollableRegion {
-                document.showScrollableRegion(
-                    itemID: narrow.id, region: narrowRegion, key: narrowEntry.key,
-                    origin: .zero, drawn: .null, visible: .null)
-            }
+            // Scroll far away so row unmounts into pool and narrow mounts using pooled scroller.
+            let bottom = max(0, document.frame.height - scroll.contentSize.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            #expect(document.scrollableRegionViews[row.id] == nil)
             #expect(controller.canvas.scrollableRegionOffsets[narrow.id] == nil)
-            #expect(document.wideBlocks[narrow.id]?.scrollX == 0)
+            #expect((document.scrollableRegionViews[narrow.id]?.contentView.bounds.origin.x ?? 0) == 0)
+
+            // Scroll back to top: row remounts with its saved sideways offset intact.
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            #expect(document.scrollableRegionViews[row.id]?.contentView.bounds.origin.x == 700)
         }
     #endif
 }

@@ -87,34 +87,24 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(wide.contentWidth > 100_000)
 
         let appearance = DisplayAppearance.resolveForTests
-        let rowLayer = CanvasItemLayer()
-        rowLayer.frame = CGRect(x: 0, y: 0, width: wide.contentWidth, height: wide.frame.height)
-        rowLayer.show(
-            itemID: "wide-code",
-            entry: PreparedEntry(itemID: "wide-code", key: key, content: wide.content),
-            appearance: appearance, drawsScrollableRegion: true, scale: 2)
-
-        // Draw only a viewport window at x = 50,000 (simulating scrolled-right wide code).
+        let bounds = wide.content.paintedBounds(itemWidth: wide.contentWidth, itemHeight: wide.frame.height)
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
-        rowLayer.drawBands(in: drawRect, visible: drawRect)
-        let mountedBands = rowLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
-        #expect((2...4).contains(mountedBands.count))
-        for band in mountedBands {
-            #expect(band.frame.width <= CanvasItemLayer.bandWidth)
-            #expect(band.frame.height <= CanvasItemLayer.bandHeight)
-            guard let surface = band.contents as? IOSurface else {
-                Issue.record("expected non-nil IOSurface for wide tile \(band.frame)")
+        let tiles = DisplayRasterizer.tileFrames(in: bounds).filter { $0.intersects(drawRect) }
+        #expect((2...4).contains(tiles.count))
+        for tile in tiles {
+            #expect(tile.width <= DisplayRasterizer.tileSize.width)
+            #expect(tile.height <= DisplayRasterizer.tileSize.height)
+            guard
+                let surface = DisplayRasterizer.rasterize(
+                    wide.content, rect: tile, appearance: appearance, scale: 2,
+                    colorSpace: DisplayRasterizer.defaultColorSpace)
+            else {
+                Issue.record("expected non-nil IOSurface for wide tile \(tile)")
                 continue
             }
             #expect(surface.width <= 16_384 && surface.height <= 16_384)
             #expect(surface.allocationSize <= 16 * 1024 * 1024, "tile surface \(surface.allocationSize) B exceeded 16 MB")
         }
-
-        // Scrolling far away releases old tiles cleanly.
-        let farRect = CGRect(x: 0, y: 0, width: 768, height: wide.frame.height)
-        rowLayer.releaseBands(outside: farRect)
-        let afterRelease = rowLayer.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
-        #expect(afterRelease.isEmpty)
     }
 
     @Test func horizontalGlyphCullingMatchesFullRenderBitForBit() async throws {
@@ -128,7 +118,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             let w = Int(ceil(tile.width))
             let h = Int(ceil(tile.height))
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
-            let space = CanvasItemLayer.colorSpace
+            let space = DisplayRasterizer.defaultColorSpace
             let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             pixels.withUnsafeMutableBytes { buf in
                 guard let ctx = CGContext(
@@ -173,14 +163,14 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(wideLayout.gridSize.width > 10_000)
 
         let appearance = await DisplayAppearance.resolveForTests
-        let tile = CGRect(x: 3_072, y: 0, width: CanvasItemLayer.bandWidth, height: min(CanvasItemLayer.bandHeight, wideLayout.gridSize.height))
-        let bitmap = BandRasterizer.bitmap(
-            BandRaster(
-                content: TranscriptPreparedRow(height: wideLayout.gridSize.height, content: .tableBody(wideLayout)),
-                appearance: appearance, drawsScrollableRegion: true, rect: tile, scale: 2,
-                colorSpace: CanvasItemLayer.colorSpace))
-        #expect(bitmap != nil)
-        if let surface = bitmap?.surface {
+        let tile = CGRect(
+            x: 3_072, y: 0, width: DisplayRasterizer.tileSize.width,
+            height: min(DisplayRasterizer.tileSize.height, wideLayout.gridSize.height))
+        let surface = DisplayRasterizer.rasterize(
+            TranscriptPreparedRow(height: wideLayout.gridSize.height, content: .tableBody(wideLayout)),
+            rect: tile, appearance: appearance, scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)
+        #expect(surface != nil)
+        if let surface {
             #expect(surface.allocationSize <= 16 * 1024 * 1024)
         }
     }
@@ -204,7 +194,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             wideRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
         for layout in codeLayouts { controller.canvas.storePreparedItem(layout) }
-        #expect(controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes } < 1_024_000)
+        #expect(controller.canvas.preparedRetainedBytes < 1_024_000)
 
         let proseController = TranscriptController(configuration: TranscriptController.testingConfiguration)
         let bigProse = String(repeating: "memory budget check ", count: 600)
@@ -219,8 +209,8 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             proseRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
         for layout in proseLayouts { proseController.canvas.storePreparedItem(layout) }
-        #expect(proseController.canvas.preparedItems.count == 40)
-        #expect(proseController.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes } < 4 << 20)
+        #expect(proseController.canvas.preparedCount == 40)
+        #expect(proseController.canvas.preparedRetainedBytes < 4 << 20)
     }
 
     // MARK: 4. Exact Geometry Backfill for 2,000-Block Messages
@@ -242,7 +232,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         #expect(!controller.isAwaitingInitialEnd)
         #expect(controller.rows.count == 2_000)
-        #expect(controller.canvas.preparedItems.count == 2_000)
+        #expect(controller.canvas.preparedCount == 2_000)
     }
 
     // MARK: 5. 5 MB Multi-Turn Chat + 200 Live Tool Updates

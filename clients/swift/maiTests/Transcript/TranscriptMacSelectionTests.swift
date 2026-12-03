@@ -12,7 +12,7 @@
     struct TranscriptMacSelectionTests {
         private struct Fixture {
             let window: NSWindow
-            let document: CanvasDocumentView
+            let document: DisplayDocumentView
             let controller: TranscriptController
 
             func close() {
@@ -28,7 +28,7 @@
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
             scroll.hasVerticalScroller = false
             scroll.automaticallyAdjustsContentInsets = false
-            let document = CanvasDocumentView(controller: controller.canvas)
+            let document = DisplayDocumentView(controller: controller.canvas)
             scroll.documentView = document
             let window = NSWindow(
                 contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -44,14 +44,15 @@
                     messageID: "m", role: .assistant)
             }
             controller.setRows(rows, measuredHeights: ["m#0": 60, "m#1": 60])
+            var heights: [String: CGFloat] = [:]
             for (index, row) in controller.rows.enumerated() {
                 let entry = RowLayoutBuilder.entry(
                     rowID: row.id, kind: row.kind, key: controller.canvas.currentKey(forItemAt: index),
                     style: controller.style)
                 controller.canvas.storePreparedItem(entry)
+                heights[row.id] = entry.height
             }
-            controller.setHeights(
-                Dictionary(uniqueKeysWithValues: controller.canvas.preparedItems.map { ($0.key, $0.value.height) }))
+            controller.setHeights(heights)
             controller.canvas.alignInitialIfPossible()
             document.layoutSubtreeIfNeeded()
             return Fixture(window: window, document: document, controller: controller)
@@ -139,8 +140,8 @@
         @Test func clearingTheRowsUnmountsThem() {
             let fixture = make()
             defer { fixture.close() }
-            func itemLayers() -> [CanvasItemLayer] {
-                fixture.document.subviews.first?.layer?.sublayers?.compactMap { $0 as? CanvasItemLayer } ?? []
+            func itemLayers() -> [CALayer] {
+                fixture.document.subviews.first?.layer?.sublayers ?? []
             }
             fixture.document.needsLayout = true
             fixture.document.layoutSubtreeIfNeeded()
@@ -166,14 +167,15 @@
                 TranscriptRow(id: "actions|t", kind: .turnActions(turnID: "t", hasReply: true)),
             ]
             fixture.controller.setRows(rows, measuredHeights: ["m#0": 60, "actions|t": 40])
+            var heights: [String: CGFloat] = [:]
             for (index, row) in fixture.controller.rows.enumerated() {
-                fixture.controller.canvas.storePreparedItem(
-                    RowLayoutBuilder.entry(
-                        rowID: row.id, kind: row.kind, key: fixture.controller.canvas.currentKey(forItemAt: index),
-                        style: fixture.controller.style))
+                let entry = RowLayoutBuilder.entry(
+                    rowID: row.id, kind: row.kind, key: fixture.controller.canvas.currentKey(forItemAt: index),
+                    style: fixture.controller.style)
+                fixture.controller.canvas.storePreparedItem(entry)
+                heights[row.id] = entry.height
             }
-            fixture.controller.setHeights(
-                Dictionary(uniqueKeysWithValues: fixture.controller.canvas.preparedItems.map { ($0.key, $0.value.height) }))
+            fixture.controller.setHeights(heights)
             fixture.document.layoutSubtreeIfNeeded()
 
             let chromePoint = fixture.document.convert(
@@ -191,7 +193,7 @@
             #expect(titles.contains("Look Up"))
 
             fixture.controller.setSelection(
-                CanvasSelection(
+                DisplaySelection(
                     anchor: TextPosition(itemID: "m#0", offset: 0),
                     focus: TextPosition(itemID: "m#0", offset: 14)))
             let endPoint = point(fixture, row: 0, fraction: 0.99)

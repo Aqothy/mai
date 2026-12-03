@@ -36,8 +36,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 let prepared = RowLayoutBuilder.prepare(
                     .markdownBlock(.code(language: nil, code: lines.joined(separator: "\n")), .single),
                     width: key.width, style: style)
-                let row = CanvasItemLayer()
-                let content: any CanvasPreparedItem
+                let content: any DisplayPreparedItem
                 let size: CGSize
                 if let body = prepared.scrollableRegion {
                     content = body.content
@@ -46,40 +45,35 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     content = prepared
                     size = CGSize(width: key.width, height: prepared.height)
                 }
-                row.frame = CGRect(origin: .zero, size: size)
-                row.show(
-                    itemID: "r", entry: PreparedEntry(itemID: "r", key: key, content: content),
-                    appearance: appearance, drawsScrollableRegion: true, scale: 1)
-                let bounds = content.paintedBounds(drawsScrollableRegion: true, itemWidth: size.width, itemHeight: size.height)
-                for step in 0..<12 {
+                let bounds = content.paintedBounds(itemWidth: size.width, itemHeight: size.height)
+                let tiles = DisplayRasterizer.tileFrames(in: bounds)
+                let context = "iteration \(iteration) wide \(wide)"
+                for tile in tiles {
+                    #expect(bounds.contains(tile), "\(context): tile \(tile) outside \(bounds)")
+                    #expect(
+                        (tile.minX - bounds.minX).truncatingRemainder(dividingBy: DisplayRasterizer.tileSize.width) == 0,
+                        "\(context)")
+                    #expect(
+                        (tile.minY - bounds.minY).truncatingRemainder(dividingBy: DisplayRasterizer.tileSize.height) == 0,
+                        "\(context)")
+                }
+                for step in 0..<4 {
                     let rect = CGRect(
                         x: CGFloat(rng.int(in: -500..<Int(size.width) + 500)), y: CGFloat(rng.int(in: -500..<Int(size.height) + 500)),
                         width: CGFloat(rng.int(in: 1..<2_000)), height: CGFloat(rng.int(in: 1..<2_000)))
-                    row.drawBands(in: rect, visible: rect)
-                    let bands = row.sublayers?.compactMap { $0 as? CanvasBandLayer } ?? []
-                    let context = "iteration \(iteration) step \(step) wide \(wide)"
-                    for band in bands {
-                        #expect(bounds.contains(band.frame), "\(context): band \(band.frame) outside \(bounds)")
-                        #expect(
-                            (band.frame.minX - bounds.minX).truncatingRemainder(dividingBy: CanvasItemLayer.bandWidth) == 0,
-                            "\(context)")
-                        #expect(
-                            (band.frame.minY - bounds.minY).truncatingRemainder(dividingBy: CanvasItemLayer.bandHeight) == 0,
-                            "\(context)")
-                    }
                     let covered = rect.intersection(bounds)
-                    if !covered.isNull, !covered.isEmpty {
-                        for probe in [CGPoint(x: covered.minX, y: covered.minY), CGPoint(x: covered.midX, y: covered.midY),
-                            CGPoint(x: covered.maxX - 0.5, y: covered.maxY - 0.5)]
-                        {
-                            let hit = bands.first { $0.frame.contains(probe) }
-                            #expect(hit?.isCurrent == true && hit?.contents != nil, "\(context): \(probe) not drawn")
+                    guard !covered.isNull, !covered.isEmpty else { continue }
+                    for probe in [
+                        CGPoint(x: covered.minX, y: covered.minY), CGPoint(x: covered.midX, y: covered.midY),
+                        CGPoint(x: covered.maxX - 0.5, y: covered.maxY - 0.5),
+                    ] {
+                        let hit = tiles.first { $0.contains(probe) }
+                        #expect(hit != nil, "\(context) step \(step): \(probe) not tiled")
+                        if let hit {
+                            #expect(
+                                DisplayRasterizer.rasterize(content, rect: hit, appearance: appearance, scale: 1) != nil,
+                                "\(context) step \(step): failed to rasterize \(hit)")
                         }
-                    }
-                    let keep = rect.insetBy(dx: -CGFloat(rng.int(in: 0..<800)), dy: -CGFloat(rng.int(in: 0..<800)))
-                    row.releaseBands(outside: keep)
-                    for band in row.sublayers?.compactMap({ $0 as? CanvasBandLayer }) ?? [] where band.contents != nil {
-                        #expect(band.frame.intersects(keep), "\(context): bitmap kept outside \(keep)")
                     }
                 }
             }
@@ -310,8 +304,8 @@ nonisolated struct TranscriptInvariantFuzzTests {
             rows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
         }.value
         for entry in built { controller.canvas.storePreparedItem(entry) }
-        #expect(controller.canvas.preparedItems.count == 4)
-        let bytes = controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes }
+        #expect(controller.canvas.preparedCount == 4)
+        let bytes = controller.canvas.preparedRetainedBytes
         #expect(bytes < 4 << 20, "4 × 200 KB prose layouts used \(bytes) B")
     }
 

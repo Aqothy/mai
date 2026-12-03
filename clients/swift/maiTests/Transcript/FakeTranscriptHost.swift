@@ -8,7 +8,7 @@ import Foundation
 /// document-height, size and inset setters, which move it synchronously and
 /// report the move, as `UIScrollView` does. Reader moves may overscroll.
 @MainActor
-final class FakeTranscriptHost: CanvasViewportHost {
+final class FakeTranscriptHost: DisplayViewportHost {
     weak var controller: TranscriptController?
     var size = CGSize(width: 300, height: 200)
     var topInset: CGFloat = 0
@@ -22,9 +22,9 @@ final class FakeTranscriptHost: CanvasViewportHost {
 
     var animatesJumps = false
 
-    var viewport: CanvasViewport? {
+    var viewport: DisplayViewport? {
         guard size.width > 0, size.height > 0 else { return nil }
-        return CanvasViewport(size: size, topInset: topInset, bottomInset: bottomInset)
+        return DisplayViewport(size: size, topInset: topInset, bottomInset: bottomInset)
     }
 
     var viewportTop: CGFloat { offset + topInset }

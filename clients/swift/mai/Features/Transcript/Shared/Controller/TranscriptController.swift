@@ -3,8 +3,8 @@ import AquaText
 import CoreGraphics
 import Foundation
 
-/// Chat-domain coordinator over `AquaCanvas.CanvasController`: observes
-/// `ThreadStore`, turns conversation turns into canvas items, drives live
+/// Chat-domain coordinator over `AquaDisplay.DisplayController`: observes
+/// `ThreadStore`, turns conversation turns into display items, drives live
 /// Markdown streaming, persists reading place and measured sizes, and handles
 /// chat-specific actions (turn expansion, Copy Reply, Comment target).
 @MainActor
@@ -18,7 +18,7 @@ final class TranscriptController {
         Task.detached(priority: .utility) { withExtendedLifetime(retained) {} }
     }
 
-    let canvas: CanvasController
+    let canvas: DisplayController
 
     // Content state used by TranscriptController+Rows.
     var store: ThreadStore?
@@ -36,21 +36,21 @@ final class TranscriptController {
     var requestedOlderBefore: String?
     let streamWorker = TranscriptStreamWorker()
 
-    init(configuration: CanvasConfiguration = TranscriptController.defaultConfiguration) {
+    init(configuration: DisplayConfiguration = TranscriptController.defaultConfiguration) {
         let initialStyle = TranscriptStyle.current()
         let initialAppearance = DisplayAppearance.fallback.with(
             colors: TranscriptPalette.fallback, theme: initialStyle, themeVersion: initialStyle.version)
-        canvas = CanvasController(configuration: configuration, appearance: initialAppearance)
+        canvas = DisplayController(configuration: configuration, appearance: initialAppearance)
         wireCanvasCallbacks()
     }
 
-    static var defaultConfiguration: CanvasConfiguration {
-        CanvasConfiguration(
+    static var defaultConfiguration: DisplayConfiguration {
+        DisplayConfiguration(
             scrollBehavior: .centeredColumn(maxWidth: 760, horizontalPadding: 16, anchorEdge: .bottom, pinsToEnd: true))
     }
 
-    static var testingConfiguration: CanvasConfiguration {
-        CanvasConfiguration(
+    static var testingConfiguration: DisplayConfiguration {
+        DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: .centeredColumn(maxWidth: 760, horizontalPadding: 16, anchorEdge: .bottom, pinsToEnd: true))
     }
@@ -105,14 +105,14 @@ final class TranscriptController {
 
     // MARK: Item conversions
 
-    static func canvasItem(for row: TranscriptRow) -> any CanvasItem {
+    static func canvasItem(for row: TranscriptRow) -> any DisplayItem {
         if case .pendingMessage(let message, let source) = row.kind {
             return TranscriptPendingItem(row: row, message: message, source: source)
         }
         return row
     }
 
-    static func transcriptRow(from item: any CanvasItem) -> TranscriptRow? {
+    static func transcriptRow(from item: any DisplayItem) -> TranscriptRow? {
         if let row = item as? TranscriptRow { return row }
         if let pending = item as? TranscriptPendingItem { return pending.row }
         return nil
@@ -155,18 +155,18 @@ final class TranscriptController {
     }
     var palette: TranscriptPalette { TranscriptPalette.from(canvas.context) }
     var viewportTop: CGFloat { canvas.viewportTop }
-    var lastViewport: CanvasViewport? { canvas.lastViewport }
-    var selection: CanvasSelection? { canvas.selection }
+    var lastViewport: DisplayViewport? { canvas.lastViewport }
+    var selection: DisplaySelection? { canvas.selection }
 
-    func attach(_ host: any CanvasViewportHost) { canvas.attach(host) }
-    func detach(_ host: any CanvasViewportHost) { canvas.detach(host) }
+    func attach(_ host: any DisplayViewportHost) { canvas.attach(host) }
+    func detach(_ host: any DisplayViewportHost) { canvas.detach(host) }
     func viewportDidChange() { canvas.viewportDidChange() }
     func jumpToEnd(animated: Bool) { canvas.jumpToEnd(animated: animated) }
     func noteExpansion() { canvas.noteExpansion() }
     func setPalette(_ palette: TranscriptPalette) {
         canvas.setAppearance(canvas.appearance.with(colors: palette))
     }
-    func setSelection(_ newSelection: CanvasSelection?) { canvas.setSelection(newSelection) }
+    func setSelection(_ newSelection: DisplaySelection?) { canvas.setSelection(newSelection) }
     func selectAll() { canvas.selectAll() }
     func selectCurrentMessage() { canvas.selectCurrentGroup() }
     func selectedText() -> String { canvas.selectedText() }
@@ -252,7 +252,7 @@ final class TranscriptController {
         canvas.restoreSavedPlace(saved.place)
     }
 
-    func snapshotMeasuredHeights() -> CanvasMeasuredSizes? {
+    func snapshotMeasuredHeights() -> DisplayMeasuredSizes? {
         let (volatileItemIDs, volatileGroupIDs) = volatileMeasuredExclusions()
         return canvas.snapshotMeasuredSizes(excludingItemIDs: volatileItemIDs, excludingGroupIDs: volatileGroupIDs)
     }
@@ -275,9 +275,9 @@ final class TranscriptController {
         return (volatileItemIDs, volatileGroupIDs)
     }
 
-    private func persistOnDetach(savedPlace saved: CanvasSavedPlace?) {
+    private func persistOnDetach(savedPlace saved: DisplaySavedPlace?) {
         guard let store, let threadID else { return }
-        if canvas.columnWidth > 0, !canvas.measuredItemHeights.isEmpty {
+        if canvas.columnWidth > 0, canvas.hasMeasuredSizes {
             let (volatileItemIDs, volatileGroupIDs) = volatileMeasuredExclusions()
             let builder = canvas.measuredSizesBuilder(
                 excludingItemIDs: volatileItemIDs, excludingGroupIDs: volatileGroupIDs)

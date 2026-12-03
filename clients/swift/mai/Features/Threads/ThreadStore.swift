@@ -70,11 +70,11 @@ final class ThreadStore {
         sessionsByID[threadID]?.savedTranscriptPlace = place
     }
 
-    func transcriptMeasuredHeights(for threadID: String) -> CanvasMeasuredSizes? {
+    func transcriptMeasuredHeights(for threadID: String) -> DisplayMeasuredSizes? {
         sessionsByID[threadID]?.transcriptMeasuredHeights
     }
 
-    func setTranscriptMeasuredHeights(_ heights: CanvasMeasuredSizes?, for threadID: String) {
+    func setTranscriptMeasuredHeights(_ heights: DisplayMeasuredSizes?, for threadID: String) {
         guard var session = sessionsByID[threadID] else { return }
         session.measuredHeightsTask?.cancel()
         session.measuredHeightsTask = nil
@@ -84,7 +84,7 @@ final class ThreadStore {
 
     func saveTranscriptMeasuredHeights(
         for threadID: String,
-        compute: @escaping @Sendable () -> CanvasMeasuredSizes?
+        compute: @escaping @Sendable () -> DisplayMeasuredSizes?
     ) {
         guard var session = sessionsByID[threadID] else { return }
         session.measuredHeightsTask?.cancel()

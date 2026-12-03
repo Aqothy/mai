@@ -265,25 +265,44 @@ nonisolated enum TranscriptFuzz {
     static func pixels(
         _ content: RowContentLayout, rect: CGRect, drawsWideBody: Bool, appearance: DisplayAppearance
     ) -> [UInt8]? {
-        guard
-            let bitmap = BandRasterizer.bitmap(
-                BandRaster(
-                    content: TranscriptPreparedRow(height: max(1, rect.maxY), content: content),
-                    appearance: appearance,
-                    drawsScrollableRegion: drawsWideBody, rect: rect, scale: 1,
-                    colorSpace: CanvasItemLayer.colorSpace))
-        else { return nil }
-        let surface = bitmap.surface
-        surface.lock(options: .readOnly, seed: nil)
-        defer { surface.unlock(options: .readOnly, seed: nil) }
-        // A pooled surface can be larger than its band (size buckets); only the band's own pixels are shown.
-        let rowBytes = Int(rect.width.rounded(.up)) * 4
-        let rows = Int(rect.height.rounded(.up))
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(rowBytes * rows)
-        let base = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
-        for row in 0..<rows {
-            bytes.append(contentsOf: UnsafeBufferPointer(start: base + row * surface.bytesPerRow, count: rowBytes))
+        let prepared = TranscriptPreparedRow(height: max(1, rect.maxY), content: content)
+        let usesEngineDraw = (prepared.scrollableRegion == nil) == drawsWideBody
+        if usesEngineDraw {
+            guard
+                let surface = DisplayRasterizer.rasterize(
+                    prepared, rect: rect, appearance: appearance, scale: 1,
+                    colorSpace: DisplayRasterizer.defaultColorSpace)
+            else { return nil }
+            surface.lock(options: .readOnly, seed: nil)
+            defer { surface.unlock(options: .readOnly, seed: nil) }
+            // A pooled surface can be larger than its band (size buckets); only the band's own pixels are shown.
+            let rowBytes = Int(rect.width.rounded(.up)) * 4
+            let rows = Int(rect.height.rounded(.up))
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(rowBytes * rows)
+            let base = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+            for row in 0..<rows {
+                bytes.append(contentsOf: UnsafeBufferPointer(start: base + row * surface.bytesPerRow, count: rowBytes))
+            }
+            return bytes
+        }
+        let width = Int(rect.width.rounded(.up))
+        let height = Int(rect.height.rounded(.up))
+        guard width > 0, height > 0 else { return [] }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        bytes.withUnsafeMutableBytes { buf in
+            guard
+                let ctx = CGContext(
+                    data: buf.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: DisplayRasterizer.defaultColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return }
+            ctx.translateBy(x: -rect.minX, y: CGFloat(height) + rect.minY)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            RowPainter.draw(
+                content, clip: rect, palette: TranscriptPalette.from(DisplayContext(appearance: appearance)),
+                drawsWideBody: drawsWideBody, in: ctx)
         }
         return bytes
     }

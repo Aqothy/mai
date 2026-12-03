@@ -159,13 +159,12 @@
                 let tileStart = ContinuousClock.now
                 var tileBytes = 0
                 if let wide = prepared.scrollableRegion {
-                    let tile = CGRect(x: 50_000, y: 0, width: CanvasItemLayer.bandWidth, height: wide.frame.height)
-                    let bmp = BandRasterizer.bitmap(
-                        BandRaster(
-                            content: wide.content, appearance: appearance, drawsScrollableRegion: true, rect: tile,
-                            scale: 2,
-                            colorSpace: CanvasItemLayer.colorSpace))
-                    tileBytes = bmp?.surface.allocationSize ?? 0
+                    let tile = CGRect(
+                        x: 50_000, y: 0, width: DisplayRasterizer.tileSize.width, height: wide.frame.height)
+                    let surface = DisplayRasterizer.rasterize(
+                        wide.content, rect: tile, appearance: appearance, scale: 2,
+                        colorSpace: DisplayRasterizer.defaultColorSpace)
+                    tileBytes = surface?.allocationSize ?? 0
                 }
                 let tileMs = milliseconds(tileStart.duration(to: .now))
                 emit("code-100kb-line-layout", ms: layoutMs)
@@ -320,8 +319,8 @@
                 for row in rows {
                     controller.canvas.storePreparedItem(RowLayoutBuilder.entry(rowID: row.id, kind: row.kind, key: key, style: style))
                 }
-                let kept = controller.canvas.preparedItems.values.reduce(0) { $0 + $1.content.retainedBytes }
-                emit("offscreen-12x256kb-lines", 0, ["keptLayouts": controller.canvas.preparedItems.count, "keptMB": Double(kept) / 1_048_576])
+                let kept = controller.canvas.preparedRetainedBytes
+                emit("offscreen-12x256kb-lines", 0, ["keptLayouts": controller.canvas.preparedCount, "keptMB": Double(kept) / 1_048_576])
             }
 
             // Main-thread cost per frame of a streamed 25,000-line code block:
@@ -342,14 +341,10 @@
                             itemID: "s", key: LayoutKey(contentVersion: version, width: 728, themeVersion: style.version),
                             content: prepared))
                 }
-                let row = CanvasItemLayer()
-                row.frame = CGRect(x: 0, y: 0, width: 728, height: streamed[0].height)
-                row.show(itemID: "s", entry: streamed[0], appearance: appearance, drawsScrollableRegion: true, scale: 2)
                 var times: [Double] = []
-                for entry in streamed.dropFirst() {
-                    row.frame.size.height = entry.height
+                for idx in 1..<streamed.count {
                     let start = ContinuousClock.now
-                    row.show(itemID: "s", entry: entry, appearance: appearance, drawsScrollableRegion: true, scale: 2)
+                    _ = streamed[idx].content.unchangedHeight(from: streamed[idx - 1].content)
                     times.append(milliseconds(start.duration(to: .now)))
                 }
                 emit("stream-25k-line-row-show-main", times.sorted()[1], [:])

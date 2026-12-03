@@ -101,22 +101,21 @@ nonisolated struct TranscriptExtremeUnificationTests {
         #expect(!allRects.isEmpty)
 
         let midY = 25_000 * style.codeLineHeight
-        let midRaster = BandRaster(
-            content: TranscriptPreparedRow(height: vertical.bodySize.height, content: .codeBody(vertical)),
-            appearance: appearance, drawsScrollableRegion: true,
-            rect: CGRect(x: 0, y: midY, width: 600, height: 512), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
-        #expect(BandRasterizer.bitmap(midRaster) != nil)
+        let midSurface = DisplayRasterizer.rasterize(
+            TranscriptPreparedRow(height: vertical.bodySize.height, content: .codeBody(vertical)),
+            rect: CGRect(x: 0, y: midY, width: 600, height: 512), appearance: appearance, scale: 2,
+            colorSpace: DisplayRasterizer.defaultColorSpace)
+        #expect(midSurface != nil)
 
         let horizontalCode = String(repeating: #"{"k":"value","n":12345},"#, count: 1_048_576 / 24)
         let horizontal = CodeLayout.make(code: horizontalCode, language: "json", colors: nil, width: 600, style: style)
         #expect(horizontal.retainedBytes < 8_192)
         #expect(horizontal.utf16Length == horizontalCode.utf16.count)
-        let farRaster = BandRaster(
-            content: TranscriptPreparedRow(height: horizontal.bodySize.height, content: .codeBody(horizontal)),
-            appearance: appearance, drawsScrollableRegion: true,
-            rect: CGRect(x: 500_000, y: 0, width: 768, height: style.codeLineHeight), scale: 2,
-            colorSpace: CanvasItemLayer.colorSpace)
-        #expect(BandRasterizer.bitmap(farRaster) != nil)
+        let farSurface = DisplayRasterizer.rasterize(
+            TranscriptPreparedRow(height: horizontal.bodySize.height, content: .codeBody(horizontal)),
+            rect: CGRect(x: 500_000, y: 0, width: 768, height: style.codeLineHeight), appearance: appearance,
+            scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)
+        #expect(farSurface != nil)
         let probeOffset = 100_000
         let caret = horizontal.caretRect(for: probeOffset)
         #expect(caret != nil)
@@ -206,11 +205,11 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let crlfCode = (0..<500).map { "line_\($0)_ascii_payload" }.joined(separator: "\r\n")
         let crlfBlock = CodeLayout.make(code: crlfCode, language: nil, colors: nil, width: 520, style: style)
         #expect(crlfBlock.body.lines.allSatisfy { $0.fastASCIIByteRange != nil })
-        let negRaster = BandRaster(
-            content: TranscriptPreparedRow(height: crlfBlock.bodySize.height, content: .codeBody(crlfBlock)),
-            appearance: appearance, drawsScrollableRegion: true,
-            rect: CGRect(x: -500, y: 0, width: 100, height: 100), scale: 2, colorSpace: CanvasItemLayer.colorSpace)
-        #expect(BandRasterizer.bitmap(negRaster) != nil)
+        let negSurface = DisplayRasterizer.rasterize(
+            TranscriptPreparedRow(height: crlfBlock.bodySize.height, content: .codeBody(crlfBlock)),
+            rect: CGRect(x: -500, y: 0, width: 100, height: 100), appearance: appearance, scale: 2,
+            colorSpace: DisplayRasterizer.defaultColorSpace)
+        #expect(negSurface != nil)
 
         let mixedLines = (0..<500).map { i in i == 5 ? "prefix_ascii_مرحبا بالعالم" : "plain_\(i)" }
         let mixedBlock = CodeLayout.make(
@@ -245,7 +244,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
             let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-            let scrollView = CanvasScrollView(controller: controller.canvas)
+            let scrollView = DisplayScrollView(controller: controller.canvas)
             scrollView.frame = window.bounds
             window.addSubview(scrollView)
             window.isHidden = false
@@ -254,7 +253,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
                 window.isHidden = true
             }
             scrollView.layoutIfNeeded()
-            #expect(scrollView.contentView.inputView?.frame == .zero)
+            #expect(scrollView.textInputView.inputView?.frame == .zero)
 
             let code = (0..<12).map { "line \($0) " + String(repeating: "x", count: 400) }.joined(separator: "\n")
             let blocks = MarkdownPlanner.blocks(from: "Intro paragraph.\n\n```\n\(code)\n```")
@@ -276,18 +275,18 @@ nonisolated struct TranscriptExtremeUnificationTests {
             controller.canvas.alignInitialIfPossible()
             scrollView.layoutIfNeeded()
 
-            let scroller = try #require(scrollView.wideBlocks["m#1"])
+            let scroller = try #require(scrollView.scrollableRegionViews["m#1"])
             #expect(scroller.contentSize.width > scroller.bounds.width)
-            #expect(scroller.panGestureRecognizer.view === scrollView.contentView)
-            let inBlock = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.midY), from: scrollView.contentView)
-            #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.contentView)
-            let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.contentView)
+            #expect(scroller.panGestureRecognizer.view === scrollView.textInputView)
+            let inBlock = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.midY), from: scrollView.textInputView)
+            #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.textInputView)
+            let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.textInputView)
             #expect(scrollView.hitTest(onBar, with: nil) === scroller)
             let intro = controller.canvas.layout.span(at: 0)
             #expect(intro.minY + intro.height <= scroller.frame.minY)
             let inIntro = scrollView.convert(
-                CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.contentView)
-            #expect(scrollView.hitTest(inIntro, with: nil) === scrollView.contentView)
+                CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.textInputView)
+            #expect(scrollView.hitTest(inIntro, with: nil) === scrollView.textInputView)
         }
     #endif
 

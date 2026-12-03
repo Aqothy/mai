@@ -89,8 +89,8 @@ nonisolated struct TranscriptDifferentialFuzzTests {
             guard unchanged > 0 else { return }
             let oldBounds = before.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.0, rowHeight: height.0)
             let newBounds = after.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.1, rowHeight: height.1)
-            let oldFrames = Set(CanvasItemLayer.bandFrames(in: oldBounds).map { "\($0)" })
-            let kept = CanvasItemLayer.bandFrames(in: newBounds)
+            let oldFrames = Set(DisplayRasterizer.tileFrames(in: oldBounds).map { "\($0)" })
+            let kept = DisplayRasterizer.tileFrames(in: newBounds)
                 .filter { $0.maxY <= unchanged && oldFrames.contains("\($0)") }
             guard let maxY = kept.map(\.maxY).max() else { return }
             for frame in kept where frame.maxY == maxY {

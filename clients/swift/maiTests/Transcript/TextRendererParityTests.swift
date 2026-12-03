@@ -45,15 +45,12 @@ struct TextRendererParityTests {
         let palette = TranscriptPalette.resolveForTests
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmap = try #require(
-            BandRasterizer.bitmap(
-                BandRaster(
-                    content: TranscriptPreparedRow(
-                        height: CGFloat(height / scale), content: .text(layout, origin: CGPoint(x: 4, y: 4))),
-                    appearance: appearance, drawsScrollableRegion: true,
-                    rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
-                    scale: CGFloat(scale), colorSpace: sRGB)))
-        let surface = bitmap.surface
+        let surface = try #require(
+            DisplayRasterizer.rasterize(
+                TranscriptPreparedRow(
+                    height: CGFloat(height / scale), content: .text(layout, origin: CGPoint(x: 4, y: 4))),
+                rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                appearance: appearance, scale: CGFloat(scale), colorSpace: sRGB))
         surface.lock(options: .readOnly, seed: nil)
         let band = try #require(
             CGContext(
@@ -102,15 +99,12 @@ struct TextRendererParityTests {
         let palette = TranscriptPalette.resolveForTests
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmap = try #require(
-            BandRasterizer.bitmap(
-                BandRaster(
-                    content: TranscriptPreparedRow(
-                        height: CGFloat(height / scale), content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
-                    appearance: appearance, drawsScrollableRegion: true,
-                    rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
-                    scale: CGFloat(scale), colorSpace: sRGB)))
-        let surface = bitmap.surface
+        let surface = try #require(
+            DisplayRasterizer.rasterize(
+                TranscriptPreparedRow(
+                    height: CGFloat(height / scale), content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
+                rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                appearance: appearance, scale: CGFloat(scale), colorSpace: sRGB))
         surface.lock(options: .readOnly, seed: nil)
         let band = try #require(
             CGContext(

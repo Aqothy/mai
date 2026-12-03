@@ -51,7 +51,7 @@ struct TranscriptSelectionTests {
     @Test func aSelectionAcrossBlocksCopiesCodeVerbatimAndTablesTabSeparated() {
         let controller = make()
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "t|a#0", offset: 6), focus: TextPosition(itemID: "t|a#2", offset: 10)))
         #expect(controller.selectedText() == "paragraph.\nlet x = 1\nprint(x)\nName\tValue")
         #expect(controller.canvas.selectedRange(inItemAt: 1) == 6..<16)
@@ -63,7 +63,7 @@ struct TranscriptSelectionTests {
     @Test func aBackwardSelectionReadsTheSame() {
         let controller = make()
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "t|a#2", offset: 10), focus: TextPosition(itemID: "t|a#0", offset: 6)))
         #expect(controller.selectedText() == "paragraph.\nlet x = 1\nprint(x)\nName\tValue")
     }
@@ -78,13 +78,13 @@ struct TranscriptSelectionTests {
     @Test func commentTargetsOneMessageOrNoneAcrossMessages() {
         let controller = make()
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "t|a#0", offset: 0), focus: TextPosition(itemID: "t|a#1", offset: 3)))
         #expect(controller.selectionCommentTarget().messageID == "t|a")
         #expect(controller.selectionCommentTarget().role == "assistant")
 
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "user|t|u", offset: 0), focus: TextPosition(itemID: "t|a#0", offset: 3)))
         #expect(controller.selectionCommentTarget().messageID == nil)
         #expect(controller.selectionCommentTarget().role == nil)
