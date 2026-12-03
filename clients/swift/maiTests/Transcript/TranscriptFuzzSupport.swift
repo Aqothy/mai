@@ -265,7 +265,8 @@ nonisolated enum TranscriptFuzz {
     static func pixels(
         _ content: RowContentLayout, rect: CGRect, drawsWideBody: Bool, appearance: DisplayAppearance
     ) -> [UInt8]? {
-        let prepared = TranscriptPreparedRow(height: max(1, rect.maxY), content: content)
+        let prepared = TranscriptPreparedRow(
+            size: CGSize(width: max(0, rect.maxX), height: max(1, rect.maxY)), content: content)
         let usesEngineDraw = (prepared.scrollableRegion == nil) == drawsWideBody
         if usesEngineDraw {
             guard

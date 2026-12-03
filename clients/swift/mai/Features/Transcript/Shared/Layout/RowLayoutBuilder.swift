@@ -10,7 +10,8 @@ nonisolated enum RowLayoutBuilder {
         previous: (kind: TranscriptRowKind, styleVersion: Int, content: RowContentLayout)? = nil
     ) -> TranscriptPreparedRow {
         let (height, content) = body(kind, width: width, style: style, codeColors: codeColors, previous: previous)
-        return TranscriptPreparedRow(height: height, kind: kind, styleVersion: style.version, content: content)
+        return TranscriptPreparedRow(
+            size: CGSize(width: width, height: height), kind: kind, styleVersion: style.version, content: content)
     }
 
     static func entry(

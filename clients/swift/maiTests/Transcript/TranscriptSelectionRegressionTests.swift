@@ -55,7 +55,7 @@ struct TranscriptSelectionRegressionTests {
 
     @Test func iosBoundarySelectionRectsAlwaysEmitStartAndEndHandleTags() {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 400
+        controller.canvas.setViewportWidth(432)
         let rows = [
             TranscriptRow(id: "r0", kind: .markdownBlock(.paragraph([MarkdownInline(text: "First row")]), .single)),
             TranscriptRow(id: "r1", kind: .markdownBlock(.paragraph([MarkdownInline(text: "Second row")]), .single)),
@@ -74,21 +74,21 @@ struct TranscriptSelectionRegressionTests {
         let rectsStartBoundary = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "r0", offset: 9),
             to: TextPosition(itemID: "r1", offset: 6),
-            columnX: 0, scrollX: { _ in 0 })
+            scrollX: { _ in 0 })
         #expect(rectsStartBoundary.contains { $0.isStart })
         #expect(rectsStartBoundary.contains { $0.isEnd })
 
         let rectsEndBoundary = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "r0", offset: 2),
             to: TextPosition(itemID: "r1", offset: 0),
-            columnX: 0, scrollX: { _ in 0 })
+            scrollX: { _ in 0 })
         #expect(rectsEndBoundary.contains { $0.isStart })
         #expect(rectsEndBoundary.contains { $0.isEnd })
     }
 
     @Test func positionVerticallyStaysInRightAlignedTableColumnAndReturnsNilAtDocumentEnds() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 400
+        controller.canvas.setViewportWidth(432)
         let table = MarkdownTable(
             alignments: [.leading, .trailing],
             header: [[MarkdownInline(text: "Item")], [MarkdownInline(text: "1234567890")]],
@@ -105,21 +105,21 @@ struct TranscriptSelectionRegressionTests {
 
         let segments = (entry.content as? any SelectablePreparedItem)?.textSegments ?? []
         let col1Header = TextPosition(itemID: "t0", offset: segments[1].start + 2)
-        #expect(controller.canvas.positionVertically(from: col1Header, lineOffset: 0, columnX: 0) == col1Header)
-        let row1Pos = try #require(controller.canvas.positionVertically(from: col1Header, lineOffset: 1, columnX: 0))
+        #expect(controller.canvas.positionVertically(from: col1Header, lineOffset: 0) == col1Header)
+        let row1Pos = try #require(controller.canvas.positionVertically(from: col1Header, lineOffset: 1))
         #expect(row1Pos.offset >= segments[3].start && row1Pos.offset <= segments[3].end)
-        let row2Pos = try #require(controller.canvas.positionVertically(from: row1Pos, lineOffset: 1, columnX: 0))
+        let row2Pos = try #require(controller.canvas.positionVertically(from: row1Pos, lineOffset: 1))
         #expect(row2Pos.offset >= segments[5].start && row2Pos.offset <= segments[5].end)
 
         let first = try #require(controller.canvas.firstTextPosition)
         let last = try #require(controller.canvas.lastTextPosition)
-        #expect(controller.canvas.positionVertically(from: first, lineOffset: -1, columnX: 0) == nil)
-        #expect(controller.canvas.positionVertically(from: last, lineOffset: 1, columnX: 0) == nil)
+        #expect(controller.canvas.positionVertically(from: first, lineOffset: -1) == nil)
+        #expect(controller.canvas.positionVertically(from: last, lineOffset: 1) == nil)
     }
 
     @Test func selectionRectsClipsOffscreenWideBlockAndColumnClampsEndpoint() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 300
+        controller.canvas.setViewportWidth(332)
         let wideCode = String(repeating: "x", count: 160)
         let rows = [
             TranscriptRow(id: "c0", kind: .markdownBlock(.code(language: nil, code: wideCode), .single)),
@@ -136,24 +136,25 @@ struct TranscriptSelectionRegressionTests {
         }
         controller.setHeights(heights)
 
+        let maxRight = controller.canvas.itemFrame(forItemAt: 0).maxX
         let rects = controller.canvas.selectionRects(
             from: TextPosition(itemID: "c0", offset: wideCode.utf16.count),
             to: TextPosition(itemID: "p1", offset: 3),
-            columnX: 0, scrollX: { _ in 0 })
+            scrollX: { _ in 0 })
         #expect(rects.count == 1)
-        #expect(rects.allSatisfy { $0.maxX <= 300 })
+        #expect(rects.allSatisfy { $0.maxX <= maxRight })
 
         let colRects = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "c0", offset: wideCode.utf16.count),
             to: TextPosition(itemID: "p1", offset: 3),
-            columnX: 0, scrollX: { _ in 0 })
-        #expect(colRects.contains { $0.isStart && $0.rect.maxX <= 300 })
+            scrollX: { _ in 0 })
+        #expect(colRects.contains { $0.isStart && $0.rect.maxX <= maxRight })
         #expect(colRects.contains { $0.isEnd })
     }
 
     @Test func crossRowSelectionKeepsRaggedRectsAndOffsetIsExact() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 320
+        controller.canvas.setViewportWidth(352)
         let rows = (0..<80).map { i in
             TranscriptRow(
                 id: "p\(i)",
@@ -175,7 +176,7 @@ struct TranscriptSelectionRegressionTests {
         let first = try #require(controller.canvas.firstTextPosition)
         let last = try #require(controller.canvas.lastTextPosition)
 
-        let rects = controller.canvas.selectionRects(from: first, to: last, columnX: 16, scrollX: { _ in 0 })
+        let rects = controller.canvas.selectionRects(from: first, to: last, scrollX: { _ in 0 })
         #expect(rects.count >= 80)
         #expect(rects.contains { $0.width < 300 })
 
@@ -186,7 +187,7 @@ struct TranscriptSelectionRegressionTests {
 
     @Test func selectAllTakesTheTranscriptAndSelectCurrentMessageItsMessage() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 320
+        controller.canvas.setViewportWidth(352)
         let rows = [
             TranscriptRow(
                 id: "u1", kind: .userMessage([.paragraph([MarkdownInline(text: "User question")])]),
@@ -217,7 +218,7 @@ struct TranscriptSelectionRegressionTests {
 
     private func laidOut(_ rows: [TranscriptRow], width: CGFloat = 320) -> TranscriptController {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = width
+        controller.canvas.setViewportWidth(width + 32)
         controller.setRows(rows)
         var heights: [String: CGFloat] = [:]
         for (index, row) in controller.rows.enumerated() {
@@ -244,9 +245,9 @@ struct TranscriptSelectionRegressionTests {
         let right = columnX + 320
         let start = TextPosition(itemID: "p0", offset: 6)
         let end = TextPosition(itemID: "p199", offset: 12)
-        let rects = controller.canvas.columnSelectionRects(from: start, to: end, columnX: columnX, scrollX: { _ in 0 })
-        let startCaret = try #require(controller.canvas.caretRect(for: start, columnX: columnX))
-        let endCaret = try #require(controller.canvas.caretRect(for: end, columnX: columnX))
+        let rects = controller.canvas.columnSelectionRects(from: start, to: end, scrollX: { _ in 0 })
+        let startCaret = try #require(controller.canvas.caretRect(for: start))
+        let endCaret = try #require(controller.canvas.caretRect(for: end))
 
         #expect(rects.count == 4, "first line, a band, a band past the buttons, last line: \(rects.map(\.rect))")
         let first = try #require(rects.first)
@@ -259,15 +260,15 @@ struct TranscriptSelectionRegressionTests {
         #expect(bands.allSatisfy { $0.minX == columnX && $0.maxX == right })
         #expect(bands.first?.minY == startCaret.maxY && bands.last?.maxY == endCaret.minY)
         let actions = try #require(controller.canvas.layout.index(for: "actions"))
-        let actionsTop = controller.canvas.layout.offset(at: actions)
-        #expect(bands.first?.maxY == actionsTop)
-        #expect(bands.last?.minY == actionsTop + controller.canvas.layout.height(at: actions))
+        let actionsFrame = controller.canvas.itemFrame(forItemAt: actions)
+        #expect(bands.first?.maxY == actionsFrame.minY)
+        #expect(bands.last?.minY == actionsFrame.maxY)
 
         let inLine = controller.canvas.columnSelectionRects(
-            from: TextPosition(itemID: "p5", offset: 2), to: TextPosition(itemID: "p5", offset: 9), columnX: columnX,
+            from: TextPosition(itemID: "p5", offset: 2), to: TextPosition(itemID: "p5", offset: 9),
             scrollX: { _ in 0 })
-        let a = try #require(controller.canvas.caretRect(for: TextPosition(itemID: "p5", offset: 2), columnX: columnX))
-        let b = try #require(controller.canvas.caretRect(for: TextPosition(itemID: "p5", offset: 9), columnX: columnX))
+        let a = try #require(controller.canvas.caretRect(for: TextPosition(itemID: "p5", offset: 2)))
+        let b = try #require(controller.canvas.caretRect(for: TextPosition(itemID: "p5", offset: 9)))
         #expect(inLine.count == 1 && inLine[0].isStart && inLine[0].isEnd)
         #expect(inLine.first?.rect == CGRect(x: a.minX, y: a.minY, width: b.minX - a.minX, height: a.height))
     }
@@ -278,9 +279,9 @@ struct TranscriptSelectionRegressionTests {
         let columnX: CGFloat = 16
         let start = TextPosition(itemID: "r0", offset: 3)
         let end = TextPosition(itemID: "r0", offset: (text as NSString).length - 3)
-        let rects = controller.canvas.columnSelectionRects(from: start, to: end, columnX: columnX, scrollX: { _ in 0 })
-        let startCaret = try #require(controller.canvas.caretRect(for: start, columnX: columnX))
-        let endCaret = try #require(controller.canvas.caretRect(for: end, columnX: columnX))
+        let rects = controller.canvas.columnSelectionRects(from: start, to: end, scrollX: { _ in 0 })
+        let startCaret = try #require(controller.canvas.caretRect(for: start))
+        let endCaret = try #require(controller.canvas.caretRect(for: end))
         #expect(startCaret.minY < endCaret.minY)
         #expect(rects.first?.rect.minX == columnX && rects.first?.rect.maxX == startCaret.minX)
         #expect(rects.last?.rect.minX == endCaret.minX && rects.last?.rect.maxX == columnX + 200)
@@ -304,7 +305,7 @@ struct TranscriptSelectionRegressionTests {
         let host = FakeTranscriptHost()
         host.controller = controller
         controller.attach(host)
-        controller.canvas.columnWidth = 500
+        controller.canvas.setViewportWidth(532)
         controller.start(store: store, threadID: detail.id)
         for _ in 0..<40 {
             controller.frameDidTick()

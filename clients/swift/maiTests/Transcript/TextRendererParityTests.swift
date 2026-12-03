@@ -48,7 +48,8 @@ struct TextRendererParityTests {
         let surface = try #require(
             DisplayRasterizer.rasterize(
                 TranscriptPreparedRow(
-                    height: CGFloat(height / scale), content: .text(layout, origin: CGPoint(x: 4, y: 4))),
+                    size: CGSize(width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                    content: .text(layout, origin: CGPoint(x: 4, y: 4))),
                 rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                 appearance: appearance, scale: CGFloat(scale), colorSpace: sRGB))
         surface.lock(options: .readOnly, seed: nil)
@@ -102,7 +103,8 @@ struct TextRendererParityTests {
         let surface = try #require(
             DisplayRasterizer.rasterize(
                 TranscriptPreparedRow(
-                    height: CGFloat(height / scale), content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
+                    size: CGSize(width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                    content: .text(layout.body, origin: CGPoint(x: 4, y: 4))),
                 rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                 appearance: appearance, scale: CGFloat(scale), colorSpace: sRGB))
         surface.lock(options: .readOnly, seed: nil)

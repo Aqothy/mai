@@ -200,7 +200,7 @@ extension TranscriptController {
     }
 
     func streamFrameDidTick() {
-        guard canvas.columnWidth > 0 else { return }
+        guard canvas.itemWidth > 0 else { return }
         let reducesMotion = DisplayMotion.isReduced
         for (messageID, var stream) in streams where !stream.isInFlight {
             let text = stream.currentText
@@ -212,7 +212,7 @@ extension TranscriptController {
             streams[messageID] = stream
             let update = TranscriptStreamWorker.Update(
                 messageID: messageID, kind: stream.kind, text: released, isFinished: stream.isFinishing,
-                width: canvas.columnWidth, style: style, codeColors: [:], isDark: canvas.appearance.isDark)
+                width: canvas.itemWidth, style: style, codeColors: [:], isDark: canvas.appearance.isDark)
             let worker = streamWorker
             Task { [weak self] in
                 let result = await worker.run(update)
@@ -275,7 +275,7 @@ extension TranscriptController {
                 1
             }
         let selectionFollows = selectionEnd(atEndOf: existing)
-        let laidOut = result.width == canvas.columnWidth && result.styleVersion == style.version ? result.rows : []
+        let laidOut = result.width == canvas.itemWidth && result.styleVersion == style.version ? result.rows : []
         var heights: [String: CGFloat] = [:]
         let sameCountAndIDs =
             existing.count == expectedRowCount

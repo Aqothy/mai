@@ -194,7 +194,9 @@ struct ThreadStoreTests {
         await waitUntil { store.subscribedThreadIDs.contains("thread-0") }
 
         let measured = DisplayMeasuredSizes(
-            width: 320, themeVersion: 1, itemHeights: ["reply": 84], groupHeights: ["reply": 84])
+            width: 320, themeVersion: 1,
+            itemSizes: ["reply": CGSize(width: 320, height: 84)],
+            groupSizes: ["reply": CGSize(width: 320, height: 84)])
         store.setTranscriptMeasuredHeights(measured, for: "thread-0")
         #expect(store.transcriptMeasuredHeights(for: "thread-0") == measured)
 

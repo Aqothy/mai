@@ -60,7 +60,7 @@ struct TranscriptSelectionFuzzTests {
         for iteration in 0..<(2 * TranscriptFuzz.scale) {
             let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
             let colWidth = CGFloat(rng.int(in: 200..<700))
-            controller.canvas.columnWidth = colWidth
+            controller.canvas.setViewportWidth(colWidth + 32)
             let rows = randomRows(&rng, tokens: tokens)
             controller.setRows(rows)
             let chosen: [(index: Int, row: TranscriptRow, key: LayoutKey)] = controller.rows.enumerated().compactMap {
@@ -162,7 +162,7 @@ struct TranscriptSelectionFuzzTests {
                     }
                 }
                 let ordered = global(a) <= global(b) ? (a, b) : (b, a)
-                for rect in controller.canvas.selectionRects(from: ordered.0, to: ordered.1, columnX: 0, scrollX: { _ in 0 }) {
+                for rect in controller.canvas.selectionRects(from: ordered.0, to: ordered.1, scrollX: { _ in 0 }) {
                     #expect(rect.minX.isFinite && rect.width.isFinite && rect.height >= 0, "\(context): rect \(rect)")
                     #expect(rect.minY >= 0 && rect.maxY <= controller.canvas.layout.totalHeight + 1, "\(context): rect \(rect)")
                 }
@@ -171,7 +171,7 @@ struct TranscriptSelectionFuzzTests {
             for _ in 0..<60 {
                 let y = CGFloat(rng.int(in: 0..<max(1, Int(controller.canvas.layout.totalHeight))))
                 let x = CGFloat(rng.int(in: -20..<Int(controller.columnWidth) + 40))
-                guard let position = controller.canvas.textPosition(atDocumentPoint: CGPoint(x: x, y: y), columnX: 0),
+                guard let position = controller.canvas.textPosition(atDocumentPoint: CGPoint(x: x, y: y)),
                     let index = controller.canvas.layout.index(for: position.itemID),
                     let rowText = controller.canvas.selectableText(ofItemAt: index)
                 else { continue }

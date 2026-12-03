@@ -135,13 +135,15 @@ nonisolated extension RowContentLayout {
         case .code(let code, let frame) where code.isWiderThanBlock:
             let height = max(1, frame.height - code.headerHeight)
             return DisplayScrollableRegion(
-                content: TranscriptPreparedRow(height: height, content: .codeBody(code)),
+                content: TranscriptPreparedRow(
+                    size: CGSize(width: code.contentWidth, height: height), content: .codeBody(code)),
                 frame: CGRect(x: frame.minX, y: frame.minY + code.headerHeight, width: frame.width, height: height),
                 contentWidth: code.contentWidth)
         case .table(let table, let frame) where table.isWiderThanBlock:
             let height = max(1, table.gridSize.height)
             return DisplayScrollableRegion(
-                content: TranscriptPreparedRow(height: height, content: .tableBody(table)),
+                content: TranscriptPreparedRow(
+                    size: CGSize(width: table.gridSize.width, height: height), content: .tableBody(table)),
                 frame: CGRect(x: frame.minX, y: frame.minY + table.toolbarHeight, width: frame.width, height: height),
                 contentWidth: table.gridSize.width)
         default:

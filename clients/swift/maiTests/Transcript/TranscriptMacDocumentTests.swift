@@ -124,10 +124,10 @@
             defer { fixture.close() }
             let rows = ["reply", "working", "end"].map { TranscriptRow(id: $0, kind: .notice(title: $0, text: nil)) }
             fixture.controller.setRows(rows, measuredHeights: ["reply": 600, "working": 20, "end": 1])
-            let workingY = fixture.controller.canvas.layout.offset(at: 1) - fixture.clip.bounds.minY
+            let workingY = fixture.controller.canvas.itemFrame(forItemAt: 1).minY - fixture.clip.bounds.minY
             for height in [CGFloat(630), 950, 780, 1100] {
                 fixture.controller.setHeights(["reply": height])
-                #expect(fixture.controller.canvas.layout.offset(at: 1) - fixture.clip.bounds.minY == workingY)
+                #expect(fixture.controller.canvas.itemFrame(forItemAt: 1).minY - fixture.clip.bounds.minY == workingY)
                 #expect(fixture.clip.bounds.maxY == fixture.document.frame.maxY)
             }
         }
@@ -142,7 +142,10 @@
                 fixture.scroll.setFrameSize(NSSize(width: width, height: 300))
                 fixture.scroll.tile()
                 #expect(fixture.document.frame.width == fixture.scroll.contentSize.width)
-                #expect(fixture.controller.columnWidth == fixture.controller.canvas.columnWidth(for: fixture.scroll.contentSize.width))
+                #expect(
+                    fixture.controller.columnWidth
+                        == fixture.controller.canvas.itemConstraint(forViewportWidth: fixture.scroll.contentSize.width)
+                        .width)
             }
             fixture.clip.setBoundsOrigin(NSPoint(x: 40, y: 120))
             #expect(fixture.clip.bounds.origin.x == 0)

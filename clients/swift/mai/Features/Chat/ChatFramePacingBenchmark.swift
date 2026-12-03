@@ -527,7 +527,7 @@ final class ChatBenchmarkModel {
                     let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
                     region.contentWidth > 5_000
                 {
-                    return controller.layout.offset(at: idx)
+                    return controller.itemFrame(forItemAt: idx).minY
                 }
             }
             return nil
@@ -539,7 +539,8 @@ final class ChatBenchmarkModel {
             let (minY, maxY) = Self.scrollableRange(of: scrollView)
             for _ in 0..<20 {
                 let current = Self.longestLineItemIndex(in: controller) ?? index
-                Self.setContentOffsetY(min(max(minY, controller.layout.offset(at: current) - 60), maxY), on: scrollView)
+                Self.setContentOffsetY(
+                    min(max(minY, controller.itemFrame(forItemAt: current).minY - 60), maxY), on: scrollView)
                 try? await Task.sleep(for: .milliseconds(50))
                 if let found = findWideBlockY() {
                     targetItemY = found
@@ -717,18 +718,18 @@ final class ChatBenchmarkModel {
                 frameIdx += 1
 
                 let (minY, maxY) = Self.scrollableRange(of: scrollView)
-                let colWidth = max(200, controller.columnWidth)
+                let colWidth = max(200, controller.itemWidth)
                 let curTop = Self.contentOffsetY(of: scrollView)
                 let dragY = max(0, curTop + 40 + CGFloat((frameIdx * 17) % 520))
                 let dragX = 20 + CGFloat((frameIdx * 29) % Int(max(40, colWidth - 40)))
 
                 if anchor == nil {
                     anchor =
-                        controller.textPosition(atDocumentPoint: CGPoint(x: 40, y: max(0, baseY + 60)), columnX: 16)
+                        controller.textPosition(atDocumentPoint: CGPoint(x: 40, y: max(0, baseY + 60)))
                         ?? controller.firstTextPosition
                 }
                 if frameIdx.isMultiple(of: 40),
-                    let pos = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16),
+                    let pos = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY)),
                     let word = controller.wordRange(around: pos)
                 {
                     controller.setSelection(word)
@@ -736,11 +737,11 @@ final class ChatBenchmarkModel {
                     controller.selectAll()
                     copiedChars = controller.selectedText().utf16.count
                 } else if let anchor,
-                    let focus = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY), columnX: 16)
+                    let focus = controller.textPosition(atDocumentPoint: CGPoint(x: dragX, y: dragY))
                 {
                     controller.setSelection(DisplaySelection(anchor: anchor, focus: focus))
                 }
-                let rects = controller.currentSelectionRects(columnX: 16, scrollX: { _ in 0 }, fullWidth: true)
+                let rects = controller.currentSelectionRects(scrollX: { _ in 0 }, fullWidth: true)
                 rectQueries += rects.count
 
                 let nextY = min(max(curTop - 1_200 * delta, minY), maxY)

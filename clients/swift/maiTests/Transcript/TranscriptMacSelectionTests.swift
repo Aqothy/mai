@@ -64,10 +64,10 @@
                 let selectable = entry.content as? any SelectablePreparedItem,
                 let segment = selectable.textSegments.first, let line = segment.layout.lines.first
             else { return .zero }
-            let columnX = max(0, ((fixture.document.bounds.width - controller.columnWidth) / 2).rounded(.down))
+            let frame = controller.canvas.itemFrame(forItemAt: index)
             let documentPoint = NSPoint(
-                x: columnX + segment.origin.x + line.x + line.width * fraction,
-                y: controller.canvas.layout.offset(at: index) + segment.origin.y + line.top + line.height / 2)
+                x: frame.minX + segment.origin.x + line.x + line.width * fraction,
+                y: frame.minY + segment.origin.y + line.top + line.height / 2)
             return fixture.document.convert(documentPoint, to: nil)
         }
 
@@ -179,7 +179,7 @@
             fixture.document.layoutSubtreeIfNeeded()
 
             let chromePoint = fixture.document.convert(
-                NSPoint(x: 100, y: fixture.controller.canvas.layout.offset(at: 1) + 15), to: nil)
+                NSPoint(x: 100, y: fixture.controller.canvas.itemFrame(forItemAt: 1).minY + 15), to: nil)
             let chromeMenu = fixture.document.menu(for: event(.rightMouseDown, fixture.window, at: chromePoint))
             #expect(chromeMenu == nil)
             #expect(fixture.controller.selection == nil)

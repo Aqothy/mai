@@ -310,7 +310,7 @@ struct TranscriptControllerScrollTests {
 
         host.resize(to: CGSize(width: 360, height: 300))
         let resizedEntry = controller.canvas.preparedEntry(forItemID: row.id)
-        #expect(resizedEntry?.key.width == controller.canvas.columnWidth(for: 360))
+        #expect(resizedEntry?.key.width == controller.canvas.itemConstraint(forViewportWidth: 360).width)
         #expect((resizedEntry?.height ?? 0) > initialEntry.height)
         if let anchoredChar,
             let expectedCaret = (resizedEntry?.content as? any SelectablePreparedItem)?.caretRect(for: anchoredChar)
@@ -870,12 +870,16 @@ struct TranscriptControllerScrollTests {
         ]
         let parsedRows = msg.rows(from: blocks)
         first.setRows(parsedRows, measuredHeights: [parsedRows[0].id: 123, parsedRows[1].id: 234])
-        first.canvas.recordMeasuredHeights([parsedRows[0].id: 123, parsedRows[1].id: 234])
+        let w = first.columnWidth
+        first.canvas.recordMeasuredSizes([
+            parsedRows[0].id: CGSize(width: w, height: 123),
+            parsedRows[1].id: CGSize(width: w, height: 234),
+        ])
         let snapshot = try #require(first.snapshotMeasuredHeights())
         #expect(snapshot.width == first.columnWidth)
-        #expect(snapshot.itemHeights[parsedRows[0].id] == 123)
-        #expect(snapshot.itemHeights[parsedRows[1].id] == 234)
-        #expect(snapshot.groupHeights[msg.id] == 357)
+        #expect(snapshot.itemSizes[parsedRows[0].id]?.height == 123)
+        #expect(snapshot.itemSizes[parsedRows[1].id]?.height == 234)
+        #expect(snapshot.groupSizes[msg.id]?.height == 357)
 
         let second = TranscriptController(configuration: TranscriptController.testingConfiguration)
         second.canvas.seedMeasuredSizes(snapshot)
@@ -887,8 +891,8 @@ struct TranscriptControllerScrollTests {
         #expect(second.canvas.layout.totalHeight == 357)
 
         second.replaceRows(0..<1, with: parsedRows, heights: [:])
-        #expect(second.canvas.layout.height(at: 0) == 123)
-        #expect(second.canvas.layout.height(at: 1) == 234)
+        #expect(second.canvas.itemFrame(forItemAt: 0).height == 123)
+        #expect(second.canvas.itemFrame(forItemAt: 1).height == 234)
 
         let third = TranscriptController(configuration: TranscriptController.testingConfiguration)
         third.canvas.seedMeasuredSizes(snapshot)
@@ -904,8 +908,8 @@ struct TranscriptControllerScrollTests {
             kind: .markdownBlock(
                 .paragraph([MarkdownInline(text: String(repeating: "Expanded content ", count: 80))]), .single))
         first.replaceRows(0..<1, with: [replacedRow], heights: [:])
-        #expect(first.snapshotMeasuredHeights()?.itemHeights[parsedRows[0].id] == nil)
-        #expect(first.canvas.layout.height(at: 0) != 123)
+        #expect(first.snapshotMeasuredHeights()?.itemSizes[parsedRows[0].id] == nil)
+        #expect(first.canvas.itemFrame(forItemAt: 0).height != 123)
     }
 
     @Test func detachSavesMeasuredHeightsOffMainAndCancelsStaleSnapshots() async throws {
@@ -919,22 +923,22 @@ struct TranscriptControllerScrollTests {
         controller.attach(host)
         controller.start(store: store, threadID: thread.id)
         let firstRowID = try #require(controller.rows.first?.id)
-        controller.canvas.recordMeasuredHeights([firstRowID: 142])
+        controller.canvas.recordMeasuredSizes([firstRowID: CGSize(width: controller.columnWidth, height: 142)])
 
         controller.detach(host)
         for _ in 0..<100 where store.transcriptMeasuredHeights(for: thread.id) == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         let persisted = try #require(store.transcriptMeasuredHeights(for: thread.id))
-        #expect(persisted.itemHeights[firstRowID] == 142)
+        #expect(persisted.itemSizes[firstRowID]?.height == 142)
 
         let gate = DispatchSemaphore(value: 0)
         let stale = DisplayMeasuredSizes(
             width: persisted.width, themeVersion: persisted.themeVersion,
-            itemHeights: [firstRowID: 99], groupHeights: [:])
+            itemSizes: [firstRowID: CGSize(width: persisted.width, height: 99)], groupSizes: [:])
         let newer = DisplayMeasuredSizes(
             width: persisted.width, themeVersion: persisted.themeVersion,
-            itemHeights: [firstRowID: 288], groupHeights: [:])
+            itemSizes: [firstRowID: CGSize(width: persisted.width, height: 288)], groupSizes: [:])
         store.saveTranscriptMeasuredHeights(for: thread.id) {
             gate.wait()
             return stale
@@ -942,6 +946,6 @@ struct TranscriptControllerScrollTests {
         store.setTranscriptMeasuredHeights(newer, for: thread.id)
         gate.signal()
         try await Task.sleep(for: .milliseconds(30))
-        #expect(store.transcriptMeasuredHeights(for: thread.id)?.itemHeights[firstRowID] == 288)
+        #expect(store.transcriptMeasuredHeights(for: thread.id)?.itemSizes[firstRowID]?.height == 288)
     }
 }

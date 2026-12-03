@@ -46,13 +46,15 @@ final class TranscriptController {
 
     static var defaultConfiguration: DisplayConfiguration {
         DisplayConfiguration(
-            scrollBehavior: .centeredColumn(maxWidth: 760, horizontalPadding: 16, anchorEdge: .bottom, pinsToEnd: true))
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
+            scrollBehavior: .bottomPinned)
     }
 
     static var testingConfiguration: DisplayConfiguration {
         DisplayConfiguration(
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
             laysOutItems: false,
-            scrollBehavior: .centeredColumn(maxWidth: 760, horizontalPadding: 16, anchorEdge: .bottom, pinsToEnd: true))
+            scrollBehavior: .bottomPinned)
     }
 
     private func wireCanvasCallbacks() {
@@ -148,7 +150,7 @@ final class TranscriptController {
     var isEndVisible: Bool { canvas.isEndVisible }
     var isFollowing: Bool { canvas.isFollowing }
     var isAwaitingInitialEnd: Bool { canvas.isAwaitingInitialAlignment }
-    var columnWidth: CGFloat { canvas.columnWidth }
+    var columnWidth: CGFloat { canvas.itemWidth }
     var style: TranscriptStyle {
         get { canvas.context.theme(as: TranscriptStyle.self) ?? TranscriptStyle.current() }
         set { canvas.setTheme(newValue, version: newValue.version) }
@@ -173,23 +175,32 @@ final class TranscriptController {
     func frameDidTick() { canvas.frameDidTick() }
 
     func setRows(_ newRows: [TranscriptRow], measuredHeights: [String: CGFloat] = [:]) {
-        canvas.setItems(newRows.map(Self.canvasItem(for:)), measuredHeights: measuredHeights)
+        let width = columnWidth
+        canvas.setItems(
+            newRows.map(Self.canvasItem(for:)),
+            measuredSizes: measuredHeights.mapValues { CGSize(width: width, height: $0) })
     }
 
     func setHeights(_ heights: [String: CGFloat]) {
-        canvas.setHeights(heights)
+        let width = columnWidth
+        canvas.setSizes(heights.mapValues { CGSize(width: width, height: $0) })
     }
 
     func replaceRows(
         _ range: Range<Int>, with replacement: [TranscriptRow], heights: [String: CGFloat] = [:],
         shouldSchedule: Bool = true
     ) {
+        let width = columnWidth
         canvas.replaceItems(
-            range, with: replacement.map(Self.canvasItem(for:)), heights: heights, shouldSchedule: shouldSchedule)
+            range, with: replacement.map(Self.canvasItem(for:)),
+            sizes: heights.mapValues { CGSize(width: width, height: $0) }, shouldSchedule: shouldSchedule)
     }
 
     func updateRows(_ updates: [(index: Int, row: TranscriptRow)], heights: [String: CGFloat]) {
-        canvas.updateItems(updates.map { ($0.index, Self.canvasItem(for: $0.row)) }, heights: heights)
+        let width = columnWidth
+        canvas.updateItems(
+            updates.map { ($0.index, Self.canvasItem(for: $0.row)) },
+            sizes: heights.mapValues { CGSize(width: width, height: $0) })
     }
 
     func cacheParsedMessage(id: String, source: String, blocks: [MarkdownBlock], metrics: [TextMetrics] = []) {
@@ -207,8 +218,8 @@ final class TranscriptController {
         return true
     }
 
-    func expandableTurn(atDocumentPoint point: CGPoint, columnX: CGFloat) -> String? {
-        guard let hit = canvas.itemID(atDocumentPoint: point, columnX: columnX),
+    func expandableTurn(atDocumentPoint point: CGPoint) -> String? {
+        guard let hit = canvas.itemID(atDocumentPoint: point),
             let index = canvas.layout.index(for: hit.id),
             let row = row(at: index),
             case .turnHeader(let header) = row.kind, !header.isRunning
@@ -277,7 +288,7 @@ final class TranscriptController {
 
     private func persistOnDetach(savedPlace saved: DisplaySavedPlace?) {
         guard let store, let threadID else { return }
-        if canvas.columnWidth > 0, canvas.hasMeasuredSizes {
+        if canvas.itemWidth > 0, canvas.hasMeasuredSizes {
             let (volatileItemIDs, volatileGroupIDs) = volatileMeasuredExclusions()
             let builder = canvas.measuredSizesBuilder(
                 excludingItemIDs: volatileItemIDs, excludingGroupIDs: volatileGroupIDs)

@@ -15,7 +15,7 @@ struct TranscriptStreamOrderTests {
         let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: style.version)
         let actions = RowLayoutBuilder.entry(
             rowID: "a", kind: .turnActions(turnID: "t", hasReply: true), key: key, style: style)
-        #expect(actions.content.paintedBounds(itemWidth: 300, itemHeight: actions.height).isEmpty)
+        #expect(actions.content.paintedBounds(in: CGSize(width: 300, height: actions.height)).isEmpty)
 
         let wide = String(repeating: "x", count: 200)
         let code = TranscriptRowKind.markdownBlock(
@@ -24,7 +24,7 @@ struct TranscriptStreamOrderTests {
         let codeEntry = RowLayoutBuilder.entry(rowID: "c", kind: code, key: key, style: style)
         #expect((codeEntry.content as? TranscriptPreparedRow)?.scrollableRegion != nil)
         #expect(codeEntry.height > DisplayRasterizer.tileSize.height)
-        let bounds = codeEntry.content.paintedBounds(itemWidth: 300, itemHeight: codeEntry.height)
+        let bounds = codeEntry.content.paintedBounds(in: CGSize(width: 300, height: codeEntry.height))
         #expect(bounds.maxY <= DisplayRasterizer.tileSize.height)
     }
 

@@ -45,7 +45,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     content = prepared
                     size = CGSize(width: key.width, height: prepared.height)
                 }
-                let bounds = content.paintedBounds(itemWidth: size.width, itemHeight: size.height)
+                let bounds = content.paintedBounds(in: size)
                 let tiles = DisplayRasterizer.tileFrames(in: bounds)
                 let context = "iteration \(iteration) wide \(wide)"
                 for tile in tiles {
@@ -274,7 +274,8 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 if following {
                     #expect(newTop == endTop, "\(context): a following reader left the end (\(newTop) vs \(endTop))")
                 } else if let place, let index = geometry.index(for: place.anchorID) {
-                    let expected = min(max(0, geometry.offset(at: index) + min(place.offsetIntoItem, geometry.height(at: index))), endTop)
+                    let frame = geometry.frame(forItemAt: index)
+                    let expected = min(max(0, frame.minY + min(place.offsetIntoItem, frame.height)), endTop)
                     #expect(abs(newTop - expected) < 0.001, "\(context): anchor \(place.anchorID) moved \(newTop) vs \(expected)")
                 }
             }

@@ -174,7 +174,7 @@ struct TranscriptSelectionTests {
 
     @Test func offscreenSelectionEndpointsNeverTagMiddleRowsAsHandles() {
         let controller = make()
-        controller.canvas.columnWidth = 500
+        controller.canvas.setViewportWidth(532)
         let middle = controller.rows[1]
         controller.canvas.storePreparedItem(
             RowLayoutBuilder.entry(
@@ -183,7 +183,7 @@ struct TranscriptSelectionTests {
         let tagged = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "user|t|u", offset: 0),
             to: TextPosition(itemID: "t|a#1", offset: 5),
-            columnX: 0, scrollX: { _ in 0 })
+            scrollX: { _ in 0 })
         #expect(!tagged.isEmpty)
         #expect(tagged.allSatisfy { !$0.isStart && !$0.isEnd })
 
@@ -195,7 +195,7 @@ struct TranscriptSelectionTests {
         let withStart = controller.canvas.columnSelectionRects(
             from: TextPosition(itemID: "user|t|u", offset: 0),
             to: TextPosition(itemID: "t|a#1", offset: 5),
-            columnX: 0, scrollX: { _ in 0 })
+            scrollX: { _ in 0 })
         #expect(withStart.first?.isStart == true)
         #expect(withStart.dropFirst().allSatisfy { !$0.isStart })
         #expect(withStart.allSatisfy { !$0.isEnd })
@@ -203,7 +203,7 @@ struct TranscriptSelectionTests {
 
     @Test func positionSnapsClustersMovesVerticallyAndClampsTokenBounds() throws {
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 400
+        controller.canvas.setViewportWidth(432)
         let rows = [
             TranscriptRow(
                 id: "r0", sourceID: "m",
@@ -237,16 +237,16 @@ struct TranscriptSelectionTests {
                 rowID: "m3", kind: controller.rows[0].kind, key: controller.canvas.currentKey(forItemAt: 0),
                 style: controller.style))
         let line1Start = try #require(
-            controller.canvas.positionVertically(from: TextPosition(itemID: "m3", offset: 0), lineOffset: 1, columnX: 0))
+            controller.canvas.positionVertically(from: TextPosition(itemID: "m3", offset: 0), lineOffset: 1))
         #expect(line1Start == TextPosition(itemID: "m3", offset: 6))
         let line2Start = try #require(
-            controller.canvas.positionVertically(from: line1Start, lineOffset: 1, columnX: 0))
+            controller.canvas.positionVertically(from: line1Start, lineOffset: 1))
         #expect(line2Start == TextPosition(itemID: "m3", offset: 13))
         let backToLine0 = try #require(
-            controller.canvas.positionVertically(from: line1Start, lineOffset: -1, columnX: 0))
+            controller.canvas.positionVertically(from: line1Start, lineOffset: -1))
         #expect(backToLine0 == TextPosition(itemID: "m3", offset: 0))
 
-        #expect(controller.canvas.strictTextPosition(atDocumentPoint: CGPoint(x: 350, y: 10), columnX: 0) == nil)
+        #expect(controller.canvas.strictTextPosition(atDocumentPoint: CGPoint(x: 350, y: 10)) == nil)
 
         controller.setRows(rows, measuredHeights: ["r0": 60, "r1": 100])
         for (index, row) in controller.rows.enumerated() {

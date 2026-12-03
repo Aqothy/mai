@@ -102,7 +102,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
         let midY = 25_000 * style.codeLineHeight
         let midSurface = DisplayRasterizer.rasterize(
-            TranscriptPreparedRow(height: vertical.bodySize.height, content: .codeBody(vertical)),
+            TranscriptPreparedRow(size: vertical.bodySize, content: .codeBody(vertical)),
             rect: CGRect(x: 0, y: midY, width: 600, height: 512), appearance: appearance, scale: 2,
             colorSpace: DisplayRasterizer.defaultColorSpace)
         #expect(midSurface != nil)
@@ -112,7 +112,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         #expect(horizontal.retainedBytes < 8_192)
         #expect(horizontal.utf16Length == horizontalCode.utf16.count)
         let farSurface = DisplayRasterizer.rasterize(
-            TranscriptPreparedRow(height: horizontal.bodySize.height, content: .codeBody(horizontal)),
+            TranscriptPreparedRow(size: horizontal.bodySize, content: .codeBody(horizontal)),
             rect: CGRect(x: 500_000, y: 0, width: 768, height: style.codeLineHeight), appearance: appearance,
             scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)
         #expect(farSurface != nil)
@@ -150,7 +150,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
     @MainActor @Test func positionVerticallyStepsInsideAndAcrossCode() {
         let style = TranscriptStyle.current()
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 520
+        controller.canvas.setViewportWidth(552)
         let code = (0..<600).map { "let item\($0) = \($0) // line" }.joined(separator: "\n")
         let rows: [TranscriptRow] = [
             TranscriptRow(
@@ -179,22 +179,22 @@ nonisolated struct TranscriptExtremeUnificationTests {
         for entry in entries { controller.canvas.storePreparedItem(entry) }
 
         let downIntoCode = controller.canvas.positionVertically(
-            from: TextPosition(itemID: "p0", offset: 4), lineOffset: 1, columnX: 0)
+            from: TextPosition(itemID: "p0", offset: 4), lineOffset: 1)
         #expect(downIntoCode?.itemID == "c0")
 
         let startInCode = TextPosition(itemID: "c0", offset: 4)
-        let fiveDown = controller.canvas.positionVertically(from: startInCode, lineOffset: 5, columnX: 0)
+        let fiveDown = controller.canvas.positionVertically(from: startInCode, lineOffset: 5)
         #expect(fiveDown?.itemID == "c0")
         #expect((fiveDown?.offset ?? 0) > startInCode.offset)
 
         if let fiveDown {
-            let backUp = controller.canvas.positionVertically(from: fiveDown, lineOffset: -5, columnX: 0)
+            let backUp = controller.canvas.positionVertically(from: fiveDown, lineOffset: -5)
             #expect(backUp?.itemID == "c0")
             #expect(abs((backUp?.offset ?? -1) - startInCode.offset) <= 1)
         }
 
         let nearEnd = TextPosition(itemID: "c0", offset: code.utf16.count - 2)
-        let pastEnd = controller.canvas.positionVertically(from: nearEnd, lineOffset: 1, columnX: 0)
+        let pastEnd = controller.canvas.positionVertically(from: nearEnd, lineOffset: 1)
         #expect(pastEnd?.itemID == "p1")
     }
 
@@ -206,7 +206,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let crlfBlock = CodeLayout.make(code: crlfCode, language: nil, colors: nil, width: 520, style: style)
         #expect(crlfBlock.body.lines.allSatisfy { $0.fastASCIIByteRange != nil })
         let negSurface = DisplayRasterizer.rasterize(
-            TranscriptPreparedRow(height: crlfBlock.bodySize.height, content: .codeBody(crlfBlock)),
+            TranscriptPreparedRow(size: crlfBlock.bodySize, content: .codeBody(crlfBlock)),
             rect: CGRect(x: -500, y: 0, width: 100, height: 100), appearance: appearance, scale: 2,
             colorSpace: DisplayRasterizer.defaultColorSpace)
         #expect(negSurface != nil)
@@ -282,7 +282,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.textInputView)
             let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.textInputView)
             #expect(scrollView.hitTest(onBar, with: nil) === scroller)
-            let intro = controller.canvas.layout.span(at: 0)
+            let intro = controller.canvas.itemFrame(forItemAt: 0)
             #expect(intro.minY + intro.height <= scroller.frame.minY)
             let inIntro = scrollView.convert(
                 CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.textInputView)

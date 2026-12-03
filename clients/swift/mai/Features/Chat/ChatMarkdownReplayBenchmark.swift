@@ -191,7 +191,7 @@
                 let row = TranscriptMessage(kind: .user, turnID: "t", ref: "u").pendingRow(source: big)
                 let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
                 controller.setRows([row])
-                let accessible = controller.canvas.accessibleItems(minY: 0, maxY: 900, columnX: 0)
+                let accessible = controller.canvas.accessibleItems(in: CGRect(x: 0, y: 0, width: 600, height: 900))
                 let ms = milliseconds(start.duration(to: .now))
                 emit("user-500kb-chunk-and-a11y", ms: ms, extra: ["chunks": 1, "a11yRows": accessible.count])
             }
@@ -244,12 +244,13 @@
             do {
                 var layout = ListLayout()
                 let ids = (0..<10_000).map { "r-\($0)" }
-                layout.replace(ids: ids, groups: ids) { _ in 40 }
+                layout.replace(ids: ids, groups: ids) { _ in CGSize(width: 600, height: 40) }
                 let start = ContinuousClock.now
                 for i in 0..<50 {
                     let range = 9_900..<9_901
                     let place = layout.readingPlace(atViewportTop: 20_000, replacingRange: range)
-                    layout.replaceItems(range, ids: ["s-\(i)"], groups: ["s-\(i)"], heights: [42])
+                    layout.replaceItems(
+                        range, ids: ["s-\(i)"], groups: ["s-\(i)"], sizes: [CGSize(width: 600, height: 42)])
                     _ = place.flatMap(layout.offset(for:))
                 }
                 let ms = milliseconds(start.duration(to: .now))
@@ -335,7 +336,7 @@
                         code: code, language: "swift", colors: nil, width: 728, style: style, previous: previous)
                     previous = code2
                     let prepared = TranscriptPreparedRow(
-                        height: code2.size.height, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size)))
+                        size: code2.size, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size)))
                     streamed.append(
                         PreparedEntry(
                             itemID: "s", key: LayoutKey(contentVersion: version, width: 728, themeVersion: style.version),
@@ -388,7 +389,7 @@
                 if let built { controller.canvas.storePreparedItem(built) }
                 var a11yCount = 0
                 let a11yMs = median {
-                    a11yCount = controller.canvas.accessibleItems(minY: 0, maxY: 900, columnX: 0).count
+                    a11yCount = controller.canvas.accessibleItems(in: CGRect(x: 0, y: 0, width: 600, height: 900)).count
                 }
                 emit(
                     name, layoutMs,

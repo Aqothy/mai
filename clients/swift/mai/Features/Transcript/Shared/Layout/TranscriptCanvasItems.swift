@@ -7,13 +7,17 @@ import Foundation
 /// Prepared chat row conforming to `AquaDisplay`'s item-rendering, selection,
 /// scrollable-region, and overlay protocols.
 nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegionPreparedItem, OverlayPreparedItem {
-    let height: CGFloat
+    let size: CGSize
     let kind: TranscriptRowKind?
     let styleVersion: Int
     let content: RowContentLayout
 
-    init(height: CGFloat, kind: TranscriptRowKind? = nil, styleVersion: Int = 0, content: RowContentLayout) {
-        self.height = max(1, ceil(height))
+    var height: CGFloat { size.height }
+
+    init(
+        size: CGSize, kind: TranscriptRowKind? = nil, styleVersion: Int = 0, content: RowContentLayout
+    ) {
+        self.size = CGSize(width: max(0, size.width), height: max(1, ceil(size.height)))
         self.kind = kind
         self.styleVersion = styleVersion
         self.content = content
@@ -47,8 +51,9 @@ nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegi
 
     var retainedBytes: Int { content.retainedBytes }
 
-    func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
-        content.paintedBounds(drawsWideBody: scrollableRegion == nil, rowWidth: itemWidth, rowHeight: itemHeight)
+    func paintedBounds(in itemSize: CGSize) -> CGRect {
+        content.paintedBounds(
+            drawsWideBody: scrollableRegion == nil, rowWidth: itemSize.width, rowHeight: itemSize.height)
     }
 
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
@@ -89,18 +94,20 @@ nonisolated extension TranscriptRow: DisplayItem, SelectableDisplayItem, Accessi
         return kind == other.kind
     }
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
-        HeightEstimator.estimate(self, width: width, style: transcriptStyle(from: context))
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(
+            width: constraint.width,
+            height: HeightEstimator.estimate(self, width: constraint.width, style: transcriptStyle(from: context)))
     }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
         let prev = (previous as? TranscriptPreparedRow).flatMap { row in
             row.kind.map { (kind: $0, styleVersion: row.styleVersion, content: row.content) }
         }
         return RowLayoutBuilder.prepare(
-            kind, width: width, style: transcriptStyle(from: context), previous: prev)
+            kind, width: constraint.width, style: transcriptStyle(from: context), previous: prev)
     }
 
     func selectableUTF16Length(context: DisplayContext) -> Int? {
@@ -153,14 +160,16 @@ nonisolated struct TranscriptPendingItem: ExpandableDisplayItem, SelectableDispl
         return message == other.message && source == other.source
     }
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
-        HeightEstimator.estimate(row, width: width, style: transcriptStyle(from: context))
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(
+            width: constraint.width,
+            height: HeightEstimator.estimate(row, width: constraint.width, style: transcriptStyle(from: context)))
     }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
-        EmptyPreparedItem(height: estimatedHeight(width: width, context: context))
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(size: estimatedSize(for: constraint, context: context))
     }
 
     func expand(context: DisplayContext) -> [any DisplayItem] {

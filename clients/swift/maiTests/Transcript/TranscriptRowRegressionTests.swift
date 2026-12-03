@@ -92,7 +92,7 @@ struct TranscriptRowRegressionTests {
         let detail = ThreadFixtures.detail(summary: summary, turns: [turn])
         let store = ThreadStore(previewThreads: [summary], selectedThread: detail)
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 500
+        controller.canvas.setViewportWidth(532)
         controller.start(store: store, threadID: detail.id)
 
         // First delta creates ThreadStreamingText; second delta appends to it

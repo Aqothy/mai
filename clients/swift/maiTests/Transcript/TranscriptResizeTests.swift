@@ -30,7 +30,7 @@ struct TranscriptResizeTests {
             code: code, runs: [.init(range: 0..<3, color: .rgba(red: 1, green: 0, blue: 0, alpha: 1))], isDark: true)
         let colored = CodeLayout.make(code: code, language: "swift", colors: colors, width: 600, style: style)
         let old = TranscriptPreparedRow(
-            height: colored.size.height + 20, kind: kind, styleVersion: style.version,
+            size: CGSize(width: 600, height: colored.size.height + 20), kind: kind, styleVersion: style.version,
             content: .code(colored, frame: CGRect(origin: CGPoint(x: 0, y: 10), size: colored.size)))
         let new = layout(kind, width: 520, previous: (kind, old))
         guard case .code(let resized, let frame) = new.content else {

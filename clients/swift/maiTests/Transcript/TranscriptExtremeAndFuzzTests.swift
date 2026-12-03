@@ -87,7 +87,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(wide.contentWidth > 100_000)
 
         let appearance = DisplayAppearance.resolveForTests
-        let bounds = wide.content.paintedBounds(itemWidth: wide.contentWidth, itemHeight: wide.frame.height)
+        let bounds = wide.content.paintedBounds(in: CGSize(width: wide.contentWidth, height: wide.frame.height))
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
         let tiles = DisplayRasterizer.tileFrames(in: bounds).filter { $0.intersects(drawRect) }
         #expect((2...4).contains(tiles.count))
@@ -167,7 +167,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             x: 3_072, y: 0, width: DisplayRasterizer.tileSize.width,
             height: min(DisplayRasterizer.tileSize.height, wideLayout.gridSize.height))
         let surface = DisplayRasterizer.rasterize(
-            TranscriptPreparedRow(height: wideLayout.gridSize.height, content: .tableBody(wideLayout)),
+            TranscriptPreparedRow(size: wideLayout.gridSize, content: .tableBody(wideLayout)),
             rect: tile, appearance: appearance, scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)
         #expect(surface != nil)
         if let surface {
@@ -315,7 +315,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             modelSources.append("src-\(i / 3)")
             modelHeights.append(CGFloat(rng.int(in: 12..<240)))
         }
-        geometry.replace(ids: modelIDs, groups: modelSources) { modelHeights[$0] }
+        geometry.replace(ids: modelIDs, groups: modelSources) { CGSize(width: 400, height: modelHeights[$0]) }
 
         for step in 0..<400 {
             let op = rng.int(in: 0..<3)
@@ -354,7 +354,9 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                 modelIDs.replaceSubrange(range, with: newIDs)
                 modelSources.replaceSubrange(range, with: newSources)
                 modelHeights.replaceSubrange(range, with: newHeights)
-                geometry.replaceItems(range, ids: newIDs, groups: newSources, heights: newHeights)
+                geometry.replaceItems(
+                    range, ids: newIDs, groups: newSources,
+                    sizes: newHeights.map { CGSize(width: 400, height: $0) })
 
                 #expect(
                     fastPlace.flatMap(geometry.offset(for:)) == fullPlace.flatMap(geometry.offset(for:)),
@@ -453,19 +455,19 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let bigCode = (0..<1_000).map { "line \($0)" }.joined(separator: "\n")
         let block = MarkdownBlock.code(language: "txt", code: bigCode)
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-        controller.canvas.columnWidth = 728
+        controller.canvas.setViewportWidth(760)
         let initialRow = TranscriptRow(
             id: "t|m#0", sourceID: "t|m", kind: .markdownBlock(block, .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.setRows([initialRow], measuredHeights: ["t|m#0": 18_000])
-        #expect(controller.canvas.layout.height(at: 0) == 18_000)
+        #expect(controller.canvas.itemFrame(forItemAt: 0).height == 18_000)
 
         let shortRow = TranscriptRow(
             id: "t|m#0", sourceID: "t|m",
             kind: .markdownBlock(.paragraph([MarkdownInline(text: "short")]), .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.replaceRows(0..<1, with: [shortRow], heights: [:])
-        #expect(controller.canvas.layout.height(at: 0) < 5_000)
+        #expect(controller.canvas.itemFrame(forItemAt: 0).height < 5_000)
     }
 
     @MainActor @Test func parsedMessageEvictionRetainsMessagesVisibleViaLaterBlock() {
