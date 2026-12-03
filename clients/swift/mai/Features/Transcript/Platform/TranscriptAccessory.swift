@@ -18,7 +18,7 @@ nonisolated enum TranscriptAccessoryKind: Equatable, Sendable {
     var reuseIdentifier: String {
         switch self {
         case .copy, .lazyCopy: "transcript.copy"
-        case .menu(_, let symbol, _): "transcript.menu.\(symbol)"
+        case .menu: "transcript.menu"
         }
     }
 }
@@ -61,13 +61,13 @@ final class TranscriptOverlayProvider: DisplayOverlayProvider {
 
     func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
         guard let kind = slot.payload as? TranscriptAccessoryKind else { return }
+        if case .menu = kind {
+            view.isHidden = menuProvider == nil
+        } else {
+            view.isHidden = false
+        }
         #if os(macOS)
             guard let button = view as? TranscriptAccessoryButton else { return }
-            if case .menu = kind {
-                button.isHidden = menuProvider == nil
-            } else {
-                button.isHidden = false
-            }
             button.show(kind)
             button.onResolveCopy = { [weak self] id in self?.onResolveCopy?(id) ?? "" }
             button.onMenu = { [weak self] id, anchor in
@@ -77,11 +77,6 @@ final class TranscriptOverlayProvider: DisplayOverlayProvider {
             }
         #else
             guard let control = view as? TranscriptAccessoryControl else { return }
-            if case .menu = kind {
-                control.isHidden = menuProvider == nil
-            } else {
-                control.isHidden = false
-            }
             control.show(
                 kind,
                 resolveCopy: { [weak self] id in self?.onResolveCopy?(id) ?? "" },
