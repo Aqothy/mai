@@ -88,6 +88,8 @@ nonisolated final class TranscriptPalette: TextColorResolving, @unchecked Sendab
             }
         case .rgba(let red, let green, let blue, let alpha):
             CGColor(srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: CGFloat(alpha))
+        case .dynamic(let light, let dark):
+            (isDark ? dark : light).resolvedCGColor
         }
     }
 
