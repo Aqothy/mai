@@ -187,22 +187,31 @@ final class TranscriptController {
         canvas.setSizes(heights.mapValues { CGSize(width: width, height: $0) })
     }
 
-    func replaceRows(_ range: Range<Int>, with replacement: [TranscriptRow], heights: [String: CGFloat] = [:]) {
+    func replaceRows(
+        _ range: Range<Int>, with replacement: [TranscriptRow], heights: [String: CGFloat] = [:],
+        prepared: [String: any DisplayPreparedItem] = [:]
+    ) {
         let width = columnWidth
         canvas.replaceItems(
             range, with: replacement.map(Self.canvasItem(for:)),
-            sizes: heights.mapValues { CGSize(width: width, height: $0) })
+            sizes: heights.mapValues { CGSize(width: width, height: $0) }, prepared: prepared)
     }
 
-    func updateRows(_ updates: [(index: Int, row: TranscriptRow)], heights: [String: CGFloat]) {
+    func updateRows(
+        _ updates: [(index: Int, row: TranscriptRow)], heights: [String: CGFloat] = [:],
+        prepared: [String: any DisplayPreparedItem] = [:]
+    ) {
         let width = columnWidth
         canvas.updateItems(
             updates.map { ($0.index, Self.canvasItem(for: $0.row)) },
-            sizes: heights.mapValues { CGSize(width: width, height: $0) })
+            sizes: heights.mapValues { CGSize(width: width, height: $0) }, prepared: prepared)
     }
 
     func cacheParsedMessage(id: String, source: String, blocks: [MarkdownBlock], metrics: [TextMetrics] = []) {
-        parsedMessages[id] = (source, blocks, metrics)
+        let old = parsedMessages.updateValue((source, blocks, metrics), forKey: id)
+        if let old {
+            Task.detached(priority: .utility) { withExtendedLifetime(old) {} }
+        }
     }
 
     // MARK: Chat actions & queries

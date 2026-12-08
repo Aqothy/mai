@@ -101,9 +101,10 @@ nonisolated extension TranscriptRow: DisplayItem, SelectableDisplayItem, Accessi
     }
 
     func prepare(
-        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        let prev = (previous as? TranscriptPreparedRow).flatMap { row in
+        let prev = (previous?.item as? TranscriptPreparedRow).flatMap { row in
             row.kind.map { (kind: $0, styleVersion: row.styleVersion, content: row.content) }
         }
         return RowLayoutBuilder.prepare(
@@ -173,7 +174,8 @@ nonisolated struct TranscriptPendingItem: ExpandableDisplayItem, SelectableDispl
     }
 
     func prepare(
-        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         EmptyPreparedItem(size: estimatedSize(for: constraint, context: context))
     }

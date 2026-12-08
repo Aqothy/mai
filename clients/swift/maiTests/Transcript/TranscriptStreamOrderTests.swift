@@ -43,4 +43,61 @@ struct TranscriptStreamOrderTests {
         #expect(result.rows.count == 3)
         #expect(result.styleVersion == bigger.version)
     }
+
+    @Test func applyStreamRowsSplicesOnlyChangedTailAndCachesPreparedEntries() async {
+        let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
+        let host = FakeTranscriptHost()
+        host.size = CGSize(width: 732, height: 600)
+        host.controller = controller
+        controller.attach(host)
+        let width = controller.canvas.itemWidth
+        let worker = TranscriptStreamWorker()
+        let message = TranscriptMessage(kind: .assistant, turnID: "t", ref: "a")
+
+        let first = await worker.run(
+            .init(
+                messageID: message.id, text: "Alpha\n\nBeta\n\nGamma", isFinished: false, width: width, style: style,
+                codeColors: [:], isDark: true))
+        let initialRows = message.rows(from: first.blocks, metrics: first.metrics)
+        controller.replaceRows(0..<0, with: initialRows)
+        var shownCount = initialRows.count
+        #expect(controller.canvas.items.count == 3)
+
+        // Select inside the last paragraph before appending a fourth paragraph.
+        let gammaID = message.parsedRowID(at: 2)
+        controller.canvas.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: gammaID, offset: 0),
+                focus: TextPosition(itemID: gammaID, offset: 5)))
+
+        let second = await worker.run(
+            .init(
+                messageID: message.id, text: "Alpha\n\nBeta\n\nGamma\n\nDelta", isFinished: false, width: width,
+                style: style, codeColors: [:], isDark: true))
+        controller.canvas.updating {
+            shownCount = controller.applyStreamRows(second, previousShownRowCount: shownCount)
+        }
+        #expect(shownCount == 4)
+        #expect(controller.canvas.items.count == 4)
+        // Leading unchanged paragraphs keep contentVersion == 0; tail rows carry cached prepared entries.
+        #expect(controller.canvas.currentKey(forItemAt: 0).contentVersion == 0)
+        #expect(controller.canvas.currentKey(forItemAt: 1).contentVersion == 0)
+        #expect(controller.canvas.preparedEntry(forItemID: gammaID)?.key == controller.canvas.currentKey(forItemAt: 2))
+        let deltaID = message.parsedRowID(at: 3)
+        #expect(controller.canvas.preparedEntry(forItemID: deltaID)?.key == controller.canvas.currentKey(forItemAt: 3))
+        #expect(controller.selectedText() == "Gamma")
+
+        // Updating in place (same row count) stamps post-update key and keeps selection.
+        let third = await worker.run(
+            .init(
+                messageID: message.id, text: "Alpha\n\nBeta\n\nGamma\n\nDelta extended", isFinished: false,
+                width: width, style: style, codeColors: [:], isDark: true))
+        controller.canvas.updating {
+            shownCount = controller.applyStreamRows(third, previousShownRowCount: shownCount)
+        }
+        #expect(shownCount == 4)
+        #expect(controller.canvas.currentKey(forItemAt: 3).contentVersion == 1)
+        #expect(controller.canvas.preparedEntry(forItemID: deltaID)?.key == controller.canvas.currentKey(forItemAt: 3))
+        #expect(controller.selectedText() == "Gamma")
+    }
 }

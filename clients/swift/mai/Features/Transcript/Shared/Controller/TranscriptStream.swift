@@ -15,6 +15,8 @@ struct TranscriptStream {
     var metrics: [TextMetrics] = []
     /// The UTF-8 length the rows show.
     var shownLength = 0
+    /// Number of rows currently shown in the canvas for this stream (for O(1) tail splices).
+    var shownRowCount = 0
     /// The UTF-8 length released to the rows so far (PLAN 6.2).
     var releasedLength = 0
     var isInFlight = false

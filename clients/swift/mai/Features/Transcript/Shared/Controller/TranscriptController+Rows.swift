@@ -238,6 +238,9 @@ extension TranscriptController {
     private func applyStreamResult(_ result: TranscriptStreamWorker.Result) {
         guard var stream = streams[result.messageID] else { return }
         stream.isInFlight = false
+        let prevShownRowCount = stream.shownRowCount
+        let oldBlocks = stream.blocks
+        let oldMetrics = stream.metrics
         if result.isFinished {
             streams[result.messageID] = nil
             cacheParsedMessage(
@@ -253,10 +256,17 @@ extension TranscriptController {
             stream.shownLength = result.textLength
             streams[result.messageID] = stream
         }
-        applyStreamRows(result)
+        let shownRowCount = applyStreamRows(result, previousShownRowCount: prevShownRowCount)
+        if !result.isFinished {
+            streams[result.messageID]?.shownRowCount = shownRowCount
+        }
+        if !oldBlocks.isEmpty || !oldMetrics.isEmpty {
+            Task.detached(priority: .utility) { withExtendedLifetime((oldBlocks, oldMetrics)) {} }
+        }
     }
 
-    private func applyStreamRows(_ result: TranscriptStreamWorker.Result) {
+    @discardableResult
+    func applyStreamRows(_ result: TranscriptStreamWorker.Result, previousShownRowCount: Int = 0) -> Int {
         let messageID = result.messageID
         let parts = messageID.split(separator: "|", maxSplits: 1)
         let parsedTurnID = parts.first.map(String.init) ?? ""
@@ -264,17 +274,30 @@ extension TranscriptController {
         let message = TranscriptMessage(kind: result.kind, turnID: parsedTurnID, ref: parsedRef)
         let firstID = message.parsedRowID(at: 0)
 
-        var existing: [Int] = []
+        let existingRange: Range<Int>?
         if let first = canvas.index(forItemID: firstID) {
-            var index = first
-            while index < canvas.items.count, let existingRow = row(at: index),
-                existingRow.sourceID == messageID, existingRow.role == message.role
+            let expectedEnd = first + previousShownRowCount
+            if previousShownRowCount > 0, expectedEnd <= canvas.items.count,
+                canvas.items[expectedEnd - 1].id == message.parsedRowID(at: previousShownRowCount - 1),
+                expectedEnd == canvas.items.count
+                    || row(at: expectedEnd)?.sourceID != messageID
+                    || row(at: expectedEnd)?.role != message.role
             {
-                existing.append(index)
-                index += 1
+                existingRange = first..<expectedEnd
+            } else {
+                var end = first
+                while end < canvas.items.count, let existingRow = row(at: end),
+                    existingRow.sourceID == messageID, existingRow.role == message.role
+                {
+                    end += 1
+                }
+                existingRange = first..<end
             }
+        } else {
+            existingRange = nil
         }
-        let turnID = existing.first.flatMap { row(at: $0)?.turnID } ?? (parsedTurnID.isEmpty ? nil : parsedTurnID)
+
+        let turnID = existingRange.flatMap { row(at: $0.lowerBound)?.turnID } ?? (parsedTurnID.isEmpty ? nil : parsedTurnID)
         let expectedRowCount =
             if result.blocks.isEmpty {
                 0
@@ -284,56 +307,85 @@ extension TranscriptController {
                 1
             }
         let laidOut = result.width == canvas.itemWidth && result.styleVersion == style.version ? result.rows : []
-        var heights: [String: CGFloat] = [:]
-        let sameCountAndIDs =
-            existing.count == expectedRowCount
-            && (existing.isEmpty || canvas.items[existing[existing.count - 1]].id == message.parsedRowID(at: existing.count - 1))
+        var prepared: [String: any DisplayPreparedItem] = [:]
+        prepared.reserveCapacity(laidOut.count)
 
-        var changedRows: [(Int, TranscriptRow)] = []
-        var replacementRows: [TranscriptRow] = []
-        if sameCountAndIDs, !existing.isEmpty {
+        let existingCount = existingRange?.count ?? 0
+        let isContiguousParsed =
+            if let existingRange, !existingRange.isEmpty {
+                canvas.items[existingRange.upperBound - 1].id == message.parsedRowID(at: existingCount - 1)
+            } else {
+                false
+            }
+
+        if let existingRange, existingCount == expectedRowCount, isContiguousParsed {
+            var changedRows: [(Int, TranscriptRow)] = []
             changedRows.reserveCapacity(result.rows.count)
-            for row in result.rows where row.index < existing.count {
+            for row in result.rows where row.index < existingCount {
                 let id = message.parsedRowID(at: row.index)
                 let rowMetrics = row.index < result.metrics.count ? result.metrics[row.index] : nil
                 let updated = TranscriptRow(
                     id: id, sourceID: messageID, kind: row.kind, messageID: message.messageID, role: message.role,
                     turnID: turnID, metrics: rowMetrics)
-                changedRows.append((existing[row.index], updated))
+                changedRows.append((existingRange.lowerBound + row.index, updated))
             }
+            for row in laidOut where row.index < existingCount {
+                prepared[message.parsedRowID(at: row.index)] = row.prepared
+            }
+            if !changedRows.isEmpty {
+                updateRows(changedRows, prepared: prepared)
+            }
+        } else if let existingRange, result.kind == .assistant, isContiguousParsed,
+            result.previousRowCount == existingCount
+        {
+            let firstChanged = result.rows.first?.index ?? expectedRowCount
+            let tailStart = min(existingCount, expectedRowCount, firstChanged)
+            var tailRows: [TranscriptRow] = []
+            tailRows.reserveCapacity(max(0, expectedRowCount - tailStart))
+            for index in tailStart..<expectedRowCount {
+                let kind: TranscriptRowKind = .markdownBlock(
+                    result.blocks[index], .of(index, in: result.blocks))
+                let rowMetrics = index < result.metrics.count ? result.metrics[index] : nil
+                tailRows.append(
+                    TranscriptRow(
+                        id: message.parsedRowID(at: index), sourceID: messageID, kind: kind,
+                        messageID: message.messageID, role: message.role, turnID: turnID, metrics: rowMetrics))
+            }
+            for row in laidOut where row.index >= tailStart && row.index < expectedRowCount {
+                let replacement = tailRows[row.index - tailStart]
+                if replacement.kind == row.kind {
+                    prepared[replacement.id] = row.prepared
+                }
+            }
+            replaceRows(
+                (existingRange.lowerBound + tailStart)..<existingRange.upperBound,
+                with: tailRows, prepared: prepared)
         } else {
             let kinds = TranscriptMessage.rowKinds(for: result.blocks, kind: result.kind)
-            replacementRows = kinds.enumerated().map { index, kind in
+            let replacementRows = kinds.enumerated().map { index, kind in
                 let rowMetrics = index < result.metrics.count ? result.metrics[index] : nil
                 return TranscriptRow(
                     id: message.parsedRowID(at: index), sourceID: messageID, kind: kind,
                     messageID: message.messageID, role: message.role, turnID: turnID, metrics: rowMetrics)
             }
-        }
-
-        if sameCountAndIDs, !existing.isEmpty {
-            for row in laidOut where row.index < existing.count {
-                let id = message.parsedRowID(at: row.index)
-                heights[id] = row.prepared.height
-            }
-            updateRows(changedRows, heights: heights)
-        } else {
             for row in laidOut where row.index < replacementRows.count && replacementRows[row.index].kind == row.kind {
-                heights[replacementRows[row.index].id] = row.prepared.height
+                prepared[replacementRows[row.index].id] = row.prepared
             }
-            if let first = existing.first, let last = existing.last {
-                replaceRows(first..<(last + 1), with: replacementRows, heights: heights)
+            if let existingRange {
+                replaceRows(existingRange, with: replacementRows, prepared: prepared)
             } else {
                 rebuildRows()
-                setHeights(heights)
+                setHeights(prepared.mapValues(\.size.height))
+                for row in laidOut where row.index < expectedRowCount {
+                    let id = message.parsedRowID(at: row.index)
+                    guard let rowIndex = canvas.index(forItemID: id), self.row(at: rowIndex)?.kind == row.kind else {
+                        continue
+                    }
+                    let key = canvas.currentKey(forItemAt: rowIndex)
+                    canvas.storePreparedItem(PreparedEntry(itemID: id, key: key, content: row.prepared))
+                }
             }
         }
-        for row in laidOut where row.index < expectedRowCount {
-            let id = message.parsedRowID(at: row.index)
-            guard let rowIndex = canvas.index(forItemID: id), self.row(at: rowIndex)?.kind == row.kind else { continue }
-            let key = canvas.currentKey(forItemAt: rowIndex)
-            let entry = PreparedEntry(itemID: id, key: key, content: row.prepared)
-            canvas.storePreparedItem(entry)
-        }
+        return expectedRowCount
     }
 }

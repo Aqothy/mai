@@ -31,6 +31,7 @@ actor TranscriptStreamWorker {
         let metrics: [TextMetrics]
         let width: CGFloat
         let styleVersion: Int
+        let previousRowCount: Int
         let rows: [Row]
     }
 
@@ -93,6 +94,6 @@ actor TranscriptStreamWorker {
         return Result(
             messageID: update.messageID, kind: update.kind, textLength: update.text.utf8.count,
             isFinished: update.isFinished, blocks: blocks, metrics: metrics, width: update.width,
-            styleVersion: update.style.version, rows: changed)
+            styleVersion: update.style.version, previousRowCount: previous.count, rows: changed)
     }
 }
