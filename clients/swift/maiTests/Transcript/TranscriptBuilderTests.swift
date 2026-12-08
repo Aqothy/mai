@@ -1,4 +1,4 @@
-import AquaDisplay
+@testable import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
@@ -138,7 +138,7 @@ struct TranscriptBuilderTests {
         host.size = CGSize(width: 600, height: 600)
         host.controller = controller
         controller.attach(host)
-        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(60))
 
         let userSource = "[ref]: https://example.com/ref\n\nSee [ref] and **bold**."
         let thoughtSource = "Reasoning with *emphasis* and `code`."

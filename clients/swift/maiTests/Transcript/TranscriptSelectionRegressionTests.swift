@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -136,7 +136,7 @@ struct TranscriptSelectionRegressionTests {
         }
         controller.setHeights(heights)
 
-        let maxRight = controller.canvas.itemFrame(forItemAt: 0).maxX
+        let maxRight = controller.canvas.layout.frame(forItemAt: 0).maxX
         let rects = controller.canvas.selectionRects(
             from: TextPosition(itemID: "c0", offset: wideCode.utf16.count),
             to: TextPosition(itemID: "p1", offset: 3),
@@ -208,12 +208,12 @@ struct TranscriptSelectionRegressionTests {
                 anchor: TextPosition(itemID: "a1", offset: 0),
                 focus: TextPosition(itemID: "a1", offset: 5)))
         controller.selectCurrentMessage()
-        #expect(controller.selectedText() == "Agent part one\nlet x = 1")
+        #expect(controller.selectedText() == "Agent part one\n\nlet x = 1")
         controller.selectAll()
-        #expect(controller.selectedText() == "User question\nAgent part one\nlet x = 1\nFollow up")
+        #expect(controller.selectedText() == "User question\n\nAgent part one\n\nlet x = 1\nFollow up")
         controller.setSelection(nil)
         controller.selectCurrentMessage()
-        #expect(controller.selectedText() == "User question\nAgent part one\nlet x = 1\nFollow up")
+        #expect(controller.selectedText() == "User question\n\nAgent part one\n\nlet x = 1\nFollow up")
     }
 
     private func laidOut(_ rows: [TranscriptRow], width: CGFloat = 320) -> TranscriptController {
@@ -259,8 +259,8 @@ struct TranscriptSelectionRegressionTests {
         let bands = rects.dropFirst().dropLast().map(\.rect)
         #expect(bands.allSatisfy { $0.minX == columnX && $0.maxX == right })
         #expect(bands.first?.minY == startCaret.maxY && bands.last?.maxY == endCaret.minY)
-        let actions = try #require(controller.canvas.layout.index(for: "actions"))
-        let actionsFrame = controller.canvas.itemFrame(forItemAt: actions)
+        let actions = try #require(controller.canvas.index(forItemID: "actions"))
+        let actionsFrame = controller.canvas.layout.frame(forItemAt: actions)
         #expect(bands.first?.maxY == actionsFrame.minY)
         #expect(bands.last?.minY == actionsFrame.maxY)
 
@@ -311,7 +311,7 @@ struct TranscriptSelectionRegressionTests {
             controller.frameDidTick()
             try await Task.sleep(for: .milliseconds(5))
             if controller.rows.contains(where: { $0.id == "t1|a1#0" }),
-                let idx = controller.canvas.layout.index(for: "t1|a1#0"),
+                let idx = controller.canvas.index(forItemID: "t1|a1#0"),
                 controller.canvas.selectableText(ofItemAt: idx)?.contains("delta") == true
             {
                 break
@@ -319,7 +319,7 @@ struct TranscriptSelectionRegressionTests {
         }
 
         let rowID = "t1|a1#0"
-        #expect(controller.canvas.layout.index(for: rowID) != nil)
+        #expect(controller.canvas.index(forItemID: rowID) != nil)
         // Select the earlier word "beta" (6..<10), not touching the growing tail.
         controller.setSelection(
             DisplaySelection(
@@ -337,7 +337,7 @@ struct TranscriptSelectionRegressionTests {
         for _ in 0..<40 {
             controller.frameDidTick()
             try await Task.sleep(for: .milliseconds(5))
-            if let idx = controller.canvas.layout.index(for: rowID),
+            if let idx = controller.canvas.index(forItemID: rowID),
                 controller.canvas.selectableText(ofItemAt: idx)?.contains("eta") == true
             {
                 break
@@ -347,13 +347,15 @@ struct TranscriptSelectionRegressionTests {
         #expect(host.selectedTextWillChangeCount == 0)
         #expect(host.selectedTextDidChangeCount == 0)
 
-        // Now select through the growing end of the streaming reply: it must grow and notify the host.
-        let idx = try #require(controller.canvas.layout.index(for: rowID))
+        // Now select through the growing end of the streaming reply: as in a text view or browser, the
+        // text streamed after it stays unselected and the host hears nothing.
+        let idx = try #require(controller.canvas.index(forItemID: rowID))
         let endLen = try #require(controller.canvas.selectableLength(ofItemAt: idx))
         controller.setSelection(
             DisplaySelection(
                 anchor: TextPosition(itemID: rowID, offset: 6),
                 focus: TextPosition(itemID: rowID, offset: endLen)))
+        let selectedToEnd = controller.selectedText()
         let delta2 = ThreadEvent(
             delivery: nil, entry: nil, kind: MaidThreadEventKind.text.rawValue,
             participant: nil, plan: nil, request: nil, resolved: nil,
@@ -364,10 +366,15 @@ struct TranscriptSelectionRegressionTests {
         for _ in 0..<40 {
             controller.frameDidTick()
             try await Task.sleep(for: .milliseconds(5))
-            if controller.selectedText().contains("theta") { break }
+            if let idx = controller.canvas.index(forItemID: rowID),
+                controller.canvas.selectableText(ofItemAt: idx)?.contains("theta") == true
+            {
+                break
+            }
         }
-        #expect(controller.selectedText().contains("theta"))
-        #expect(host.selectedTextWillChangeCount > 0)
-        #expect(host.selectedTextDidChangeCount == host.selectedTextWillChangeCount)
+        #expect(controller.canvas.selectableText(ofItemAt: idx)?.contains("theta") == true)
+        #expect(controller.selectedText() == selectedToEnd)
+        #expect(host.selectedTextWillChangeCount == 0)
+        #expect(host.selectedTextDidChangeCount == 0)
     }
 }

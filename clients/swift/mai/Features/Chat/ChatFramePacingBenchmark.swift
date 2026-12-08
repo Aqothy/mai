@@ -527,7 +527,7 @@ final class ChatBenchmarkModel {
                     let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
                     region.contentWidth > 5_000
                 {
-                    return controller.itemFrame(forItemAt: idx).minY
+                    return controller.layout.frame(forItemAt: idx).minY
                 }
             }
             return nil
@@ -540,7 +540,7 @@ final class ChatBenchmarkModel {
             for _ in 0..<20 {
                 let current = Self.longestLineItemIndex(in: controller) ?? index
                 Self.setContentOffsetY(
-                    min(max(minY, controller.itemFrame(forItemAt: current).minY - 60), maxY), on: scrollView)
+                    min(max(minY, controller.layout.frame(forItemAt: current).minY - 60), maxY), on: scrollView)
                 try? await Task.sleep(for: .milliseconds(50))
                 if let found = findWideBlockY() {
                     targetItemY = found

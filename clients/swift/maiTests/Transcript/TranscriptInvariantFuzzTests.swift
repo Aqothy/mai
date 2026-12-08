@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -226,7 +226,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
         for step in 0..<(150 * TranscriptFuzz.scale) {
             let following = controller.isFollowing
             let top = host.viewportTop
-            let place = controller.canvas.layout.readingPlace(atViewportTop: top)
+            let place = controller.canvas.readingPlace(atViewportTop: top)
             var isReaderMove = false
             let operation = rng.int(in: 0..<8)
             switch operation {
@@ -265,7 +265,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
             let context = "seed \(seed) step \(step) op \(operation)"
             let geometry = controller.canvas.layout
             #expect(controller.rows.count == geometry.count, "\(context) count")
-            #expect(controller.rows.indices.allSatisfy { geometry.index(for: controller.rows[$0].id) == $0 }, "\(context) index")
+            #expect(controller.rows.indices.allSatisfy { controller.canvas.index(forItemID: controller.rows[$0].id) == $0 }, "\(context) index")
             #expect(host.documentHeight == geometry.totalHeight, "\(context) document height")
             guard let viewport = host.viewport else { continue }
             let endTop = controller.canvas.endTop(viewport)
@@ -273,7 +273,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
             if !isReaderMove {
                 if following {
                     #expect(newTop == endTop, "\(context): a following reader left the end (\(newTop) vs \(endTop))")
-                } else if let place, let index = geometry.index(for: place.anchorID) {
+                } else if let place, let index = controller.canvas.index(forItemID: place.anchorID) {
                     let frame = geometry.frame(forItemAt: index)
                     let expected = min(max(0, frame.minY + min(place.offsetIntoItem, frame.height)), endTop)
                     #expect(abs(newTop - expected) < 0.001, "\(context): anchor \(place.anchorID) moved \(newTop) vs \(expected)")

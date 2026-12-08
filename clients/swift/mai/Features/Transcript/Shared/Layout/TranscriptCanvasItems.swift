@@ -120,6 +120,12 @@ nonisolated extension TranscriptRow: DisplayItem, SelectableDisplayItem, Accessi
         return RowSelectableText.string(for: kind, style: transcriptStyle(from: context))
     }
 
+    var copyBreak: CopyBreak { RowSelectableText.copyBreak(for: kind) }
+
+    func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
+        RowSelectableText.copiedText(for: kind, range, of: text, style: transcriptStyle(from: context))
+    }
+
     func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
         switch kind {
         case .turnHeader(let header):

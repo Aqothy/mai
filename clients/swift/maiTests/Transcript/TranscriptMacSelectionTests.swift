@@ -1,7 +1,7 @@
 #if os(macOS)
     import AppKit
-    import AquaDisplay
-    import AquaText
+    @testable import AquaDisplay
+    @testable import AquaText
     import CoreGraphics
     import Foundation
     import Testing
@@ -64,7 +64,7 @@
                 let selectable = entry.content as? any SelectablePreparedItem,
                 let segment = selectable.textSegments.first, let line = segment.layout.lines.first
             else { return .zero }
-            let frame = controller.canvas.itemFrame(forItemAt: index)
+            let frame = controller.canvas.layout.frame(forItemAt: index)
             let documentPoint = NSPoint(
                 x: frame.minX + segment.origin.x + line.x + line.width * fraction,
                 y: frame.minY + segment.origin.y + line.top + line.height / 2)
@@ -93,7 +93,7 @@
                     event(.leftMouseDragged, fixture.window, at: end), event(.leftMouseUp, fixture.window, at: end),
                 ])
             let text = fixture.controller.selectedText()
-            #expect(text.contains("two three\nBeta"))
+            #expect(text.contains("two three\n\nBeta"))
             #expect(fixture.controller.canvas.selectedRange(inItemAt: 0) != nil)
             #expect(fixture.controller.canvas.selectedRange(inItemAt: 1) != nil)
         }
@@ -179,7 +179,7 @@
             fixture.document.layoutSubtreeIfNeeded()
 
             let chromePoint = fixture.document.convert(
-                NSPoint(x: 100, y: fixture.controller.canvas.itemFrame(forItemAt: 1).minY + 15), to: nil)
+                NSPoint(x: 100, y: fixture.controller.canvas.layout.frame(forItemAt: 1).minY + 15), to: nil)
             let chromeMenu = fixture.document.menu(for: event(.rightMouseDown, fixture.window, at: chromePoint))
             #expect(chromeMenu == nil)
             #expect(fixture.controller.selection == nil)

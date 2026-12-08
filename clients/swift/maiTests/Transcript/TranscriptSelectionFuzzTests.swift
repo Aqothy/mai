@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -136,7 +136,8 @@ struct TranscriptSelectionFuzzTests {
                 controller.setSelection(DisplaySelection(anchor: a, focus: b))
                 let (low, high) = (min(global(a), global(b)), max(global(a), global(b)))
                 let expected = String(decoding: modelUTF16[low..<high], as: UTF16.self)
-                #expect(controller.selectedText() == expected, "\(context) step \(step): copy")
+                let (first, last) = global(a) <= global(b) ? (a, b) : (b, a)
+                #expect(controller.canvas.text(from: first, to: last) == expected, "\(context) step \(step): text")
                 #expect(controller.canvas.offset(from: a, to: b) == global(b) - global(a), "\(context) step \(step): offset")
                 if let moved = controller.canvas.position(from: a, offset: global(b) - global(a)) {
                     #expect(global(moved) == global(b), "\(context) step \(step): position(from:offset:)")
@@ -144,7 +145,7 @@ struct TranscriptSelectionFuzzTests {
                 let charRange = controller.canvas.characterRange(around: a)
                 let wordRange = controller.canvas.wordRange(around: a)
                 for (isChar, range) in [(false, wordRange), (true, charRange)] {
-                    guard let range, let index = controller.canvas.layout.index(for: a.itemID),
+                    guard let range, let index = controller.canvas.index(forItemID: a.itemID),
                         let rowText = controller.canvas.selectableText(ofItemAt: index)
                     else { continue }
                     let ns = rowText as NSString
@@ -172,7 +173,7 @@ struct TranscriptSelectionFuzzTests {
                 let y = CGFloat(rng.int(in: 0..<max(1, Int(controller.canvas.layout.totalHeight))))
                 let x = CGFloat(rng.int(in: -20..<Int(controller.columnWidth) + 40))
                 guard let position = controller.canvas.textPosition(atDocumentPoint: CGPoint(x: x, y: y)),
-                    let index = controller.canvas.layout.index(for: position.itemID),
+                    let index = controller.canvas.index(forItemID: position.itemID),
                     let rowText = controller.canvas.selectableText(ofItemAt: index)
                 else { continue }
                 let ns = rowText as NSString

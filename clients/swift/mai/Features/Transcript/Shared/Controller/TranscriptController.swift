@@ -35,6 +35,7 @@ final class TranscriptController {
     var hasOlderTurns = false
     var requestedOlderBefore: String?
     let streamWorker = TranscriptStreamWorker()
+    var openStarted = ContinuousClock.now
 
     init(configuration: DisplayConfiguration = TranscriptController.defaultConfiguration) {
         let initialStyle = TranscriptStyle.current()
@@ -80,9 +81,9 @@ final class TranscriptController {
         canvas.onDetach = { [weak self] saved in
             self?.persistOnDetach(savedPlace: saved)
         }
-        canvas.isInitialAlignmentBlocked = { [weak self] in
-            guard let self, let saved = self.canvas.pendingRestorePlace,
-                self.canvas.layout.index(for: saved.anchorID) == nil,
+        canvas.isInitialAlignmentBlocked = { [weak self] pendingRestore in
+            guard let self, let saved = pendingRestore,
+                self.canvas.index(forItemID: saved.anchorID) == nil,
                 let stream = self.streams[saved.groupID]
             else { return false }
             return stream.shownLength < stream.currentText.utf8.count
@@ -91,13 +92,13 @@ final class TranscriptController {
             canvas.onDidShow = { [weak self] in
                 ChatBenchmarkAutoRun.isNativeGeometryWarm = true
                 ChatBenchmarkAutoRun.isInitialAlignmentComplete = true
-                if let openStarted = self?.canvas.openStarted {
+                if let openStarted = self?.openStarted {
                     let elapsed = openStarted.duration(to: .now)
                     let ms = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
                     ChatBenchmarkAutoRun.trace("transcript shown ms=\(ms)")
                 }
             }
-            canvas.onWarm = {
+            canvas.onVisibleItemsReady = {
                 if !ChatBenchmarkAutoRun.isTranscriptWarm {
                     ChatBenchmarkAutoRun.noteTranscriptWarm()
                 }
@@ -186,14 +187,11 @@ final class TranscriptController {
         canvas.setSizes(heights.mapValues { CGSize(width: width, height: $0) })
     }
 
-    func replaceRows(
-        _ range: Range<Int>, with replacement: [TranscriptRow], heights: [String: CGFloat] = [:],
-        shouldSchedule: Bool = true
-    ) {
+    func replaceRows(_ range: Range<Int>, with replacement: [TranscriptRow], heights: [String: CGFloat] = [:]) {
         let width = columnWidth
         canvas.replaceItems(
             range, with: replacement.map(Self.canvasItem(for:)),
-            sizes: heights.mapValues { CGSize(width: width, height: $0) }, shouldSchedule: shouldSchedule)
+            sizes: heights.mapValues { CGSize(width: width, height: $0) })
     }
 
     func updateRows(_ updates: [(index: Int, row: TranscriptRow)], heights: [String: CGFloat]) {
@@ -210,7 +208,7 @@ final class TranscriptController {
     // MARK: Chat actions & queries
 
     func handleTap(itemID: String) -> Bool {
-        guard let index = canvas.layout.index(for: itemID),
+        guard let index = canvas.index(forItemID: itemID),
             let row = row(at: index),
             case .turnHeader(let header) = row.kind, !header.isRunning
         else { return false }
@@ -220,7 +218,7 @@ final class TranscriptController {
 
     func expandableTurn(atDocumentPoint point: CGPoint) -> String? {
         guard let hit = canvas.itemID(atDocumentPoint: point),
-            let index = canvas.layout.index(for: hit.id),
+            let index = canvas.index(forItemID: hit.id),
             let row = row(at: index),
             case .turnHeader(let header) = row.kind, !header.isRunning
         else { return nil }

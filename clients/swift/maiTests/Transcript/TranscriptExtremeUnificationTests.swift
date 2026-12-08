@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -282,7 +282,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.textInputView)
             let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.textInputView)
             #expect(scrollView.hitTest(onBar, with: nil) === scroller)
-            let intro = controller.canvas.itemFrame(forItemAt: 0)
+            let intro = controller.canvas.layout.frame(forItemAt: 0)
             #expect(intro.minY + intro.height <= scroller.frame.minY)
             let inIntro = scrollView.convert(
                 CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.textInputView)

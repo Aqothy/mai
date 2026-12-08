@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -253,7 +253,7 @@ struct TranscriptControllerScrollTests {
             RowLayoutBuilder.entry(
                 rowID: tail.id, kind: tail.kind, key: controller.canvas.currentKey(forItemAt: 2),
                 style: controller.style))
-        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(-5))
+        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(-5))
         controller.canvas.alignInitialIfPossible()
         #expect(!controller.isAwaitingInitialEnd)
         host.readerScroll(toTop: 0)
@@ -713,7 +713,7 @@ struct TranscriptControllerScrollTests {
         controller.start(store: store, threadID: detail.id)
         // A loaded test run can take longer than the 1 s readiness timeout,
         // which lands on the end; push it out so only the stream decides.
-        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(60))
 
         for (index, row) in controller.rows.enumerated() where row.sourceID != messageID {
             controller.canvas.storePreparedItem(
@@ -891,8 +891,8 @@ struct TranscriptControllerScrollTests {
         #expect(second.canvas.layout.totalHeight == 357)
 
         second.replaceRows(0..<1, with: parsedRows, heights: [:])
-        #expect(second.canvas.itemFrame(forItemAt: 0).height == 123)
-        #expect(second.canvas.itemFrame(forItemAt: 1).height == 234)
+        #expect(second.canvas.layout.frame(forItemAt: 0).height == 123)
+        #expect(second.canvas.layout.frame(forItemAt: 1).height == 234)
 
         let third = TranscriptController(configuration: TranscriptController.testingConfiguration)
         third.canvas.seedMeasuredSizes(snapshot)
@@ -909,7 +909,7 @@ struct TranscriptControllerScrollTests {
                 .paragraph([MarkdownInline(text: String(repeating: "Expanded content ", count: 80))]), .single))
         first.replaceRows(0..<1, with: [replacedRow], heights: [:])
         #expect(first.snapshotMeasuredHeights()?.itemSizes[parsedRows[0].id] == nil)
-        #expect(first.canvas.itemFrame(forItemAt: 0).height != 123)
+        #expect(first.canvas.layout.frame(forItemAt: 0).height != 123)
     }
 
     @Test func detachSavesMeasuredHeightsOffMainAndCancelsStaleSnapshots() async throws {

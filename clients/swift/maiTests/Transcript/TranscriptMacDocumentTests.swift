@@ -1,7 +1,7 @@
 #if os(macOS)
     import AppKit
-    import AquaDisplay
-    import AquaText
+    @testable import AquaDisplay
+    @testable import AquaText
     import CoreGraphics
     import Foundation
     import Testing
@@ -124,10 +124,10 @@
             defer { fixture.close() }
             let rows = ["reply", "working", "end"].map { TranscriptRow(id: $0, kind: .notice(title: $0, text: nil)) }
             fixture.controller.setRows(rows, measuredHeights: ["reply": 600, "working": 20, "end": 1])
-            let workingY = fixture.controller.canvas.itemFrame(forItemAt: 1).minY - fixture.clip.bounds.minY
+            let workingY = fixture.controller.canvas.layout.frame(forItemAt: 1).minY - fixture.clip.bounds.minY
             for height in [CGFloat(630), 950, 780, 1100] {
                 fixture.controller.setHeights(["reply": height])
-                #expect(fixture.controller.canvas.itemFrame(forItemAt: 1).minY - fixture.clip.bounds.minY == workingY)
+                #expect(fixture.controller.canvas.layout.frame(forItemAt: 1).minY - fixture.clip.bounds.minY == workingY)
                 #expect(fixture.clip.bounds.maxY == fixture.document.frame.maxY)
             }
         }

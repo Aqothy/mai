@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import Foundation
 import Testing
@@ -53,7 +53,7 @@ struct TranscriptSelectionTests {
         controller.setSelection(
             DisplaySelection(
                 anchor: TextPosition(itemID: "t|a#0", offset: 6), focus: TextPosition(itemID: "t|a#2", offset: 10)))
-        #expect(controller.selectedText() == "paragraph.\nlet x = 1\nprint(x)\nName\tValue")
+        #expect(controller.selectedText() == "paragraph.\n\nlet x = 1\nprint(x)\nName\tValue")
         #expect(controller.canvas.selectedRange(inItemAt: 1) == 6..<16)
         #expect(controller.canvas.selectedRange(inItemAt: 2) == 0..<18)
         #expect(controller.canvas.selectedRange(inItemAt: 3) == 0..<10)
@@ -65,13 +65,13 @@ struct TranscriptSelectionTests {
         controller.setSelection(
             DisplaySelection(
                 anchor: TextPosition(itemID: "t|a#2", offset: 10), focus: TextPosition(itemID: "t|a#0", offset: 6)))
-        #expect(controller.selectedText() == "paragraph.\nlet x = 1\nprint(x)\nName\tValue")
+        #expect(controller.selectedText() == "paragraph.\n\nlet x = 1\nprint(x)\nName\tValue")
     }
 
     @Test func selectAllSpansEverySelectableRowAndSkipsChrome() {
         let controller = make()
         controller.selectAll()
-        #expect(controller.selectedText().hasPrefix("Hello there\nFirst paragraph."))
+        #expect(controller.selectedText().hasPrefix("Hello there\n\nFirst paragraph."))
         #expect(controller.selectedText().hasSuffix("Name\tValue\na\t1"))
     }
 

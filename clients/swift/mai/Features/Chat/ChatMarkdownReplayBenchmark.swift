@@ -240,18 +240,16 @@
                 emit("chat-5mb-200-live-events", ms: ms, extra: ["msPerEvent": ms / 200.0])
             }
 
-            // 6. 50 replaceItems splices on 10,000 rows (ReadingPlace COW check).
+            // 6. 50 replaceItems splices on 10,000 rows (reading-place capture per splice).
             do {
-                var layout = ListLayout()
-                let ids = (0..<10_000).map { "r-\($0)" }
-                layout.replace(ids: ids, groups: ids) { _ in CGSize(width: 600, height: 40) }
+                let canvas = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+                let rows = (0..<10_000).map { TextItem(id: "r-\($0)", text: "") }
+                canvas.setItems(
+                    rows, measuredSizes: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, CGSize(width: 600, height: 40)) }))
                 let start = ContinuousClock.now
                 for i in 0..<50 {
-                    let range = 9_900..<9_901
-                    let place = layout.readingPlace(atViewportTop: 20_000, replacingRange: range)
-                    layout.replaceItems(
-                        range, ids: ["s-\(i)"], groups: ["s-\(i)"], sizes: [CGSize(width: 600, height: 42)])
-                    _ = place.flatMap(layout.offset(for:))
+                    let row = TextItem(id: "s-\(i)", text: "")
+                    canvas.replaceItems(9_900..<9_901, with: [row], sizes: [row.id: CGSize(width: 600, height: 42)])
                 }
                 let ms = milliseconds(start.duration(to: .now))
                 emit("geometry-10k-50-splices", ms: ms)

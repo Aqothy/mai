@@ -1,7 +1,7 @@
 #if os(macOS)
     import AppKit
-    import AquaDisplay
-    import AquaText
+    @testable import AquaDisplay
+    @testable import AquaText
     import CoreGraphics
     import Foundation
     import Testing

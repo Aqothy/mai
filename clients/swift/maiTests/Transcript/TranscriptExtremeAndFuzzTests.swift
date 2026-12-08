@@ -1,5 +1,5 @@
-import AquaDisplay
-import AquaText
+@testable import AquaDisplay
+@testable import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
@@ -222,7 +222,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         host.size = CGSize(width: 600, height: 400)
         host.controller = controller
         controller.attach(host)
-        controller.canvas.openStarted = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(60))
 
         let pending = TranscriptMessage(kind: .assistant, turnID: "t1", ref: "big").pendingRow(source: source)
         controller.setRows([pending])
@@ -294,79 +294,6 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(elapsed < .milliseconds(400), "200 live tool updates on 5 MB chat took \(elapsed)")
     }
 
-    // MARK: 6. LegendList-Style Geometry & ReadingPlace Invariant Fuzzer
-
-    @Test func geometryAndReadingPlaceInvariantFuzzer() {
-        var rng = FuzzRNG(seed: 0x1E6E_D115_7000_0001)
-        var geometry = ListLayout()
-        var modelIDs: [String] = []
-        var modelSources: [String] = []
-        var modelHeights: [CGFloat] = []
-        var nextID = 0
-
-        func makeID() -> String {
-            nextID += 1
-            return "r\(nextID)"
-        }
-
-        for i in 0..<60 {
-            let id = makeID()
-            modelIDs.append(id)
-            modelSources.append("src-\(i / 3)")
-            modelHeights.append(CGFloat(rng.int(in: 12..<240)))
-        }
-        geometry.replace(ids: modelIDs, groups: modelSources) { CGSize(width: 400, height: modelHeights[$0]) }
-
-        for step in 0..<400 {
-            let op = rng.int(in: 0..<3)
-            if op == 0, !modelIDs.isEmpty {
-                var updates: [String: CGFloat] = [:]
-                for _ in 0..<rng.int(in: 1..<6) {
-                    let idx = rng.int(in: 0..<modelIDs.count)
-                    let h = CGFloat(rng.int(in: 1..<500))
-                    modelHeights[idx] = h
-                    updates[modelIDs[idx]] = h
-                }
-                let anchorTop = CGFloat(rng.int(in: 0..<max(1, Int(geometry.totalHeight))))
-                let place = geometry.readingPlace(atViewportTop: anchorTop, includeFallbacks: false)
-                geometry.setHeights(updates)
-                if let place, let resolved = geometry.offset(for: place),
-                    let anchorIdx = geometry.index(for: place.anchorID)
-                {
-                    let expected = geometry.offset(at: anchorIdx) + min(place.offsetIntoItem, geometry.height(at: anchorIdx))
-                    #expect(resolved == expected, "step \(step) height anchor drift")
-                }
-            } else {
-                let start = modelIDs.isEmpty ? 0 : rng.int(in: 0..<(modelIDs.count + 1))
-                let maxRemove = min(6, modelIDs.count - start)
-                let removeCount = maxRemove > 0 ? rng.int(in: 0..<(maxRemove + 1)) : 0
-                let addCount = rng.int(in: 0..<6)
-                let range = start..<(start + removeCount)
-                let source = "src-\(rng.int(in: 0..<30))"
-                let newIDs = (0..<addCount).map { _ in makeID() }
-                let newSources = Array(repeating: source, count: addCount)
-                let newHeights = (0..<addCount).map { _ in CGFloat(rng.int(in: 1..<400)) }
-
-                let anchorTop = geometry.totalHeight > 0 ? CGFloat(rng.int(in: 0..<Int(geometry.totalHeight))) : 0
-                let fastPlace = geometry.readingPlace(atViewportTop: anchorTop, replacingRange: range)
-                let fullPlace = geometry.readingPlace(atViewportTop: anchorTop, includeFallbacks: true)
-
-                modelIDs.replaceSubrange(range, with: newIDs)
-                modelSources.replaceSubrange(range, with: newSources)
-                modelHeights.replaceSubrange(range, with: newHeights)
-                geometry.replaceItems(
-                    range, ids: newIDs, groups: newSources,
-                    sizes: newHeights.map { CGSize(width: 400, height: $0) })
-
-                #expect(
-                    fastPlace.flatMap(geometry.offset(for:)) == fullPlace.flatMap(geometry.offset(for:)),
-                    "step \(step) fast vs full ReadingPlace mismatch")
-            }
-
-            verifyGeometryInvariants(geometry, ids: modelIDs, heights: modelHeights, step: step)
-        }
-    }
-
     // MARK: Structural Invariant Oracles
 
     private func verifyTextLayoutInvariants(
@@ -419,24 +346,6 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(rects.allSatisfy { $0.minX.isFinite && $0.minY.isFinite && $0.width >= 0 && $0.height >= 0 })
     }
 
-    private func verifyGeometryInvariants(
-        _ geometry: ListLayout, ids: [String], heights: [CGFloat], step: Int
-    ) {
-        #expect(geometry.count == ids.count, "step \(step) count")
-        var running: CGFloat = 0
-        for i in 0..<ids.count {
-            #expect(geometry.offset(at: i) == running, "step \(step) offset[\(i)]")
-            #expect(geometry.height(at: i) == heights[i], "step \(step) height[\(i)]")
-            #expect(geometry.index(for: ids[i]) == i, "step \(step) index[\(ids[i])]")
-            #expect(geometry.index(at: running) == i, "step \(step) index(at: \(running))")
-            if heights[i] > 1 {
-                #expect(geometry.index(at: running + heights[i] - 0.5) == i, "step \(step) end-of-row lookup")
-            }
-            running += heights[i]
-        }
-        #expect(geometry.totalHeight == running, "step \(step) totalHeight")
-    }
-
     // MARK: Adversarial Review Regression Tests
 
     @Test func unchunkedUserAndThoughtSelectableTextMatchesLaidOutText() async {
@@ -460,14 +369,14 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
             id: "t|m#0", sourceID: "t|m", kind: .markdownBlock(block, .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.setRows([initialRow], measuredHeights: ["t|m#0": 18_000])
-        #expect(controller.canvas.itemFrame(forItemAt: 0).height == 18_000)
+        #expect(controller.canvas.layout.frame(forItemAt: 0).height == 18_000)
 
         let shortRow = TranscriptRow(
             id: "t|m#0", sourceID: "t|m",
             kind: .markdownBlock(.paragraph([MarkdownInline(text: "short")]), .single),
             messageID: "t|m", role: .assistant, turnID: "t")
         controller.replaceRows(0..<1, with: [shortRow], heights: [:])
-        #expect(controller.canvas.itemFrame(forItemAt: 0).height < 5_000)
+        #expect(controller.canvas.layout.frame(forItemAt: 0).height < 5_000)
     }
 
     @MainActor @Test func parsedMessageEvictionRetainsMessagesVisibleViaLaterBlock() {

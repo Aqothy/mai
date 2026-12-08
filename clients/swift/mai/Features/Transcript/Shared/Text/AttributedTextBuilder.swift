@@ -1,3 +1,4 @@
+import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
@@ -193,7 +194,9 @@ nonisolated struct AttributedTextBuilder {
         taskMarker: MarkdownParagraphDecoration.TaskMarker? = nil
     ) {
         let isFirst = text.length == 0
-        if !isFirst { text.append("\n", font: lastFont ?? style.font(.body), style: TextRunStyle()) }
+        if !isFirst {
+            text.append("\n", font: lastFont ?? style.font(.body), style: TextRunStyle())
+        }
         let paragraphIndex = text.paragraphs.count
         text.paragraphs.append(
             StyledParagraph(

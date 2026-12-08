@@ -1,4 +1,4 @@
-import AquaDisplay
+@testable import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
@@ -119,7 +119,7 @@ struct TranscriptRowRegressionTests {
             try await Task.sleep(for: .milliseconds(5))
             if controller.rows.contains(where: { row in
                 if case .thought = row.kind,
-                    let idx = controller.canvas.layout.index(for: row.id),
+                    let idx = controller.canvas.index(forItemID: row.id),
                     controller.canvas.selectableText(ofItemAt: idx)?.contains("keeps streaming") == true
                 {
                     return true
