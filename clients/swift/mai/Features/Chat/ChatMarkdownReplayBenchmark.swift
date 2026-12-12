@@ -272,7 +272,6 @@
                 }
                 return times.sorted()[2]
             }
-            let key = LayoutKey(contentVersion: 0, width: 728, themeVersion: style.version)
             func layout(_ kind: TranscriptRowKind) -> TranscriptPreparedRow {
                 RowLayoutBuilder.prepare(kind, width: 728, style: style)
             }
@@ -315,8 +314,11 @@
                 let quarter = String(repeating: #"{"k":"value","n":12345},"#, count: 262_144 / 24)
                 let rows = (0..<12).map { TranscriptRow(id: "c\($0)", kind: .markdownBlock(.code(language: "json", code: quarter), .single)) }
                 controller.setRows(rows, measuredHeights: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, CGFloat(2_000)) }))
-                for row in rows {
-                    controller.canvas.storePreparedItem(RowLayoutBuilder.entry(rowID: row.id, kind: row.kind, key: key, style: style))
+                for (index, row) in rows.enumerated() {
+                    controller.canvas.storePreparedItem(
+                        PreparedEntry(
+                            itemID: row.id, key: controller.canvas.currentKey(forItemAt: index),
+                            content: layout(row.kind)))
                 }
                 let kept = controller.canvas.preparedRetainedBytes
                 emit("offscreen-12x256kb-lines", 0, ["keptLayouts": controller.canvas.preparedCount, "keptMB": Double(kept) / 1_048_576])
@@ -327,23 +329,20 @@
             do {
                 let lines = (0..<25_000).map { "let value\($0) = compute(\($0)) // ok" }
                 var previous: CodeLayout?
-                var streamed: [PreparedEntry] = []
-                for (version, count) in [24_850, 24_900, 24_950, 25_000].enumerated() {
+                var streamed: [TranscriptPreparedRow] = []
+                for count in [24_850, 24_900, 24_950, 25_000] {
                     let code = lines[..<count].joined(separator: "\n")
                     let code2 = CodeLayout.make(
                         code: code, language: "swift", colors: nil, width: 728, style: style, previous: previous)
                     previous = code2
-                    let prepared = TranscriptPreparedRow(
-                        size: code2.size, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size)))
                     streamed.append(
-                        PreparedEntry(
-                            itemID: "s", key: LayoutKey(contentVersion: version, width: 728, themeVersion: style.version),
-                            content: prepared))
+                        TranscriptPreparedRow(
+                            size: code2.size, content: .code(code2, frame: CGRect(origin: .zero, size: code2.size))))
                 }
                 var times: [Double] = []
                 for idx in 1..<streamed.count {
                     let start = ContinuousClock.now
-                    _ = streamed[idx].content.unchangedHeight(from: streamed[idx - 1].content)
+                    _ = streamed[idx].unchangedHeight(from: streamed[idx - 1])
                     times.append(milliseconds(start.duration(to: .now)))
                 }
                 emit("stream-25k-line-row-show-main", times.sorted()[1], [:])
@@ -378,13 +377,14 @@
 
             // Giant unsplit blocks: worker layout ms, retainedBytes, and a11y query time.
             func measureGiant(_ name: String, row: TranscriptRow) {
-                var built: PreparedEntry?
-                let layoutMs = median {
-                    built = RowLayoutBuilder.entry(rowID: row.id, kind: row.kind, key: key, style: style)
-                }
+                var built: TranscriptPreparedRow?
+                let layoutMs = median { built = layout(row.kind) }
                 let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
-                controller.setRows([row], measuredHeights: [row.id: built?.height ?? 1_000])
-                if let built { controller.canvas.storePreparedItem(built) }
+                controller.setRows([row], measuredHeights: [row.id: built?.size.height ?? 1_000])
+                if let built {
+                    controller.canvas.storePreparedItem(
+                        PreparedEntry(itemID: row.id, key: controller.canvas.currentKey(forItemAt: 0), content: built))
+                }
                 var a11yCount = 0
                 let a11yMs = median {
                     a11yCount = controller.canvas.accessibleItems(in: CGRect(x: 0, y: 0, width: 600, height: 900)).count
@@ -392,7 +392,7 @@
                 emit(
                     name, layoutMs,
                     [
-                        "retainedMB": Double(built?.content.retainedBytes ?? 0) / 1_048_576,
+                        "retainedMB": Double(built?.retainedBytes ?? 0) / 1_048_576,
                         "a11yMilliseconds": a11yMs,
                         "a11yRows": a11yCount,
                     ])

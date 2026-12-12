@@ -73,14 +73,10 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         // 100 KB single minified JSON line inside a code block.
         let unit = #"{"id":12345,"name":"transcript-engine","ok":true},"#
         let longLine = "[" + String(repeating: unit, count: 100_000 / unit.utf8.count) + "]"
-        let key = LayoutKey(contentVersion: 0, width: 700, themeVersion: style.version)
-        let entry = await Task.detached {
-            RowLayoutBuilder.entry(
-                rowID: "wide-code",
-                kind: .markdownBlock(.code(language: "json", code: longLine), .single),
-                key: key, style: style)
+        let prepared = await Task.detached {
+            RowLayoutBuilder.prepare(.markdownBlock(.code(language: "json", code: longLine), .single), width: 700, style: style)
         }.value
-        guard let wide = (entry.content as? TranscriptPreparedRow)?.scrollableRegion else {
+        guard let wide = prepared.scrollableRegion else {
             Issue.record("expected wideBody for 100 KB single code line")
             return
         }
@@ -89,7 +85,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let appearance = DisplayAppearance.resolveForTests
         let bounds = wide.content.paintedBounds(in: CGSize(width: wide.contentWidth, height: wide.frame.height))
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
-        let tiles = DisplayRasterizer.tileFrames(in: bounds).filter { $0.intersects(drawRect) }
+        let tiles = DisplayItemLayer.bandFrames(in: bounds).filter { $0.intersects(drawRect) }
         #expect((2...4).contains(tiles.count))
         for tile in tiles {
             #expect(tile.width <= DisplayRasterizer.tileSize.width)
@@ -179,7 +175,6 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
 
     @MainActor @Test func wideCodeBlocksAndProseStayCompactWithoutEviction() async {
         let style = TranscriptStyle.current()
-        let key = LayoutKey(contentVersion: 0, width: 600, themeVersion: style.version)
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
 
         let chunk = (0..<200).map { "let line\($0) = " + String(repeating: "x", count: 160) }.joined(separator: "\n")
@@ -191,9 +186,12 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         controller.setRows(wideRows)
         let codeLayouts = await Task.detached {
-            wideRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
+            wideRows.map { RowLayoutBuilder.prepare($0.kind, width: 600, style: style) }
         }.value
-        for layout in codeLayouts { controller.canvas.storePreparedItem(layout) }
+        for (index, layout) in codeLayouts.enumerated() {
+            controller.canvas.storePreparedItem(
+                PreparedEntry(itemID: wideRows[index].id, key: controller.canvas.currentKey(forItemAt: index), content: layout))
+        }
         #expect(controller.canvas.preparedRetainedBytes < 1_024_000)
 
         let proseController = TranscriptController(configuration: TranscriptController.testingConfiguration)
@@ -206,9 +204,13 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         }
         proseController.setRows(proseRows)
         let proseLayouts = await Task.detached {
-            proseRows.map { RowLayoutBuilder.entry(rowID: $0.id, kind: $0.kind, key: key, style: style) }
+            proseRows.map { RowLayoutBuilder.prepare($0.kind, width: 600, style: style) }
         }.value
-        for layout in proseLayouts { proseController.canvas.storePreparedItem(layout) }
+        for (index, layout) in proseLayouts.enumerated() {
+            proseController.canvas.storePreparedItem(
+                PreparedEntry(
+                    itemID: proseRows[index].id, key: proseController.canvas.currentKey(forItemAt: index), content: layout))
+        }
         #expect(proseController.canvas.preparedCount == 40)
         #expect(proseController.canvas.preparedRetainedBytes < 4 << 20)
     }

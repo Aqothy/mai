@@ -144,7 +144,7 @@
                 #expect(fixture.document.frame.width == fixture.scroll.contentSize.width)
                 #expect(
                     fixture.controller.columnWidth
-                        == fixture.controller.canvas.itemConstraint(forViewportWidth: fixture.scroll.contentSize.width)
+                        == fixture.controller.canvas.layout.constraint(forViewportWidth: fixture.scroll.contentSize.width)
                         .width)
             }
             fixture.clip.setBoundsOrigin(NSPoint(x: 40, y: 120))

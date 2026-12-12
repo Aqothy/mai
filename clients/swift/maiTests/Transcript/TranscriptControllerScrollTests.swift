@@ -244,8 +244,10 @@ struct TranscriptControllerScrollTests {
         let giantMessage = TranscriptMessage(kind: .assistant, turnID: "t", ref: "giant")
         let smallPending = smallMessage.pendingRow(source: "Short reply paragraph.")
         let giantPending = giantMessage.pendingRow(source: String(repeating: "word ", count: 30_000))
+        // Taller than the viewport once its prepared size applies, so scrolling to the top leaves the bottom.
+        let tailText = String(repeating: "End of the thread. ", count: 200)
         let tail = TranscriptRow(
-            id: "tail", sourceID: "tail", kind: .userMessage([.paragraph([MarkdownInline(text: "End")])]))
+            id: "tail", sourceID: "tail", kind: .userMessage([.paragraph([MarkdownInline(text: tailText)])]))
         controller.setRows(
             [smallPending, giantPending, tail],
             measuredHeights: [smallPending.id: 40, giantPending.id: 100, "tail": 400])
@@ -293,11 +295,10 @@ struct TranscriptControllerScrollTests {
         let row = TranscriptRow(
             id: "p0", sourceID: "m0",
             kind: .markdownBlock(.paragraph([MarkdownInline(text: longText)]), .single))
-        let initialEntry = RowLayoutBuilder.entry(
-            rowID: row.id, kind: row.kind,
-            key: LayoutKey(contentVersion: 0, width: controller.columnWidth, themeVersion: controller.style.version),
-            style: controller.style)
-        controller.setRows([row], measuredHeights: [row.id: initialEntry.height])
+        let initialRow = RowLayoutBuilder.prepare(row.kind, width: controller.columnWidth, style: controller.style)
+        controller.setRows([row], measuredHeights: [row.id: initialRow.size.height])
+        let initialEntry = PreparedEntry(
+            itemID: row.id, key: controller.canvas.currentKey(forItemAt: 0), content: initialRow)
         controller.canvas.storePreparedItem(initialEntry)
         controller.canvas.alignInitialIfPossible()
         #expect(!controller.isAwaitingInitialEnd)
@@ -310,7 +311,7 @@ struct TranscriptControllerScrollTests {
 
         host.resize(to: CGSize(width: 360, height: 300))
         let resizedEntry = controller.canvas.preparedEntry(forItemID: row.id)
-        #expect(resizedEntry?.key.width == controller.canvas.itemConstraint(forViewportWidth: 360).width)
+        #expect(resizedEntry?.key.width == controller.canvas.layout.constraint(forViewportWidth: 360).width)
         #expect((resizedEntry?.height ?? 0) > initialEntry.height)
         if let anchoredChar,
             let expectedCaret = (resizedEntry?.content as? any SelectablePreparedItem)?.caretRect(for: anchoredChar)
@@ -871,10 +872,12 @@ struct TranscriptControllerScrollTests {
         let parsedRows = msg.rows(from: blocks)
         first.setRows(parsedRows, measuredHeights: [parsedRows[0].id: 123, parsedRows[1].id: 234])
         let w = first.columnWidth
-        first.canvas.recordMeasuredSizes([
+        let measured = [
             parsedRows[0].id: CGSize(width: w, height: 123),
             parsedRows[1].id: CGSize(width: w, height: 234),
-        ])
+        ]
+        first.canvas.measuredItemSizes.merge(measured) { $1 }
+        first.canvas.setSizes(measured)
         let snapshot = try #require(first.snapshotMeasuredHeights())
         #expect(snapshot.width == first.columnWidth)
         #expect(snapshot.itemSizes[parsedRows[0].id]?.height == 123)
@@ -923,7 +926,9 @@ struct TranscriptControllerScrollTests {
         controller.attach(host)
         controller.start(store: store, threadID: thread.id)
         let firstRowID = try #require(controller.rows.first?.id)
-        controller.canvas.recordMeasuredSizes([firstRowID: CGSize(width: controller.columnWidth, height: 142)])
+        let measured = [firstRowID: CGSize(width: controller.columnWidth, height: 142)]
+        controller.canvas.measuredItemSizes.merge(measured) { $1 }
+        controller.canvas.setSizes(measured)
 
         controller.detach(host)
         for _ in 0..<100 where store.transcriptMeasuredHeights(for: thread.id) == nil {

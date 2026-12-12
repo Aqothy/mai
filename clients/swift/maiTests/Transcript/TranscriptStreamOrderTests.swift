@@ -12,19 +12,17 @@ struct TranscriptStreamOrderTests {
     private let style = TranscriptStyle.current()
 
     @Test func rowsPaintOnlyTheirVisibleSubregion() {
-        let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: style.version)
-        let actions = RowLayoutBuilder.entry(
-            rowID: "a", kind: .turnActions(turnID: "t", hasReply: true), key: key, style: style)
-        #expect(actions.content.paintedBounds(in: CGSize(width: 300, height: actions.height)).isEmpty)
+        let actions = RowLayoutBuilder.prepare(.turnActions(turnID: "t", hasReply: true), width: 300, style: style)
+        #expect(actions.paintedBounds(in: CGSize(width: 300, height: actions.size.height)).isEmpty)
 
         let wide = String(repeating: "x", count: 200)
         let code = TranscriptRowKind.markdownBlock(
             .code(language: "go", code: Array(repeating: wide, count: 60).joined(separator: "\n")),
             .init(isFirst: true, isLast: true))
-        let codeEntry = RowLayoutBuilder.entry(rowID: "c", kind: code, key: key, style: style)
-        #expect((codeEntry.content as? TranscriptPreparedRow)?.scrollableRegion != nil)
-        #expect(codeEntry.height > DisplayRasterizer.tileSize.height)
-        let bounds = codeEntry.content.paintedBounds(in: CGSize(width: 300, height: codeEntry.height))
+        let codeRow = RowLayoutBuilder.prepare(code, width: 300, style: style)
+        #expect(codeRow.scrollableRegion != nil)
+        #expect(codeRow.size.height > DisplayRasterizer.tileSize.height)
+        let bounds = codeRow.paintedBounds(in: CGSize(width: 300, height: codeRow.size.height))
         #expect(bounds.maxY <= DisplayRasterizer.tileSize.height)
     }
 
@@ -70,6 +68,7 @@ struct TranscriptStreamOrderTests {
                 anchor: TextPosition(itemID: gammaID, offset: 0),
                 focus: TextPosition(itemID: gammaID, offset: 5)))
 
+        let leadingKeys = [0, 1].map { controller.canvas.currentKey(forItemAt: $0) }
         let second = await worker.run(
             .init(
                 messageID: message.id, text: "Alpha\n\nBeta\n\nGamma\n\nDelta", isFinished: false, width: width,
@@ -79,15 +78,15 @@ struct TranscriptStreamOrderTests {
         }
         #expect(shownCount == 4)
         #expect(controller.canvas.items.count == 4)
-        // Leading unchanged paragraphs keep contentVersion == 0; tail rows carry cached prepared entries.
-        #expect(controller.canvas.currentKey(forItemAt: 0).contentVersion == 0)
-        #expect(controller.canvas.currentKey(forItemAt: 1).contentVersion == 0)
+        // Leading unchanged paragraphs keep their keys; tail rows carry cached prepared entries.
+        #expect([0, 1].map { controller.canvas.currentKey(forItemAt: $0) } == leadingKeys)
         #expect(controller.canvas.preparedEntry(forItemID: gammaID)?.key == controller.canvas.currentKey(forItemAt: 2))
         let deltaID = message.parsedRowID(at: 3)
         #expect(controller.canvas.preparedEntry(forItemID: deltaID)?.key == controller.canvas.currentKey(forItemAt: 3))
         #expect(controller.selectedText() == "Gamma")
 
         // Updating in place (same row count) stamps post-update key and keeps selection.
+        let deltaKey = controller.canvas.currentKey(forItemAt: 3)
         let third = await worker.run(
             .init(
                 messageID: message.id, text: "Alpha\n\nBeta\n\nGamma\n\nDelta extended", isFinished: false,
@@ -96,7 +95,7 @@ struct TranscriptStreamOrderTests {
             shownCount = controller.applyStreamRows(third, previousShownRowCount: shownCount)
         }
         #expect(shownCount == 4)
-        #expect(controller.canvas.currentKey(forItemAt: 3).contentVersion == 1)
+        #expect(controller.canvas.currentKey(forItemAt: 3) != deltaKey)
         #expect(controller.canvas.preparedEntry(forItemID: deltaID)?.key == controller.canvas.currentKey(forItemAt: 3))
         #expect(controller.selectedText() == "Gamma")
     }

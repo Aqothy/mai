@@ -166,17 +166,14 @@ nonisolated struct TranscriptExtremeUnificationTests {
                 kind: .markdownBlock(.paragraph([MarkdownInline(text: "After code block")]), .single),
                 messageID: "m0", role: .assistant),
         ]
-        var entries: [PreparedEntry] = []
-        for row in rows {
-            entries.append(
-                RowLayoutBuilder.entry(
-                    rowID: row.id, kind: row.kind,
-                    key: LayoutKey(contentVersion: 0, width: 520, themeVersion: style.version),
-                    style: style))
-        }
+        let prepared = rows.map { RowLayoutBuilder.prepare($0.kind, width: 520, style: style) }
         controller.replaceRows(
-            0..<0, with: rows, heights: Dictionary(uniqueKeysWithValues: entries.map { ($0.itemID, $0.height) }))
-        for entry in entries { controller.canvas.storePreparedItem(entry) }
+            0..<0, with: rows,
+            heights: Dictionary(uniqueKeysWithValues: zip(rows, prepared).map { ($0.id, $1.size.height) }))
+        for (index, (row, content)) in zip(rows, prepared).enumerated() {
+            controller.canvas.storePreparedItem(
+                PreparedEntry(itemID: row.id, key: controller.canvas.currentKey(forItemAt: index), content: content))
+        }
 
         let downIntoCode = controller.canvas.positionVertically(
             from: TextPosition(itemID: "p0", offset: 4), lineOffset: 1)

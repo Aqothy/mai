@@ -32,10 +32,10 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 let lines = (0..<rng.int(in: 1..<150)).map { index in
                     "line \(index)" + (wide ? String(repeating: " wide", count: rng.int(in: 0..<250)) : "")
                 }
-                let key = LayoutKey(contentVersion: 0, width: CGFloat(rng.int(in: 200..<760)), themeVersion: style.version)
+                let width = CGFloat(rng.int(in: 200..<760))
                 let prepared = RowLayoutBuilder.prepare(
                     .markdownBlock(.code(language: nil, code: lines.joined(separator: "\n")), .single),
-                    width: key.width, style: style)
+                    width: width, style: style)
                 let content: any DisplayPreparedItem
                 let size: CGSize
                 if let body = prepared.scrollableRegion {
@@ -43,10 +43,10 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     size = CGSize(width: body.contentWidth, height: body.frame.height)
                 } else {
                     content = prepared
-                    size = CGSize(width: key.width, height: prepared.height)
+                    size = CGSize(width: width, height: prepared.height)
                 }
                 let bounds = content.paintedBounds(in: size)
-                let tiles = DisplayRasterizer.tileFrames(in: bounds)
+                let tiles = DisplayItemLayer.bandFrames(in: bounds)
                 let context = "iteration \(iteration) wide \(wide)"
                 for tile in tiles {
                     #expect(bounds.contains(tile), "\(context): tile \(tile) outside \(bounds)")
