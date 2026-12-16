@@ -67,6 +67,7 @@ func (s *State) step(in Input, all bool) (Batch, []int) {
 		s.touch(in.Thread)
 	}
 	s.reconcile(&b)
+	s.changes(&b)
 	changed := s.dirty.changed
 	s.dirty = dirty{}
 	s.undo.on = false

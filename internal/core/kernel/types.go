@@ -16,6 +16,7 @@ import "slices"
 type (
 	ThreadID      int
 	ParticipantID int
+	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
 	Gen           int
@@ -81,6 +82,7 @@ type Delivery struct {
 	// to the turn this one would start (a brief or a reply: one more than the turn that sent
 	// it; a person's message: none; a Continue: as many as the turn it continues).
 	Hops int
+	Rev  Rev
 }
 
 type Turn struct {
@@ -91,6 +93,7 @@ type Turn struct {
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
 	ByAgent     bool // an agent's brief or reply started it: it counts toward MaxRunning
+	Rev         Rev
 }
 
 type SState uint8
@@ -145,6 +148,7 @@ type Thread struct {
 	LastActive int      // State.Now when the thread last did or got anything
 	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
 	Log        []TurnID // ended turns, in order: what participants hand off to each other
+	Rev        Rev
 	// Its slices are replaced or appended to, never written in place: a step's undo keeps
 	// their old headers.
 }
@@ -169,6 +173,7 @@ type Participant struct {
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
+	Rev           Rev
 }
 
 type PState uint8
@@ -191,6 +196,7 @@ type Proc struct {
 	// StopGen is a graceful shutdown's intent: end generation StopGen once no session needs
 	// it (or after a per-session ERelease closed stdin). Nothing new is sent to StopGen.
 	StopGen Gen
+	Rev     Rev
 }
 
 type EKind uint8
@@ -241,9 +247,36 @@ type Effect struct {
 type Spawn struct {
 	Key   int
 	Child ThreadID
+	Rev   Rev
 }
 
-type Client struct{ LastSeq int }
+type Client struct {
+	LastSeq int
+	Rev     Rev
+}
+
+// Row names a collection of rows. Threads are in the global scope; participants, deliveries
+// and turns in their thread's; processes, clients and spawns are the kernel's own, never sent
+// to a client.
+type Row uint8
+
+const (
+	RowThread Row = iota
+	RowPart
+	RowDelivery
+	RowTurn
+	RowProc
+	RowClient
+	RowSpawn
+)
+
+// Change says a row has a new value, at revision Rev: the store persists it and the hub sends
+// it to the row's scope.
+type Change struct {
+	Rev Rev
+	Row Row
+	Key int // the row's index in its collection
+}
 
 type State struct {
 	Threads    []Thread
@@ -270,6 +303,7 @@ type State struct {
 	// start one after another without a person.
 	MaxDepth, MaxRunning, HopLimit int
 	Now                            int // ticks so far
+	Rev                            Rev // the last revision assigned
 
 	dirty dirty // during a step only
 	undo  undo  // the last step's pre-images
@@ -397,6 +431,8 @@ type Reply struct {
 
 // Batch is what a step produces. The caller commits the state, then releases the batch.
 type Batch struct {
+	Rev     Rev      // the last revision assigned in this batch
+	Changes []Change // in revision order
 	Effects []Effect
 	Replies []Reply
 }

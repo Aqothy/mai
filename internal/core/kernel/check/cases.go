@@ -258,6 +258,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"reply-before-grandchild", "orch-grandchild-self-turn"},
 	{"dirty-skips-slots", "v2-stop"},
 	{"undo-skips-threads", "v2-stop"},
+	{"changes-miss-added", "v2-stop"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

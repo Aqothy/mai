@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 )
@@ -242,7 +243,7 @@ func cloneAll[T any](s [][]T) [][]T {
 }
 
 func (n *Node) key() [16]byte {
-	var e k.Enc
+	e := k.Enc{NoRevs: true}
 	e.State(&n.K)
 	e.State(&n.D)
 	e.I(len(n.Pending))
@@ -703,6 +704,9 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	if !bytes.Equal(undone.B, before.B) {
 		return fmt.Errorf("undoing %s doesn't restore the state before it", inputName(in))
 	}
+	if err := checkChanges(&u, &m.K, b); err != nil {
+		return fmt.Errorf("after %s: %v", inputName(in), err)
+	}
 	if err := m.K.Asserts(pre.deliveries, b); err != nil {
 		return err
 	}
@@ -720,6 +724,36 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 		m.Pending[len(m.Pending)-1] = k.Batch{Replies: b.Replies}
 	}
 	return nil
+}
+
+// checkChanges checks that b's Changes name exactly the rows that differ between before and
+// after, in collection and key order, with the revisions that follow before's.
+func checkChanges(before, after *k.State, b k.Batch) error {
+	var want []k.Change
+	diffRows(&want, before.Rev, k.RowThread, before.Threads, after.Threads, (*k.Enc).Thread)
+	diffRows(&want, before.Rev, k.RowPart, before.Parts, after.Parts, (*k.Enc).Part)
+	diffRows(&want, before.Rev, k.RowDelivery, before.Deliveries, after.Deliveries, (*k.Enc).Delivery)
+	diffRows(&want, before.Rev, k.RowTurn, before.Turns, after.Turns, (*k.Enc).Turn)
+	diffRows(&want, before.Rev, k.RowProc, before.Procs, after.Procs, (*k.Enc).Proc)
+	diffRows(&want, before.Rev, k.RowClient, before.Clients, after.Clients, (*k.Enc).Client)
+	diffRows(&want, before.Rev, k.RowSpawn, before.Spawns, after.Spawns, (*k.Enc).Spawn)
+	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+k.Rev(len(want)) || after.Rev != b.Rev {
+		return fmt.Errorf("changes %v (rev %d), but the rows that changed are %v", b.Changes, b.Rev, want)
+	}
+	return nil
+}
+
+func diffRows[T any](want *[]k.Change, rev k.Rev, row k.Row, before, after []T, enc func(*k.Enc, T)) {
+	for i := range after {
+		var x, y k.Enc
+		enc(&y, after[i])
+		if i < len(before) {
+			enc(&x, before[i])
+		}
+		if i >= len(before) || !bytes.Equal(x.B, y.B) {
+			*want = append(*want, k.Change{Rev: rev + k.Rev(len(*want)+1), Row: row, Key: i})
+		}
+	}
 }
 
 // pre is what notePerson needs from the state before a step.

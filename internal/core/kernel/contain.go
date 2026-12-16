@@ -22,12 +22,12 @@ func (s *State) Contained(in Input, check func(s *State, before int, b Batch) er
 	s.rollback(&s.undo)
 	s.dirty = dirty{}
 	s.begin()
+	var fb Batch
 	defer func() { s.undo.on = false }()
 	changed = slices.DeleteFunc(changed, func(t int) bool { return !s.Threads[t].Exists })
 	if len(changed) == 0 {
 		return Batch{}, err
 	}
-	var fb Batch
 	if in.Kind == ICommand && in.Seq == s.Clients[in.Client].LastSeq+1 {
 		// The command is used up, with the freeze as its result, so a retry stops.
 		s.client(in.Client).LastSeq = in.Seq
@@ -41,6 +41,7 @@ func (s *State) Contained(in Input, check func(s *State, before int, b Batch) er
 			s.reconcileProc(s.slot(p), &fb) // a per-session process's kill
 		}
 	}
+	s.changes(&fb)
 	return fb, err
 }
 

@@ -3,7 +3,18 @@ package kernel
 import "encoding/binary"
 
 // Enc appends a canonical encoding: equal states encode to equal bytes.
-type Enc struct{ B []byte }
+type Enc struct {
+	B []byte
+	// NoRevs leaves revisions out. No rule reads a revision's value, so states that differ
+	// only in their revisions behave alike: the checker merges them.
+	NoRevs bool
+}
+
+func (e *Enc) rev(r Rev) {
+	if !e.NoRevs {
+		e.I(int(r))
+	}
+}
 
 func (e *Enc) I(v int)   { e.B = binary.AppendVarint(e.B, int64(v)) }
 func (e *Enc) U(v uint8) { e.B = append(e.B, v) }
@@ -56,6 +67,13 @@ func (e *Enc) Input(in Input) {
 }
 
 func (e *Enc) Batch(b Batch) {
+	e.rev(b.Rev)
+	e.I(len(b.Changes))
+	for _, c := range b.Changes {
+		e.rev(c.Rev)
+		e.U(uint8(c.Row))
+		e.I(c.Key)
+	}
 	e.I(len(b.Effects))
 	for _, x := range b.Effects {
 		e.Effect(x)
@@ -68,88 +86,101 @@ func (e *Enc) Batch(b Batch) {
 	}
 }
 
+func (e *Enc) Thread(th Thread) {
+	e.Bool(th.Exists)
+	e.I(len(th.Parts))
+	for _, p := range th.Parts {
+		e.I(int(p))
+	}
+	e.I(len(th.Queue))
+	for _, d := range th.Queue {
+		e.I(int(d))
+	}
+	e.U(uint8(th.Hold))
+	e.Bool(th.Force)
+	e.I(int(th.Parent))
+	e.I(int(th.By))
+	e.Bool(th.Owes)
+	e.I(th.Hops)
+	e.Bool(th.Open)
+	e.I(th.LastActive)
+	e.Bool(th.Archived)
+	e.I(len(th.Log))
+	for _, id := range th.Log {
+		e.I(int(id))
+	}
+	e.rev(th.Rev)
+}
+
+func (e *Enc) Part(p Participant) {
+	e.I(int(p.Thread))
+	e.U(uint8(p.Session))
+	e.I(int(p.Running))
+	e.I(p.Seen)
+	e.I(p.Tasks)
+	e.Bool(p.Stale)
+	e.I(int(p.ForceGen))
+	e.U(uint8(p.Cut))
+	e.I(p.CutAt)
+	e.Bool(p.AutoContinued)
+	e.rev(p.Rev)
+}
+
+func (e *Enc) Delivery(d Delivery) {
+	e.I(int(d.Thread))
+	e.I(int(d.To))
+	e.U(uint8(d.State))
+	e.U(uint8(d.Held))
+	e.Bool(d.Steer)
+	e.I(d.Resends)
+	e.I(int(d.Turn))
+	e.U(uint8(d.Kind))
+	e.I(int(d.From))
+	e.I(d.Lo)
+	e.I(d.Hi)
+	e.I(d.Hops)
+	e.rev(d.Rev)
+}
+
+func (e *Enc) Turn(t Turn) {
+	e.I(int(t.ID))
+	e.I(int(t.Thread))
+	e.I(int(t.Part))
+	e.Bool(t.Running)
+	e.Bool(t.Stopping)
+	e.Bool(t.Interrupted)
+	e.Bool(t.ByAgent)
+	e.rev(t.Rev)
+}
+
+func (e *Enc) Proc(p Proc) {
+	e.U(uint8(p.State))
+	e.I(int(p.Gen))
+	e.I(int(p.KillGen))
+	e.I(int(p.StopGen))
+	e.rev(p.Rev)
+}
+
+func (e *Enc) Client(c Client) {
+	e.I(c.LastSeq)
+	e.rev(c.Rev)
+}
+
+func (e *Enc) Spawn(sp Spawn) {
+	e.I(sp.Key)
+	e.I(int(sp.Child))
+	e.rev(sp.Rev)
+}
+
 func (e *Enc) State(s *State) {
-	e.I(len(s.Threads))
-	for _, th := range s.Threads {
-		e.Bool(th.Exists)
-		e.I(len(th.Parts))
-		for _, p := range th.Parts {
-			e.I(int(p))
-		}
-		e.I(len(th.Queue))
-		for _, d := range th.Queue {
-			e.I(int(d))
-		}
-		e.U(uint8(th.Hold))
-		e.Bool(th.Force)
-		e.I(int(th.Parent))
-		e.I(int(th.By))
-		e.Bool(th.Owes)
-		e.I(th.Hops)
-		e.Bool(th.Open)
-		e.I(th.LastActive)
-		e.Bool(th.Archived)
-		e.I(len(th.Log))
-		for _, id := range th.Log {
-			e.I(int(id))
-		}
-	}
-	e.I(len(s.Parts))
-	for _, p := range s.Parts {
-		e.I(int(p.Thread))
-		e.U(uint8(p.Session))
-		e.I(int(p.Running))
-		e.I(p.Seen)
-		e.I(p.Tasks)
-		e.Bool(p.Stale)
-		e.I(int(p.ForceGen))
-		e.U(uint8(p.Cut))
-		e.I(p.CutAt)
-		e.Bool(p.AutoContinued)
-	}
-	e.I(len(s.Deliveries))
-	for _, d := range s.Deliveries {
-		e.I(int(d.Thread))
-		e.I(int(d.To))
-		e.U(uint8(d.State))
-		e.U(uint8(d.Held))
-		e.Bool(d.Steer)
-		e.I(d.Resends)
-		e.I(int(d.Turn))
-		e.U(uint8(d.Kind))
-		e.I(int(d.From))
-		e.I(d.Lo)
-		e.I(d.Hi)
-		e.I(d.Hops)
-	}
-	e.I(len(s.Turns))
-	for _, t := range s.Turns {
-		e.I(int(t.ID))
-		e.I(int(t.Thread))
-		e.I(int(t.Part))
-		e.Bool(t.Running)
-		e.Bool(t.Stopping)
-		e.Bool(t.Interrupted)
-		e.Bool(t.ByAgent)
-	}
-	for _, p := range s.Procs {
-		e.U(uint8(p.State))
-		e.I(int(p.Gen))
-		e.I(int(p.KillGen))
-		e.I(int(p.StopGen))
-	}
-	e.I(len(s.Inflight))
-	for _, x := range s.Inflight {
-		e.Effect(x)
-	}
-	for _, c := range s.Clients {
-		e.I(c.LastSeq)
-	}
-	e.I(len(s.Spawns))
-	for _, sp := range s.Spawns {
-		e.I(sp.Key)
-		e.I(int(sp.Child))
-	}
+	encodeAll(e, s.Threads, e.Thread)
+	encodeAll(e, s.Parts, e.Part)
+	encodeAll(e, s.Deliveries, e.Delivery)
+	encodeAll(e, s.Turns, e.Turn)
+	encodeAll(e, s.Procs, e.Proc)
+	encodeAll(e, s.Inflight, e.Effect)
+	encodeAll(e, s.Clients, e.Client)
+	encodeAll(e, s.Spawns, e.Spawn)
 	e.I(int(s.NextEffect))
 	e.Bool(s.Shared)
 	e.Bool(s.V1Stop)
@@ -163,4 +194,12 @@ func (e *Enc) State(s *State) {
 	e.I(s.MaxRunning)
 	e.I(s.HopLimit)
 	e.I(s.Now)
+	e.rev(s.Rev)
+}
+
+func encodeAll[T any](e *Enc, rows []T, row func(T)) {
+	e.I(len(rows))
+	for _, r := range rows {
+		row(r)
+	}
 }

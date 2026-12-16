@@ -1,6 +1,9 @@
 package kernel
 
-import "slices"
+import (
+	"reflect"
+	"slices"
+)
 
 // undo records, during a step, each row before the step first writes it: undoing the step
 // restores those rows and drops the rows it added, at the cost of the rows it touched rather
@@ -18,6 +21,7 @@ type undo struct {
 	inflight   []Effect
 	nextEffect EffectID
 	now        int
+	rev        Rev
 }
 
 type saved[T any] struct {
@@ -53,7 +57,7 @@ func (s *State) begin() {
 	u.turns.begin(len(s.Turns))
 	u.procs.begin(len(s.Procs))
 	u.clients.begin(len(s.Clients))
-	u.spawns, u.inflight, u.nextEffect, u.now = len(s.Spawns), s.Inflight, s.NextEffect, s.Now
+	u.spawns, u.inflight, u.nextEffect, u.now, u.rev = len(s.Spawns), s.Inflight, s.NextEffect, s.Now, s.Rev
 }
 
 // rollback undoes the step u recorded.
@@ -64,7 +68,61 @@ func (s *State) rollback(u *undo) {
 	u.turns.restore(&s.Turns)
 	u.procs.restore(&s.Procs)
 	u.clients.restore(&s.Clients)
-	s.Spawns, s.Inflight, s.NextEffect, s.Now = s.Spawns[:u.spawns], u.inflight, u.nextEffect, u.now
+	s.Spawns, s.Inflight, s.NextEffect, s.Now, s.Rev = s.Spawns[:u.spawns], u.inflight, u.nextEffect, u.now, u.rev
+}
+
+// changes gives every row the step changed or added the next revision, in collection and key
+// order, and records each in b.
+func (s *State) changes(b *Batch) {
+	u := &s.undo
+	emit := func(row Row, keys []int, rev func(int) *Rev) {
+		for _, k := range keys {
+			s.Rev++
+			*rev(k) = s.Rev
+			b.Changes = append(b.Changes, Change{Rev: s.Rev, Row: row, Key: k})
+		}
+	}
+	emit(RowThread, changed(&u.threads, s.Threads, sameThread), func(i int) *Rev { return &s.Threads[i].Rev })
+	emit(RowPart, changed(&u.parts, s.Parts, same), func(i int) *Rev { return &s.Parts[i].Rev })
+	emit(RowDelivery, changed(&u.deliveries, s.Deliveries, same), func(i int) *Rev { return &s.Deliveries[i].Rev })
+	emit(RowTurn, changed(&u.turns, s.Turns, same), func(i int) *Rev { return &s.Turns[i].Rev })
+	emit(RowProc, changed(&u.procs, s.Procs, same), func(i int) *Rev { return &s.Procs[i].Rev })
+	emit(RowClient, changed(&u.clients, s.Clients, same), func(i int) *Rev { return &s.Clients[i].Rev })
+	var spawns []int
+	for i := u.spawns; i < len(s.Spawns); i++ {
+		spawns = append(spawns, i)
+	}
+	emit(RowSpawn, spawns, func(i int) *Rev { return &s.Spawns[i].Rev })
+	b.Rev = s.Rev
+}
+
+// changed lists, ascending, the rows whose value differs from their pre-image, and the rows
+// the step added.
+func changed[T any](l *saved[T], rows []T, same func(a, b *T) bool) []int {
+	var keys []int
+	for j, i := range l.ids {
+		if !same(&l.rows[j], &rows[i]) {
+			keys = append(keys, i)
+		}
+	}
+	slices.Sort(keys)
+	for i := l.n; i < len(rows) && !mut("changes-miss-added"); i++ {
+		keys = append(keys, i)
+	}
+	return keys
+}
+
+func same[T comparable](a, b *T) bool { return *a == *b }
+
+// sameThread compares two versions of a thread; a nil slice equals an empty one.
+func sameThread(a, b *Thread) bool {
+	x, y := *a, *b
+	if !slices.Equal(x.Parts, y.Parts) || !slices.Equal(x.Queue, y.Queue) || !slices.Equal(x.Log, y.Log) {
+		return false
+	}
+	x.Parts, x.Queue, x.Log = nil, nil, nil
+	y.Parts, y.Queue, y.Log = nil, nil, nil
+	return reflect.DeepEqual(x, y)
 }
 
 // Undone returns a copy of s with its last step undone, as Contained undoes a step that fails
