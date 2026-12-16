@@ -149,6 +149,8 @@ func (s *State) command(in Input, b *Batch) {
 			return
 		}
 		d.State, d.Held = DCanceled, HeldNo
+	case CArchive:
+		th.Archived = in.Archive
 	case CRebuild:
 		if th.Hold != HoldFrozen {
 			reply(RInvalid)

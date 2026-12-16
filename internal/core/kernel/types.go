@@ -139,8 +139,9 @@ type Thread struct {
 	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
 	// since connections end with the daemon.
 	Open       bool
-	Tasks      int // background tasks the provider reports running in this session
-	LastActive int // State.Now when the thread last did or got anything
+	Tasks      int  // background tasks the provider reports running in this session
+	LastActive int  // State.Now when the thread last did or got anything
+	Archived   bool // its session is released once quiet, and a cut there waits for its person
 }
 
 type PState uint8
@@ -287,6 +288,7 @@ const (
 	CCancel               // delivery.cancel: a person deletes a held or queued message
 	CRebuild              // a frozen thread is rebuilt from the agent's own history
 	CSpawn                // IAgent: Thread spawns a child; Key is the call's natural key
+	CArchive              // thread.update's archive: Archive says whether it is archived
 )
 
 type EvKind uint8
@@ -332,6 +334,7 @@ type Input struct {
 	Steer    bool // CSend: the mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
+	Archive  bool // CArchive
 }
 
 type Result uint8

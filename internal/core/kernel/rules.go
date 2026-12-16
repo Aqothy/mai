@@ -50,8 +50,12 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 		}
 	}
 
-	// Idle release: a session nobody watches and nothing uses for IdleAfter.
-	if s.IdleAfter > 0 && (!th.Open || mut("release-open-thread")) &&
+	// An archived thread's session goes once quiet, resumable or not: its person is done
+	// with it. Else the idle release: a session nobody watches and nothing uses for IdleAfter.
+	if th.Archived && !mut("archive-keeps-session") && s.quiet(t) {
+		s.release(b, t, WhyPerson)
+		changed = true
+	} else if s.IdleAfter > 0 && (!th.Open || mut("release-open-thread")) &&
 		s.Now-th.LastActive >= s.IdleAfter && s.idle(t) {
 		s.release(b, t, WhyIdle)
 		changed = true
@@ -123,11 +127,16 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 }
 
 // idle reports whether releasing t's session loses nothing: the provider can reopen it,
-// and no turn, message, check, background task or effect is in motion on it.
+// and it is quiet.
 func (s *State) idle(t ThreadID) bool {
+	return (s.Resumable || mut("release-not-resumable")) && s.quiet(t)
+}
+
+// quiet reports whether t's session is open with no turn, message, check, background task
+// or effect in motion on it.
+func (s *State) quiet(t ThreadID) bool {
 	th := s.Threads[t]
-	return (s.Resumable || mut("release-not-resumable")) && th.Session == SLive &&
-		th.Running == 0 && len(th.Queue) == 0 && th.Cut == CutNone && (th.Tasks == 0 || mut("release-ignores-tasks")) &&
+	return th.Session == SLive && th.Running == 0 && len(th.Queue) == 0 && th.Cut == CutNone && (th.Tasks == 0 || mut("release-ignores-tasks")) &&
 		!s.draining(s.slot(t)) &&
 		!s.hasInflight(func(e Effect) bool { return e.Thread == t && e.Kind != EStart && e.Kind != EKill })
 }

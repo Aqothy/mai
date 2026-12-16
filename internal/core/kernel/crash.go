@@ -113,12 +113,12 @@ func (s *State) checked(t ThreadID, d DeliveryID, probe Probe, finished bool) {
 
 // continueOrHold continues t's cut work by itself, once, as Claude's app and t3code do, or
 // leaves it to the person: after a Stop, when it was already continued once and cut again,
-// or when the cut is older than ContinueWithin.
+// on an archived thread, or when the cut is older than ContinueWithin.
 func (s *State) continueOrHold(t ThreadID) {
 	th := &s.Threads[t]
 	switch {
 	case th.Hold >= HoldStopped && !mut("continue-when-stopped"):
-	case th.AutoContinued && !mut("continue-twice"),
+	case th.AutoContinued && !mut("continue-twice"), th.Archived && !mut("continue-archived"),
 		s.ContinueWithin > 0 && s.Now-th.CutAt >= s.ContinueWithin && !mut("continue-stale"):
 		s.hold(t, HoldCut)
 	default:

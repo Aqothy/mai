@@ -50,6 +50,10 @@ func goals(c *Config, n *Node) error {
 		if th.Owes {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
 		}
+		if n.PK.Archived[t] && th.Session == k.SLive && th.Running == 0 && len(th.Queue) == 0 && th.Tasks == 0 &&
+			th.Cut == k.CutNone && th.Hold != k.HoldFrozen {
+			return fmt.Errorf("archived t%d keeps its quiet session open", t)
+		}
 		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == k.DUncertain || th.Cut != k.CutNone {
 			return fmt.Errorf("thread %d: a cut was never checked (queue %v, cut %d)", t, th.Queue, th.Cut)
 		}

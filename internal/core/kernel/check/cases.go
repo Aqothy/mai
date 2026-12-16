@@ -11,6 +11,7 @@ func stop(t k.ThreadID) Cmd      { return Cmd{Kind: k.CStop, Thread: t} }
 func stopAll(t k.ThreadID) Cmd   { return Cmd{Kind: k.CStop, Thread: t, Tree: true} }
 func force(t k.ThreadID) Cmd     { return Cmd{Kind: k.CStop, Thread: t, Force: true} }
 func forceAll(t k.ThreadID) Cmd  { return Cmd{Kind: k.CStop, Thread: t, Tree: true, Force: true} }
+func archive(t k.ThreadID) Cmd   { return Cmd{Kind: k.CArchive, Thread: t, Archive: true} }
 
 // Case is a scope the checker explores. It either must pass, or must produce a violation
 // containing Want.
@@ -171,6 +172,10 @@ var Cases = []Case{
 	{Config{Name: "warm-set", Threads: 3, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(2, 3)},
 		Open: []bool{false, true, false}, Resumable: true, WarmMax: 1, Ticks: 1, MaxPending: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
+	// An archived thread's session is released once quiet, and work a crash cut there is
+	// left to its person, not continued.
+	{Config{Name: "archive-cut", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), archive(0)},
+		MaxPending: 1, ProcDeaths: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NaturalEnd: true}, ""},
@@ -219,6 +224,8 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"release-not-resumable", "idle-not-resumable"},
 	{"pressure-ignores-open", "pressure-release"},
 	{"warm-releases-newest", "warm-set"},
+	{"continue-archived", "archive-cut"},
+	{"archive-keeps-session", "archive-cut"},
 	{"dispatch-while-stopped", "orch-stop-parent-only"},
 	{"no-dispatching-state", "v2-stop"},
 	{"steer-into-stopping", "v2-steer-stopping"},

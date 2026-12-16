@@ -50,6 +50,7 @@ func (e *Enc) Input(in Input) {
 	e.Bool(in.Steer)
 	e.Bool(in.Tree)
 	e.Bool(in.Force)
+	e.Bool(in.Archive)
 }
 
 func (e *Enc) Batch(b Batch) {
@@ -89,6 +90,7 @@ func (e *Enc) State(s *State) {
 		e.Bool(th.Open)
 		e.I(th.Tasks)
 		e.I(th.LastActive)
+		e.Bool(th.Archived)
 	}
 	e.I(len(s.Deliveries))
 	for _, d := range s.Deliveries {

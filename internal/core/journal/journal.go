@@ -230,5 +230,6 @@ func (d *decoder) input() k.Input {
 	in.Steer = d.u() != 0
 	in.Tree = d.u() != 0
 	in.Force = d.u() != 0
+	in.Archive = d.u() != 0
 	return in
 }

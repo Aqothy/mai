@@ -23,6 +23,7 @@ type Cmd struct {
 	Steer    bool // CSend's mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
+	Archive  bool // CArchive
 }
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
@@ -107,6 +108,7 @@ type person struct {
 	CutWork  []bool
 	CutAt    []int  // the thread's last activity before its latest cut
 	StopHeld []bool // per delivery: queued when its person pressed Stop; only send now sends it
+	Archived []bool
 }
 
 func (p person) clone() person {
@@ -119,6 +121,7 @@ func (p person) clone() person {
 		append([]bool(nil), p.CutWork...),
 		append([]int(nil), p.CutAt...),
 		append([]bool(nil), p.StopHeld...),
+		append([]bool(nil), p.Archived...),
 	}
 }
 
@@ -287,6 +290,7 @@ func (n *Node) key() [16]byte {
 		e.Bool(c.Steer)
 		e.Bool(c.Tree)
 		e.Bool(c.Force)
+		e.Bool(c.Archive)
 	}
 	e.I(n.Sent)
 	e.I(n.PersonMsgs)
@@ -294,7 +298,7 @@ func (n *Node) key() [16]byte {
 	ints(n.MaxResends)
 	ints(n.Probes)
 	for _, p := range []person{n.PK, n.PD} {
-		for _, bs := range [][]bool{p.Stop, p.MustWait, p.OpenFailed, p.AutoPending, p.CutWork, p.StopHeld} {
+		for _, bs := range [][]bool{p.Stop, p.MustWait, p.OpenFailed, p.AutoPending, p.CutWork, p.StopHeld, p.Archived} {
 			e.I(len(bs))
 			for _, b := range bs {
 				e.Bool(b)
@@ -355,6 +359,7 @@ func Initial(c *Config) *Node {
 		make([]bool, c.Threads),
 		make([]int, c.Threads),
 		nil,
+		make([]bool, c.Threads),
 	}
 	return &Node{
 		PK: pk, PD: pk.clone(),
@@ -745,7 +750,7 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 				n.PK.MustWait[t] = true
 			case d != 0 && (c.NoHistory || untaken), running && c.NoHistory:
 				n.PK.MustWait[t] = true
-			case work && n.PK.AutoPending[t]: // continued work, cut again
+			case work && (n.PK.AutoPending[t] || n.PK.Archived[t]): // continued work cut again, or archived
 				n.PK.MustWait[t] = true
 			}
 			if running || d != 0 {
@@ -775,6 +780,8 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 			switch in.Cmd {
 			case k.CSend:
 				n.PK.proceed(in.Thread)
+			case k.CArchive:
+				n.PK.Archived[in.Thread] = in.Archive
 			case k.CSendNow:
 				n.PK.proceed(n.K.Deliveries[in.Delivery].Thread)
 				*at(&n.PK.StopHeld, in.Delivery) = false
@@ -805,6 +812,8 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 			return fmt.Errorf("maiD continued t%d by itself, though no unfinished work of it was cut since its person last acted", t)
 		case n.PK.Stop[t]:
 			return fmt.Errorf("maiD continued t%d by itself, which its person stopped", t)
+		case n.PK.Archived[t]:
+			return fmt.Errorf("maiD continued t%d by itself, which its person archived", t)
 		case n.PK.AutoPending[t]:
 			return fmt.Errorf("maiD continued t%d by itself again before the continued work ended or its person acted", t)
 		case r.Turn == 0 || r.Done:

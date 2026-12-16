@@ -208,11 +208,11 @@ func findTurn(s *k.State, id k.TurnID) *k.Turn {
 
 func cmdInput(c Cmd, seq int) k.Input {
 	return k.Input{Kind: k.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Delivery: c.Delivery,
-		Steer: c.Steer, Tree: c.Tree, Force: c.Force}
+		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive}
 }
 
 func cmdName(c Cmd) string {
-	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn"}[c.Kind]
+	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn", "archive"}[c.Kind]
 	switch {
 	case c.Kind == k.CSend && c.Steer:
 		name = "steer"
@@ -240,7 +240,7 @@ func effectName(e k.Effect) string {
 func inputName(in k.Input) string {
 	switch in.Kind {
 	case k.ICommand:
-		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Delivery, in.Steer, in.Tree, in.Force}))
+		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Delivery, in.Steer, in.Tree, in.Force, in.Archive}))
 	case k.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
 			"TaskStarted", "TaskEnded"}[in.Ev]
