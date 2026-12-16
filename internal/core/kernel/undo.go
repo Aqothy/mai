@@ -76,6 +76,7 @@ func (s *State) begin() {
 
 // rollback undoes the step u recorded.
 func (s *State) rollback(u *undo) {
+	s.turnIdx = nil
 	u.instances.restore(&s.Instances)
 	u.projects.restore(&s.Projects)
 	u.threads.restore(&s.Threads)
@@ -282,21 +283,31 @@ func (s *State) client(c int) *model.Client {
 }
 
 func (s *State) turn(id model.TurnID) *model.Turn {
-	for i := range s.Turns {
-		if s.Turns[i].ID == id {
-			if s.undo.on {
-				s.undo.turns.save(s.Turns, i)
-			}
-			return &s.Turns[i]
-		}
+	i, ok := s.turnAt(id)
+	if !ok {
+		return nil
 	}
-	return nil
+	if s.undo.on {
+		s.undo.turns.save(s.Turns, i)
+	}
+	return &s.Turns[i]
 }
 
 // findTurn reads turn id, or nil.
 func (s *State) findTurn(id model.TurnID) *model.Turn {
-	if i := slices.IndexFunc(s.Turns, func(tu model.Turn) bool { return tu.ID == id }); i >= 0 {
+	if i, ok := s.turnAt(id); ok {
 		return &s.Turns[i]
 	}
 	return nil
+}
+
+func (s *State) turnAt(id model.TurnID) (int, bool) {
+	if s.turnIdx == nil {
+		s.turnIdx = make(map[model.TurnID]int, len(s.Turns))
+		for i, tu := range s.Turns {
+			s.turnIdx[tu.ID] = i
+		}
+	}
+	i, ok := s.turnIdx[id]
+	return i, ok
 }

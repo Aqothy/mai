@@ -183,6 +183,9 @@ func (s *State) running(t model.ThreadID) model.TurnID {
 
 func (s *State) startTurn(p model.ParticipantID, id model.TurnID) {
 	pt := s.part(p)
+	if s.turnIdx != nil {
+		s.turnIdx[id] = len(s.Turns)
+	}
 	s.Turns = append(s.Turns, model.Turn{ID: id, Thread: pt.Thread, Part: p, Running: true})
 	pt.Running = id
 	s.thread(pt.Thread).LastActive = s.Now

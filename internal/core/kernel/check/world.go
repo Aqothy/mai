@@ -823,6 +823,9 @@ func step(c *Config, m *Node, in model.Input) (err error) {
 	if err := m.K.Asserts(pre.deliveries, b); err != nil {
 		return err
 	}
+	if err := m.K.Invariants(); err != nil {
+		return fmt.Errorf("the step's self-checks, over what it touched, missed: %v", err)
+	}
 	m.fit()
 	if err := m.notePerson(c, in, b, pre); err != nil {
 		return err

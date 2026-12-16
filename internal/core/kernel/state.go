@@ -50,6 +50,9 @@ type State struct {
 
 	dirty dirty // during a step only
 	undo  undo  // the last step's pre-images
+	// turnIdx maps a turn's ID to its index in Turns. Built when first needed, so a copy or an
+	// undo, which change Turns behind it, only drop it.
+	turnIdx map[model.TurnID]int
 }
 
 // New makes a state with instance 0, hosting sessions in one process if shared and one
@@ -120,6 +123,7 @@ func (s State) Clone() State {
 	c.Projects = slices.Clone(s.Projects)
 	c.Deliveries = slices.Clone(s.Deliveries)
 	c.Turns = slices.Clone(s.Turns)
+	c.turnIdx = nil
 	c.Items = slices.Clone(s.Items)
 	for i := range c.Items {
 		c.Items[i].Segs = slices.Clone(c.Items[i].Segs)

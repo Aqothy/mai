@@ -105,13 +105,18 @@ func (s *State) Asserts(before int, b model.Batch) error {
 			if busy {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
+			for x, o := range s.Deliveries {
+				if x != d && o.Kind == model.DReply && o.From == dl.From {
+					return fmt.Errorf("t%d replied twice", dl.From)
+				}
+			}
 		case model.DContinue:
 			if th := s.Threads[dl.Thread]; th.Hold >= model.HoldStopped {
 				return fmt.Errorf("Continue created on t%d, which is stopped or frozen", dl.Thread)
 			}
 		}
 	}
-	return s.Invariants()
+	return s.stepInvariants(b)
 }
 
 // releaseAsserts checks an automatic release against the state after the step: the session
@@ -169,141 +174,301 @@ func (s *State) releaseAsserts(e model.Effect) error {
 }
 
 // Invariants are the assertions the kernel can make about its own state, without the world.
+// They cover every row, so they run in tests, in the checker and once at startup; before each
+// commit, Asserts runs the same checks over the rows the step touched.
 func (s *State) Invariants() error {
-	for i, pt := range s.Parts {
-		p := model.ParticipantID(i)
-		running := 0
-		for _, tu := range s.Turns {
-			if tu.Part == p && tu.Running {
-				running++
-				if pt.Running != tu.ID {
-					return fmt.Errorf("p%d: turn %d runs but the participant names %d", p, tu.ID, pt.Running)
-				}
-			}
-		}
-		if running > 1 {
-			return fmt.Errorf("p%d: %d turns running", p, running)
-		}
-		if pt.Running != 0 && running == 0 {
-			return fmt.Errorf("p%d names turn %d, which is not running", p, pt.Running)
-		}
-		for _, st := range []struct {
-			s model.SState
-			e model.EKind
-		}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}} {
-			if pt.Session == st.s && !s.hasInflight(func(e model.Effect) bool { return e.Kind == st.e && e.Part == p }) {
-				return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
-			}
-		}
-		h := s.head(pt.Thread)
-		uncertain := h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
-		if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != model.HoldFrozen {
-			return fmt.Errorf("p%d: cut %d with no message of its on its way in to check", p, pt.Cut)
+	for p := range s.Parts {
+		if err := s.partOK(model.ParticipantID(p)); err != nil {
+			return err
 		}
 	}
-	for i, th := range s.Threads {
-		t := model.ThreadID(i)
-		seen := map[model.DeliveryID]bool{}
-		for i, d := range th.Queue {
-			dl := s.Deliveries[d]
-			if seen[d] || dl.Thread != t || s.Parts[dl.To].Thread != t {
-				return fmt.Errorf("thread %d: queue %v malformed", t, th.Queue)
-			}
-			seen[d] = true
-			switch dl.State {
-			case model.DQueued:
-			case model.DDispatching, model.DUncertain:
-				if i != 0 {
-					return fmt.Errorf("thread %d: d%d is %d but not at the head", t, d, dl.State)
-				}
-			default:
-				return fmt.Errorf("thread %d: d%d in queue with state %d", t, d, dl.State)
-			}
-		}
-		if h := s.head(t); h != 0 && th.Hold != model.HoldFrozen {
-			if dl := s.Deliveries[h]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
-				return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, h)
-			}
-		}
-		for d := 1; d < len(s.Deliveries); d++ {
-			dl := s.Deliveries[d]
-			open := dl.State == model.DQueued || dl.State == model.DDispatching || dl.State == model.DUncertain
-			if dl.Thread == t && open && !seen[model.DeliveryID(d)] {
-				return fmt.Errorf("thread %d: open d%d missing from queue", t, d)
-			}
+	for t := range s.Threads {
+		if err := s.threadOK(model.ThreadID(t)); err != nil {
+			return err
 		}
 	}
 	for d := 1; d < len(s.Deliveries); d++ {
-		dl := s.Deliveries[d]
-		if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
-			return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)
-		}
-		if dl.State == model.DAccepted && dl.Turn != 0 {
-			found := false
-			for _, tu := range s.Turns {
-				found = found || (tu.ID == dl.Turn && tu.Part == dl.To)
-			}
-			if !found {
-				return fmt.Errorf("d%d accepted into unknown turn %d", d, dl.Turn)
-			}
-		}
-		dispatching := 0
-		for _, e := range s.Inflight {
-			if e.Kind == model.EPrompt && e.Delivery == model.DeliveryID(d) {
-				dispatching++
-			}
-		}
-		if dispatching > 1 {
-			return fmt.Errorf("d%d has %d prompts in flight", d, dispatching)
+		if err := s.deliveryOK(model.DeliveryID(d)); err != nil {
+			return err
 		}
 	}
-	for i, it := range s.Items {
-		n := 0
-		for _, seg := range it.Segs {
-			n += len(seg)
-		}
-		if it.Exists && (s.Parts[it.Part].Thread != it.Thread || n != it.Len) {
-			return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d of %d", i, it.Thread, it.Part,
-				s.Parts[it.Part].Thread, it.Len, n)
+	for i := range s.Turns {
+		if err := s.turnOK(i); err != nil {
+			return err
 		}
 	}
-	for t, th := range s.Threads {
-		if o := s.Ops[th.Op]; th.Op != 0 && (o.Thread != model.ThreadID(t) || o.State == model.OpDone) {
-			return fmt.Errorf("thread %d waits on operation %d of thread %d, state %d", t, th.Op, o.Thread, o.State)
+	for i := range s.Items {
+		if err := s.itemOK(i, model.Item{}); err != nil {
+			return err
 		}
 	}
-	asking := 0
-	for r, rq := range s.Requests {
-		if rq.Exists && rq.State != model.ReqClosed {
-			asking++
-			if !slices.Contains(s.Asking, model.RequestID(r)) {
-				return fmt.Errorf("request %d is open but not in %v", r, s.Asking)
-			}
+	open := 0
+	for r := range s.Requests {
+		if err := s.requestOK(r); err != nil {
+			return err
+		}
+		if s.Requests[r].Exists && s.Requests[r].State != model.ReqClosed {
+			open++
 		}
 	}
-	if asking != len(s.Asking) {
-		return fmt.Errorf("asking %v, but %d requests are open", s.Asking, asking)
+	if open != len(s.Asking) {
+		return fmt.Errorf("asking %v, but %d requests are open", s.Asking, open)
 	}
-	keys, children := map[int]bool{}, map[model.ThreadID]bool{}
-	for _, sp := range s.Spawns {
-		if keys[sp.Key] || children[sp.Child] {
-			return fmt.Errorf("spawn key %d: more than one child, or a child spawned twice (%v)", sp.Key, s.Spawns)
+	for i := range s.Spawns {
+		if err := s.spawnOK(i); err != nil {
+			return err
 		}
-		keys[sp.Key], children[sp.Child] = true, true
 	}
-	replies := map[model.ThreadID]int{}
+	replied := map[model.ThreadID]bool{}
 	for _, dl := range s.Deliveries {
 		if dl.Kind == model.DReply {
-			replies[dl.From]++
-			if replies[dl.From] > 1 {
-				return fmt.Errorf("t%d replied %d times", dl.From, replies[dl.From])
+			if replied[dl.From] {
+				return fmt.Errorf("t%d replied twice", dl.From)
 			}
+			replied[dl.From] = true
 		}
 	}
 	for _, e := range s.Inflight {
-		if e.Gen != s.Procs[e.Slot].Gen {
-			return fmt.Errorf("effect %d targets gen %d but slot %d is gen %d", e.ID, e.Gen, e.Slot, s.Procs[e.Slot].Gen)
+		if err := s.fenced(e); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// stepInvariants runs Invariants' checks over what the last step touched: the rows it wrote
+// or added, the threads and participants they belong to, and the effects it issued or
+// settled. A row the step didn't touch keeps the invariants it had, so a delta costs the
+// checks of its item.
+func (s *State) stepInvariants(b model.Batch) error {
+	u := &s.undo
+	var threads, parts []int
+	addThread := func(t model.ThreadID) {
+		if t != model.NoThread && !slices.Contains(threads, int(t)) {
+			threads = append(threads, int(t))
+		}
+	}
+	for _, t := range touched(&u.threads, len(s.Threads)) {
+		addThread(model.ThreadID(t))
+	}
+	for _, p := range touched(&u.parts, len(s.Parts)) {
+		addThread(s.Parts[p].Thread)
+	}
+	for _, d := range touched(&u.deliveries, len(s.Deliveries)) {
+		addThread(s.Deliveries[d].Thread)
+		if err := s.deliveryOK(model.DeliveryID(d)); err != nil {
+			return err
+		}
+	}
+	for _, i := range touched(&u.turns, len(s.Turns)) {
+		addThread(s.Turns[i].Thread)
+		if err := s.turnOK(i); err != nil {
+			return err
+		}
+	}
+	for _, e := range b.Effects {
+		addThread(e.Thread)
+		if err := s.fenced(e); err != nil {
+			return err
+		}
+	}
+	for _, e := range u.inflight {
+		if !slices.ContainsFunc(s.Inflight, func(x model.Effect) bool { return x.ID == e.ID }) {
+			addThread(e.Thread) // settled or dropped
+		}
+	}
+	for _, slot := range touched(&u.procs, len(s.Procs)) {
+		for _, e := range s.Inflight {
+			if e.Slot != slot {
+				continue
+			}
+			if err := s.fenced(e); err != nil {
+				return err
+			}
+		}
+	}
+	for _, t := range threads {
+		if err := s.threadOK(model.ThreadID(t)); err != nil {
+			return err
+		}
+		for _, p := range s.Threads[t].Parts {
+			if !slices.Contains(parts, int(p)) {
+				parts = append(parts, int(p))
+			}
+		}
+	}
+	for _, p := range parts {
+		if err := s.partOK(model.ParticipantID(p)); err != nil {
+			return err
+		}
+	}
+	// A message taken out of a queue must have left the queued states with it; the message
+	// itself may be untouched.
+	for j, t := range u.threads.ids {
+		for _, d := range u.threads.rows[j].Queue {
+			if !slices.Contains(s.Threads[t].Queue, d) && queued(s.Deliveries[d].State) {
+				return fmt.Errorf("thread %d: open d%d left its queue", t, d)
+			}
+		}
+	}
+	for _, i := range touched(&u.items, len(s.Items)) {
+		var pre model.Item
+		if j := slices.Index(u.items.ids, i); j >= 0 {
+			pre = u.items.rows[j]
+		}
+		if err := s.itemOK(i, pre); err != nil {
+			return err
+		}
+	}
+	for _, r := range touched(&u.requests, len(s.Requests)) {
+		if err := s.requestOK(r); err != nil {
+			return err
+		}
+	}
+	for i := u.spawns; i < len(s.Spawns); i++ {
+		if err := s.spawnOK(i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// touched lists the rows of a collection of length n that the step wrote or added.
+func touched[T any](l *saved[T], n int) []int {
+	if n == l.n {
+		return l.ids
+	}
+	ids := slices.Clone(l.ids)
+	for i := l.n; i < n; i++ {
+		ids = append(ids, i)
+	}
+	return ids
+}
+
+func queued(st model.DState) bool {
+	return st == model.DQueued || st == model.DDispatching || st == model.DUncertain
+}
+
+func (s *State) partOK(p model.ParticipantID) error {
+	pt := s.Parts[p]
+	if pt.Running != 0 {
+		if tu := s.findTurn(pt.Running); tu == nil || !tu.Running || tu.Part != p {
+			return fmt.Errorf("p%d names turn %d, which is not its running turn", p, pt.Running)
+		}
+	}
+	for _, st := range []struct {
+		s model.SState
+		e model.EKind
+	}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}} {
+		if pt.Session == st.s && !s.hasInflight(func(e model.Effect) bool { return e.Kind == st.e && e.Part == p }) {
+			return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
+		}
+	}
+	h := s.head(pt.Thread)
+	uncertain := h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
+	if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != model.HoldFrozen {
+		return fmt.Errorf("p%d: cut %d with no message of its on its way in to check", p, pt.Cut)
+	}
+	return nil
+}
+
+// turnOK checks the turn at index i; with partOK, a participant runs at most one turn.
+func (s *State) turnOK(i int) error {
+	if tu := s.Turns[i]; tu.Running && s.Parts[tu.Part].Running != tu.ID {
+		return fmt.Errorf("p%d: turn %d runs but the participant names %d", tu.Part, tu.ID, s.Parts[tu.Part].Running)
+	}
+	return nil
+}
+
+func (s *State) threadOK(t model.ThreadID) error {
+	th := s.Threads[t]
+	for i, d := range th.Queue {
+		dl := s.Deliveries[d]
+		if slices.Contains(th.Queue[:i], d) || dl.Thread != t || s.Parts[dl.To].Thread != t {
+			return fmt.Errorf("thread %d: queue %v malformed", t, th.Queue)
+		}
+		switch dl.State {
+		case model.DQueued:
+		case model.DDispatching, model.DUncertain:
+			if i != 0 {
+				return fmt.Errorf("thread %d: d%d is %d but not at the head", t, d, dl.State)
+			}
+		default:
+			return fmt.Errorf("thread %d: d%d in queue with state %d", t, d, dl.State)
+		}
+	}
+	if h := s.head(t); h != 0 && th.Hold != model.HoldFrozen {
+		if dl := s.Deliveries[h]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
+			return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, h)
+		}
+	}
+	if o := s.Ops[th.Op]; th.Op != 0 && (o.Thread != t || o.State == model.OpDone) {
+		return fmt.Errorf("thread %d waits on operation %d of thread %d, state %d", t, th.Op, o.Thread, o.State)
+	}
+	return nil
+}
+
+func (s *State) deliveryOK(d model.DeliveryID) error {
+	dl := s.Deliveries[d]
+	if queued(dl.State) && !slices.Contains(s.Threads[dl.Thread].Queue, d) {
+		return fmt.Errorf("thread %d: open d%d missing from queue", dl.Thread, d)
+	}
+	if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
+		return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)
+	}
+	if tu := s.findTurn(dl.Turn); dl.State == model.DAccepted && dl.Turn != 0 && (tu == nil || tu.Part != dl.To) {
+		return fmt.Errorf("d%d accepted into unknown turn %d", d, dl.Turn)
+	}
+	prompts := 0
+	for _, e := range s.Inflight {
+		if e.Kind == model.EPrompt && e.Delivery == d {
+			prompts++
+		}
+	}
+	if prompts > 1 {
+		return fmt.Errorf("d%d has %d prompts in flight", d, prompts)
+	}
+	return nil
+}
+
+// itemOK checks item i, whose text grew from pre's.
+func (s *State) itemOK(i int, pre model.Item) error {
+	it := s.Items[i]
+	if !it.Exists {
+		return nil
+	}
+	n := pre.Len
+	for _, seg := range it.Segs[min(len(pre.Segs), len(it.Segs)):] {
+		n += len(seg)
+	}
+	if s.Parts[it.Part].Thread != it.Thread || len(it.Segs) < len(pre.Segs) || n != it.Len {
+		return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d of %d", i, it.Thread, it.Part,
+			s.Parts[it.Part].Thread, it.Len, n)
+	}
+	return nil
+}
+
+func (s *State) requestOK(r int) error {
+	rq := s.Requests[r]
+	if open := rq.Exists && rq.State != model.ReqClosed; open != slices.Contains(s.Asking, model.RequestID(r)) {
+		return fmt.Errorf("request %d: open %v, asking %v", r, open, s.Asking)
+	}
+	return nil
+}
+
+func (s *State) spawnOK(i int) error {
+	sp := s.Spawns[i]
+	for j, o := range s.Spawns {
+		if j != i && (o.Key == sp.Key || o.Child == sp.Child) {
+			return fmt.Errorf("spawn key %d: more than one child, or a child spawned twice (%v)", sp.Key, s.Spawns)
+		}
+	}
+	return nil
+}
+
+func (s *State) fenced(e model.Effect) error {
+	if e.Gen != s.Procs[e.Slot].Gen {
+		return fmt.Errorf("effect %d targets gen %d but slot %d is gen %d", e.ID, e.Gen, e.Slot, s.Procs[e.Slot].Gen)
 	}
 	return nil
 }
