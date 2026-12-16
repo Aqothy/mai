@@ -69,6 +69,10 @@ type Delivery struct {
 	// it is dispatched and committed with it: if the provider took it, the participant has
 	// seen through Hi, whichever way the kernel learns that (acceptance or the check).
 	Lo, Hi int
+	// Hops: the turns agents started one after another, since a person's message, that lead
+	// to the turn this one would start (a brief or a reply: one more than the turn that sent
+	// it; a person's message: none; a Continue: as many as the turn it continues).
+	Hops int
 }
 
 type Turn struct {
@@ -77,6 +81,7 @@ type Turn struct {
 	Running     bool
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
+	ByAgent     bool // an agent's brief or reply started it: it counts toward MaxRunning
 }
 
 type SState uint8
@@ -95,6 +100,7 @@ type Hold uint8
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
+	HoldHops            // agents started HopLimit turns one after another without a person
 	HoldCut             // work was cut and maiD won't continue it by itself, or a message didn't arrive
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
 	HoldFrozen          // a self-check failed on a step that touched it; only Rebuild clears it
@@ -136,6 +142,7 @@ type Thread struct {
 	Owes    bool // a reply to the parent is due once this thread settles
 	Chat    int  // the conversation this participant takes part in
 	Seen    int  // chat turns this participant's provider has been given or made itself
+	Hops    int  // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
 	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
 	// since connections end with the daemon.
 	Open       bool
@@ -237,7 +244,11 @@ type State struct {
 	// ContinueWithin: a cut older than this many ticks isn't continued by itself (Claude's
 	// app uses 24 hours); 0 = no limit.
 	ContinueWithin int
-	Now            int // ticks so far
+	// The tree's ceilings, 0 = none: how many levels below its root a thread may spawn into,
+	// how many turns agents started may run in a tree at once, and how many turns agents may
+	// start one after another without a person.
+	MaxDepth, MaxRunning, HopLimit int
+	Now                            int // ticks so far
 
 	dirty dirty // during a step only
 }

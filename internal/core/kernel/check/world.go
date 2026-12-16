@@ -59,13 +59,16 @@ type Config struct {
 
 	NaturalEnd bool // a turn may end on its own; false = agents run until stopped
 	// NoHistory: the agent can't show its history (ACP v1), so a cut can't be checked.
-	NoHistory      bool
-	Resumable      bool   // the provider reopens released sessions
-	IdleAfter      int    // kernel's idle release, in ticks; 0 = off
-	WarmMax        int    // kernel's warm set: quiet unshown sessions kept open; 0 = no bound
-	ContinueWithin int    // kernel's age limit for continuing a cut by itself, in ticks; 0 = none
-	Open           []bool // threads a client shows
-	CheckProgress  bool   // every message the person didn't stop reaches a final state
+	NoHistory bool
+	Resumable bool // the provider reopens released sessions
+	IdleAfter int  // kernel's idle release, in ticks; 0 = off
+	// The tree's ceilings, 0 = none: how deep spawns go, how many turns agents started may
+	// run at once, and how many turns agents may start one after another without a person.
+	MaxDepth, MaxRunning, HopLimit int
+	WarmMax                        int    // kernel's warm set: quiet unshown sessions kept open; 0 = no bound
+	ContinueWithin                 int    // kernel's age limit for continuing a cut by itself, in ticks; 0 = none
+	Open                           []bool // threads a client shows
+	CheckProgress                  bool   // every message the person didn't stop reaches a final state
 	// ActBeforeCommit releases effects as soon as the kernel steps, before the commit.
 	// It exists to show that commit-then-act is necessary.
 	ActBeforeCommit bool
@@ -109,6 +112,9 @@ type person struct {
 	CutAt    []int  // the thread's last activity before its latest cut
 	StopHeld []bool // per delivery: queued when its person pressed Stop; only send now sends it
 	Archived []bool
+	// Hops per delivery: how many turns agents started one after another, since a person's
+	// message, lead to the turn it would start.
+	Hops []int
 }
 
 func (p person) clone() person {
@@ -122,6 +128,7 @@ func (p person) clone() person {
 		append([]int(nil), p.CutAt...),
 		append([]bool(nil), p.StopHeld...),
 		append([]bool(nil), p.Archived...),
+		append([]int(nil), p.Hops...),
 	}
 }
 
@@ -144,6 +151,9 @@ type wsess struct {
 	Tasks int  // background tasks running
 	Stale bool // a turn ran on this session outside maiD since it opened
 	Told  bool // the kernel took a stale rejection from this session
+	// ByAgent: an agent's brief or reply started this turn, so it counts toward the tree's
+	// MaxRunning.
+	ByAgent bool
 }
 
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
@@ -169,6 +179,8 @@ type Node struct {
 	WProcs      []wproc
 	WSess       []wsess
 	WRec        []wrec
+	WHops       []int // per thread: the hops of its latest turn
+	CallHops    []int // per spawn key: the hops of the brief the call makes
 	Taken       []int // per delivery: times the provider took it
 	NextTurn    k.TurnID
 	Script      []Cmd
@@ -199,6 +211,8 @@ func (n *Node) clone() *Node {
 	c.WProcs = append([]wproc(nil), n.WProcs...)
 	c.WSess = append([]wsess(nil), n.WSess...)
 	c.WRec = append([]wrec(nil), n.WRec...)
+	c.WHops = append([]int(nil), n.WHops...)
+	c.CallHops = append([]int(nil), n.CallHops...)
 	c.Taken = append([]int(nil), n.Taken...)
 	c.Script = append([]Cmd(nil), n.Script...)
 	c.Acked = append([]int(nil), n.Acked...)
@@ -268,6 +282,7 @@ func (n *Node) key() [16]byte {
 		e.I(s.Tasks)
 		e.Bool(s.Stale)
 		e.Bool(s.Told)
+		e.Bool(s.ByAgent)
 	}
 	for _, r := range n.WRec {
 		e.I(int(r.Turn))
@@ -281,6 +296,8 @@ func (n *Node) key() [16]byte {
 		}
 	}
 	ints(n.Taken)
+	ints(n.WHops)
+	ints(n.CallHops)
 	e.I(int(n.NextTurn))
 	e.I(len(n.Script))
 	for _, c := range n.Script {
@@ -308,6 +325,7 @@ func (n *Node) key() [16]byte {
 			e.I(int(g))
 		}
 		ints(p.CutAt)
+		ints(p.Hops)
 	}
 	l := n.Left
 	for _, v := range []int{l.Crashes, l.ProcDeaths, l.Hangs, l.SelfTurns, l.Retries, l.Persons,
@@ -330,7 +348,7 @@ func (c *Config) slot(t k.ThreadID) int {
 func Initial(c *Config) *Node {
 	s := k.New(c.Threads, c.Deliveries+c.Persons, 1, c.Shared)
 	s.V1Stop, s.Resumable, s.IdleAfter, s.NoHistory = c.V1Stop, c.Resumable, c.IdleAfter, c.NoHistory
-	s.WarmMax = c.WarmMax
+	s.WarmMax, s.MaxDepth, s.MaxRunning, s.HopLimit = c.WarmMax, c.MaxDepth, c.MaxRunning, c.HopLimit
 	s.Steer, s.ContinueWithin = c.Steer, c.ContinueWithin
 	for t, open := range c.Open {
 		s.Threads[t].Open = open
@@ -360,6 +378,7 @@ func Initial(c *Config) *Node {
 		make([]int, c.Threads),
 		nil,
 		make([]bool, c.Threads),
+		nil,
 	}
 	return &Node{
 		PK: pk, PD: pk.clone(),
@@ -376,6 +395,7 @@ func Initial(c *Config) *Node {
 		WProcs:     make([]wproc, slots),
 		WSess:      make([]wsess, c.Threads),
 		WRec:       make([]wrec, c.Threads),
+		WHops:      make([]int, c.Threads),
 		Taken:      make([]int, len(s.Deliveries)),
 		Script:     append([]Cmd(nil), c.Script...),
 		Acked:      make([]int, len(c.Script)+c.Persons+1),
@@ -428,7 +448,7 @@ func Successors(c *Config, n *Node) []Edge {
 			}
 		}
 		for t, th := range n.D.Threads {
-			if th.Hold == k.HoldCut || th.Hold == k.HoldOpenFailed {
+			if th.Hold == k.HoldCut || th.Hold == k.HoldOpenFailed || th.Hold == k.HoldHops {
 				m := n.clone()
 				m.Left.Persons--
 				m.PersonMsgs++
@@ -455,6 +475,7 @@ func Successors(c *Config, n *Node) []Edge {
 		} else {
 			m.SpawnLeft[i]--
 		}
+		*at(&m.CallHops, sc.Key) = n.WHops[sc.Caller] + 1
 		m.FromMCP[s] = append(m.FromMCP[s], k.Input{Kind: k.IAgent, Cmd: k.CSpawn, Thread: sc.Caller,
 			Key: sc.Key, Slot: s, Gen: n.WProcs[s].Gen})
 		add(fmt.Sprintf("agent t%d calls spawn key %d (retry %v)", sc.Caller, sc.Key, retry), m, nil)
@@ -780,10 +801,12 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 			switch in.Cmd {
 			case k.CSend:
 				n.PK.proceed(in.Thread)
+				n.personTakesOver(in.Thread)
 			case k.CArchive:
 				n.PK.Archived[in.Thread] = in.Archive
 			case k.CSendNow:
 				n.PK.proceed(n.K.Deliveries[in.Delivery].Thread)
+				n.personTakesOver(n.K.Deliveries[in.Delivery].Thread)
 				*at(&n.PK.StopHeld, in.Delivery) = false
 			case k.CStop:
 				for u := range k.ThreadID(len(n.K.Threads)) {
@@ -803,6 +826,20 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 	}
 	for d := pre.deliveries; d < len(n.K.Deliveries); d++ {
 		dl := n.K.Deliveries[d]
+		hops := 0
+		switch dl.Kind {
+		case k.DBrief:
+			for _, sp := range n.K.Spawns {
+				if sp.Child == dl.Thread {
+					hops = *at(&n.CallHops, sp.Key)
+				}
+			}
+		case k.DReply:
+			hops = n.WHops[dl.From] + 1
+		case k.DContinue:
+			hops = n.WHops[dl.Thread]
+		}
+		*at(&n.PK.Hops, d) = hops
 		if dl.Kind != k.DContinue {
 			continue
 		}
@@ -854,6 +891,20 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 		}
 	}
 	return nil
+}
+
+// personTakesOver records a person's go-ahead on t: what agents queued there goes on as the
+// person's, so its hops start again.
+func (n *Node) personTakesOver(t k.ThreadID) {
+	for _, d := range n.K.Threads[t].Queue {
+		*at(&n.PK.Hops, d) = 0
+	}
+}
+
+// overHops reports whether t's next message would start a turn past the hop limit.
+func overHops(c *Config, n *Node, t k.ThreadID) bool {
+	q := n.D.Threads[t].Queue
+	return c.HopLimit > 0 && len(q) > 0 && n.D.Deliveries[q[0]].Kind != k.DPerson && *at(&n.PD.Hops, q[0]) > c.HopLimit
 }
 
 func inTree(s *k.State, u, root k.ThreadID) bool {
@@ -920,7 +971,7 @@ func (n *Node) endTurn(slot int, t k.ThreadID) {
 		n.WRec[t].Done = true
 	}
 	turn := ws.Turn
-	ws.Turn, ws.Self = 0, false
+	ws.Turn, ws.Self, ws.ByAgent = 0, false, false
 	n.emit(slot, k.Input{Kind: k.IEvent, Ev: k.EvTurnEnded, Thread: t, Turn: turn})
 }
 
@@ -998,6 +1049,18 @@ func worldHandle(c *Config, n *Node, e k.Effect, dieAfterTaking bool) {
 			n.NextTurn++
 			turn = n.NextTurn
 			n.WRec[e.Thread] = wrec{Turn: turn}
+			// Only a Prompt released before its commit (ActBeforeCommit) names a delivery the
+			// committed state doesn't have yet; that case has no agents.
+			kind, hops := k.DPerson, *at(&n.PD.Hops, e.Delivery)
+			if int(e.Delivery) < len(n.D.Deliveries) {
+				kind = n.D.Deliveries[e.Delivery].Kind
+			}
+			n.WHops[e.Thread] = hops
+			if c.HopLimit > 0 && kind != k.DPerson && hops > c.HopLimit {
+				n.Violations = append(n.Violations, fmt.Sprintf("t%d started a turn %d hops from a person, past the limit %d",
+					e.Thread, hops, c.HopLimit))
+			}
+			ws.ByAgent = kind == k.DBrief || kind == k.DReply
 		}
 		if dieAfterTaking {
 			n.die(c, e.Slot)
@@ -1041,7 +1104,7 @@ func worldHandle(c *Config, n *Node, e k.Effect, dieAfterTaking bool) {
 
 // at returns &(*s)[i], growing the slice: deliveries made by the kernel (briefs, replies,
 // Continues) have IDs the configuration didn't list.
-func at[T any](s *[]T, i k.DeliveryID) *T {
+func at[T any, I ~int](s *[]T, i I) *T {
 	if n := int(i) + 1 - len(*s); n > 0 {
 		*s = append(*s, make([]T, n)...)
 	}

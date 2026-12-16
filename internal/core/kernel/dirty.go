@@ -43,7 +43,8 @@ func (d *dirty) proc(slot int) {
 }
 
 // touch marks t changed: its own rules, its slot's (which read its session, queue and
-// effects), its ancestors' (whether they settled) and its chat's (who has the floor).
+// effects), its ancestors' (whether they settled), its chat's (who has the floor) and, under
+// MaxRunning, its tree's.
 func (s *State) touch(t ThreadID) {
 	s.dirty.changed = insert(s.dirty.changed, int(t))
 	if s.dirty.all {
@@ -55,10 +56,11 @@ func (s *State) touch(t ThreadID) {
 	for p := s.Threads[t].Parent; p != NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
 	}
-	chat := s.Threads[t].Chat
-	for u := range s.Threads {
-		if ThreadID(u) != t && s.Threads[u].Chat == chat && !mut("dirty-skips-chat") {
-			s.dirty.thread(u)
+	// The chat's floor, and the tree's count of turns agents run (MaxRunning).
+	chat, root := s.Threads[t].Chat, s.root(t)
+	for u := range ThreadID(len(s.Threads)) {
+		if u != t && (s.Threads[u].Chat == chat && !mut("dirty-skips-chat") || s.MaxRunning > 0 && s.root(u) == root) {
+			s.dirty.thread(int(u))
 		}
 	}
 }

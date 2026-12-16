@@ -235,13 +235,13 @@ func (s *State) agent(in Input) {
 			break
 		}
 	}
-	if child == NoThread {
+	if child == NoThread || s.MaxDepth > 0 && s.depth(in.Thread)+1 > s.MaxDepth && !mut("depth-ignored") {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
 	s.Spawns = append(s.Spawns, Spawn{Key: in.Key, Child: child})
 	c := &s.Threads[child]
 	c.Exists, c.Parent, c.Owes, c.LastActive = true, in.Thread, true, s.Now
-	s.Deliveries = append(s.Deliveries, Delivery{Thread: child, State: DQueued, Kind: DBrief})
+	s.Deliveries = append(s.Deliveries, Delivery{Thread: child, State: DQueued, Kind: DBrief, Hops: s.turnHops(in.Thread) + 1})
 	c.Queue = append(c.Queue, DeliveryID(len(s.Deliveries)-1))
 	s.touch(child)
 }
@@ -269,6 +269,8 @@ func (s *State) event(in Input) {
 			s.popHead(e.Thread, e.Delivery)
 			if !e.Steer && !mut("accept-without-turn") {
 				s.startTurn(e.Thread, in.Turn)
+				s.turn(in.Turn).ByAgent = d.Kind == DBrief || d.Kind == DReply
+				s.Threads[e.Thread].Hops = d.Hops
 			}
 		}
 	case EvRejected:

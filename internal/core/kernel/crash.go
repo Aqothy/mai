@@ -89,6 +89,7 @@ func (s *State) checked(t ThreadID, d DeliveryID, probe Probe, finished bool) {
 		dl := &s.Deliveries[d]
 		if probe == ProbeTaken {
 			dl.State, taken = DAccepted, true
+			th.Hops = dl.Hops
 			if !mut("seen-ignores-probe") {
 				th.Seen = dl.Hi
 			}
@@ -122,7 +123,7 @@ func (s *State) continueOrHold(t ThreadID) {
 		s.ContinueWithin > 0 && s.Now-th.CutAt >= s.ContinueWithin && !mut("continue-stale"):
 		s.hold(t, HoldCut)
 	default:
-		s.Deliveries = append(s.Deliveries, Delivery{Thread: t, State: DQueued, Kind: DContinue, Steer: true})
+		s.Deliveries = append(s.Deliveries, Delivery{Thread: t, State: DQueued, Kind: DContinue, Steer: true, Hops: th.Hops})
 		s.enqueue(t, DeliveryID(len(s.Deliveries)-1), true)
 		th.AutoContinued = true
 		th.LastActive = s.Now

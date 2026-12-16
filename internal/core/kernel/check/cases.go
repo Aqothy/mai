@@ -132,6 +132,14 @@ var Cases = []Case{
 	{Config{Name: "orch-handoff-crash", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 2,
 		Script: []Cmd{send(0, 1), send(1, 2)}, MaxPending: 2, Crashes: 1, ProcDeaths: 1,
 		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// The tree's ceilings: a spawn past the depth is refused; agents' turns wait while the tree
+	// runs MaxRunning of them; a chain of agents' turns past the hop limit waits for a person.
+	{Config{Name: "orch-depth", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}, {1, 2}}, MaxDepth: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-running", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}, {0, 2}}, MaxRunning: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-hops", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}, {1, 2}}, HopLimit: 2, Persons: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A retried spawn with room for a second child: the key must make it a no-op.
 	{Config{Name: "orch-spawn-retry", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Retries: 1, NaturalEnd: true, CheckProgress: true}, ""},
@@ -226,6 +234,10 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"warm-releases-newest", "warm-set"},
 	{"continue-archived", "archive-cut"},
 	{"archive-keeps-session", "archive-cut"},
+	{"depth-ignored", "orch-depth"},
+	{"running-ignored", "orch-running"},
+	{"hops-ignored", "orch-hops"},
+	{"hops-kept-after-person", "orch-hops"},
 	{"dispatch-while-stopped", "orch-stop-parent-only"},
 	{"no-dispatching-state", "v2-stop"},
 	{"steer-into-stopping", "v2-steer-stopping"},

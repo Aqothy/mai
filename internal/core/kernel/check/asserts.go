@@ -23,6 +23,26 @@ func invariants(c *Config, n *Node) error {
 			return fmt.Errorf("d%d was checked %d times: a cut is checked once", d, n.Probes[d])
 		}
 	}
+	// The tree's ceilings.
+	agents := map[k.ThreadID]int{}
+	for t, th := range n.D.Threads {
+		if !th.Exists {
+			continue
+		}
+		root, depth := k.ThreadID(t), 0
+		for ; n.D.Threads[root].Parent != k.NoThread; root = n.D.Threads[root].Parent {
+			depth++
+		}
+		if c.MaxDepth > 0 && depth > c.MaxDepth {
+			return fmt.Errorf("t%d is %d levels below its root, past the limit %d", t, depth, c.MaxDepth)
+		}
+		if ws := n.WSess[t]; ws.Turn != 0 && ws.ByAgent {
+			agents[root]++
+			if c.MaxRunning > 0 && agents[root] > c.MaxRunning {
+				return fmt.Errorf("t%d's tree runs %d turns agents started, past the limit %d", root, agents[root], c.MaxRunning)
+			}
+		}
+	}
 	// Handoff: what each provider was given is a prefix of the others' turns in its chat,
 	// in order, with nothing skipped and nothing twice (unless a person chose a resend).
 	for t, got := range n.WCtx {

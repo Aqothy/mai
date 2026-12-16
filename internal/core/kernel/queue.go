@@ -26,6 +26,12 @@ func (s *State) proceed(t ThreadID) {
 		th.Hold = HoldNone
 	}
 	th.Force, th.AutoContinued = false, false
+	if !mut("hops-kept-after-person") {
+		// What agents queued here goes on as the person's: its hops start again.
+		for _, d := range th.Queue {
+			s.Deliveries[d].Hops = 0
+		}
+	}
 	// The person acted after the cut, so nothing is continued; a message cut on its way in is
 	// still checked, so it is neither lost nor sent twice.
 	if h := s.head(t); h != 0 && s.Deliveries[h].State == DUncertain {
@@ -53,6 +59,21 @@ func (s *State) enqueue(t ThreadID, d DeliveryID, front bool) {
 func (s *State) unqueue(t ThreadID, d DeliveryID) {
 	th := &s.Threads[t]
 	th.Queue = slices.DeleteFunc(slices.Clone(th.Queue), func(x DeliveryID) bool { return x == d })
+}
+
+func (s *State) root(t ThreadID) ThreadID {
+	for s.Threads[t].Parent != NoThread {
+		t = s.Threads[t].Parent
+	}
+	return t
+}
+
+func (s *State) depth(t ThreadID) int {
+	n := 0
+	for ; s.Threads[t].Parent != NoThread; t = s.Threads[t].Parent {
+		n++
+	}
+	return n
 }
 
 // inTree reports whether u is t or one of its descendants.

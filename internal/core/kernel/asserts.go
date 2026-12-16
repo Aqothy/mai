@@ -68,6 +68,13 @@ func (s *State) Asserts(before int, b Batch) error {
 			if err := s.floorAsserts(e); err != nil {
 				return err
 			}
+			if k := s.Deliveries[e.Delivery].Kind; !e.Steer && (k == DBrief || k == DReply) &&
+				s.MaxRunning > 0 && s.agentLoad(e.Thread) > s.MaxRunning {
+				return fmt.Errorf("prompt to t%d past its tree's MaxRunning", e.Thread)
+			}
+			if !e.Steer && s.overHops(e.Delivery) {
+				return fmt.Errorf("prompt to t%d past the hop limit", e.Thread)
+			}
 		case EInterrupt:
 			if !s.V1Stop && th.Hold != HoldStopped && th.Hold != HoldFrozen {
 				return fmt.Errorf("interrupt issued on t%d, which isn't stopped", e.Thread)

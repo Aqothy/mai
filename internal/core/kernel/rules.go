@@ -19,7 +19,7 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 	if th.Owes && s.settled(t) {
 		th.Owes = false
 		par := th.Parent
-		s.Deliveries = append(s.Deliveries, Delivery{Thread: par, State: DQueued, Kind: DReply, From: t, Steer: true})
+		s.Deliveries = append(s.Deliveries, Delivery{Thread: par, State: DQueued, Kind: DReply, From: t, Steer: true, Hops: th.Hops + 1})
 		s.enqueue(par, DeliveryID(len(s.Deliveries)-1), false)
 		s.Threads[par].LastActive = s.Now
 		s.touch(par)
@@ -82,6 +82,11 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") {
 		return changed
 	}
+	if th.Running == 0 && s.overHops(head) && !mut("hops-ignored") {
+		// Agents went back and forth long enough: the next turn waits for a person.
+		s.hold(t, HoldHops)
+		return true
+	}
 	if th.Stale {
 		// Reopen the session before sending: resuming imports the turns that ran outside.
 		// A running turn or background task is never cut for it.
@@ -110,6 +115,10 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 			return changed
 		}
 		join = th.Running
+	}
+	if k := d.Kind; join == 0 && (k == DBrief || k == DReply) && s.MaxRunning > 0 &&
+		s.agentLoad(t) >= s.MaxRunning && !mut("running-ignored") {
+		return changed // the tree runs as many turns agents started as it may
 	}
 	// Committed as Dispatching before the Prompt can leave (commit, then act). The chat
 	// turns this participant hasn't seen go with it as handoff context.
@@ -286,6 +295,43 @@ func (s *State) anyTurn(slot int) bool {
 		}
 	}
 	return false
+}
+
+// overHops reports whether d is an agent's or maiD's message that would start a turn past
+// the hop limit.
+func (s *State) overHops(d DeliveryID) bool {
+	dl := s.Deliveries[d]
+	return s.HopLimit > 0 && dl.Kind != DPerson && dl.Hops > s.HopLimit
+}
+
+// turnHops is the hops of the turn t's agent works in. An agent's call can reach the kernel
+// before the acceptance of the message that started its turn (they come from different
+// sources), so while that message is on its way in, the turn is its.
+func (s *State) turnHops(t ThreadID) int {
+	if h := s.head(t); s.Threads[t].Running == 0 && h != 0 && s.Deliveries[h].State == DDispatching {
+		return s.Deliveries[h].Hops
+	}
+	return s.Threads[t].Hops
+}
+
+// agentLoad counts the turns agents started that run in t's tree, and agents' messages on
+// their way in to start one.
+func (s *State) agentLoad(t ThreadID) int {
+	root, n := s.root(t), 0
+	for u := range ThreadID(len(s.Threads)) {
+		th := s.Threads[u]
+		if !th.Exists || s.root(u) != root {
+			continue
+		}
+		if th.Running != 0 && s.turn(th.Running).ByAgent {
+			n++
+		} else if h := s.head(u); th.Running == 0 && h != 0 {
+			if d := s.Deliveries[h]; d.State == DDispatching && (d.Kind == DBrief || d.Kind == DReply) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // floorTaken reports whether another participant of t's chat has the floor: its turn runs, or

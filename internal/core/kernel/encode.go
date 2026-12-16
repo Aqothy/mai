@@ -91,6 +91,7 @@ func (e *Enc) State(s *State) {
 		e.I(th.Tasks)
 		e.I(th.LastActive)
 		e.Bool(th.Archived)
+		e.I(th.Hops)
 	}
 	e.I(len(s.Deliveries))
 	for _, d := range s.Deliveries {
@@ -104,6 +105,7 @@ func (e *Enc) State(s *State) {
 		e.I(int(d.From))
 		e.I(d.Lo)
 		e.I(d.Hi)
+		e.I(d.Hops)
 	}
 	e.I(len(s.Turns))
 	for _, t := range s.Turns {
@@ -112,6 +114,7 @@ func (e *Enc) State(s *State) {
 		e.Bool(t.Running)
 		e.Bool(t.Stopping)
 		e.Bool(t.Interrupted)
+		e.Bool(t.ByAgent)
 	}
 	for _, p := range s.Procs {
 		e.U(uint8(p.State))
@@ -146,5 +149,8 @@ func (e *Enc) State(s *State) {
 	e.I(s.IdleAfter)
 	e.I(s.WarmMax)
 	e.I(s.ContinueWithin)
+	e.I(s.MaxDepth)
+	e.I(s.MaxRunning)
+	e.I(s.HopLimit)
 	e.I(s.Now)
 }

@@ -67,14 +67,15 @@ func goals(c *Config, n *Node) error {
 		}
 		// Progress, judged by the person's record and the world's, not the kernel's flags.
 		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[t] >= c.ContinueWithin
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t)
 		switch rec := n.WRec[t]; {
 		case len(th.Queue) > 0 && !excused:
 			// Every message reaches the provider unless the person stopped the thread, or
 			// something only they can decide waits for them.
 			return fmt.Errorf("thread %d: %v never delivered", t, th.Queue)
 		case th.Hold == k.HoldCut && !n.PK.MustWait[t] && !stale,
-			th.Hold == k.HoldOpenFailed && !n.PK.OpenFailed[t]:
+			th.Hold == k.HoldOpenFailed && !n.PK.OpenFailed[t],
+			th.Hold == k.HoldHops && !overHops(c, n, t):
 			return fmt.Errorf("thread %d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
 		case rec.Turn != 0 && !rec.Done && !rec.Self && n.WSess[t].Turn == 0 && !excused:
 			// Work a cut left unfinished is continued, or shown to the person.
