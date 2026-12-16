@@ -46,10 +46,16 @@ func (d *dirty) proc(slot int) {
 	}
 }
 
+// noteChanged records that the step changed t, for Contained, without running any rule: what
+// changed is read by none.
+func (s *State) noteChanged(t model.ThreadID) {
+	s.dirty.changed = insert(s.dirty.changed, int(t))
+}
+
 // touch marks t changed: its own rules, its sessions' slots (which read its sessions, queue
 // and effects), its ancestors' (whether they settled) and, under MaxRunning, its tree's.
 func (s *State) touch(t model.ThreadID) {
-	s.dirty.changed = insert(s.dirty.changed, int(t))
+	s.noteChanged(t)
 	if s.dirty.all {
 		return
 	}

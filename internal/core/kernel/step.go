@@ -162,6 +162,10 @@ func (s *State) event(in model.Input) {
 	if (in.Gen != p.Gen || p.State != model.PUp) && !mut("no-fence") {
 		return // fenced: an older process, or one the kernel already counts as gone
 	}
+	if in.Ev == model.EvItem || in.Ev == model.EvAppend {
+		s.itemEvent(in)
+		return
+	}
 	pt := s.part(in.Part)
 	s.touch(pt.Thread)
 	if s.Threads[pt.Thread].Hold == model.HoldFrozen {
@@ -205,9 +209,13 @@ func (s *State) event(in model.Input) {
 		}
 	case model.EvTaskStarted:
 		pt.Tasks++
+		s.upsert(in.Part, in.Item, in.Turn, model.ItemTask, model.ItemRunning, "")
 	case model.EvTaskEnded:
 		pt.Tasks--
 		s.thread(pt.Thread).LastActive = s.Now
+		if int(in.Item) < len(s.Items) && s.Items[in.Item].Exists {
+			s.item(in.Item).Status = model.ItemDone
+		}
 	case model.EvDone, model.EvFailed:
 		e, ok := s.takeInflight(in.Effect, anyEffect)
 		if !ok || e.Part == model.NoPart {
@@ -234,6 +242,7 @@ func (s *State) event(in model.Input) {
 				s.endTurn(e.Part)
 			}
 			ept.Session, ept.Stale = model.SNone, false
+			s.endTasks(e.Part)
 			if s.perSession(e.Part) && !mut("open-on-released-proc") {
 				// A per-session process (Claude Code) is exiting on stdin EOF; mark it
 				// draining so nothing opens on it before IProcExited arrives.
@@ -245,6 +254,48 @@ func (s *State) event(in model.Input) {
 	case model.EvProbed:
 		if e, ok := s.takeInflight(in.Effect, model.EProbe); ok {
 			s.checked(e.Part, e.Delivery, in.Probe, in.Finished)
+		}
+	}
+}
+
+// itemEvent applies an item's upsert or text append. No rule reads items, so it runs none: a
+// streamed delta costs its append. A frozen thread takes neither: its rebuild imports them.
+func (s *State) itemEvent(in model.Input) {
+	t := s.Parts[in.Part].Thread
+	if s.Threads[t].Hold == model.HoldFrozen {
+		return
+	}
+	s.noteChanged(t)
+	if in.Ev == model.EvItem {
+		s.upsert(in.Part, in.Item, in.Turn, in.ItemKind, in.Status, in.Text)
+		return
+	}
+	if int(in.Item) >= len(s.Items) || !s.Items[in.Item].Exists || s.Items[in.Item].Part != in.Part {
+		return // the adapter upserts an item before it appends to it
+	}
+	it := s.item(in.Item)
+	it.Segs = append(it.Segs, in.Text)
+	it.Len += len(in.Text)
+}
+
+// upsert creates item i of p's turn, or replaces its status and fields.
+func (s *State) upsert(p model.ParticipantID, i model.ItemID, turn model.TurnID, kind model.ItemKind, st model.ItemStatus, fields string) {
+	if n := int(i) + 1 - len(s.Items); n > 0 {
+		s.Items = append(s.Items, make([]model.Item, n)...)
+	}
+	it := s.item(i)
+	if !it.Exists {
+		*it = model.Item{Exists: true, Thread: s.Parts[p].Thread, Part: p, Turn: turn, Kind: kind}
+	}
+	it.Status, it.Fields = st, fields
+}
+
+// endTasks ends p's background tasks with its session.
+func (s *State) endTasks(p model.ParticipantID) {
+	s.part(p).Tasks = 0
+	for i, it := range s.Items {
+		if it.Part == p && it.Kind == model.ItemTask && it.Status == model.ItemRunning {
+			s.item(model.ItemID(i)).Status = model.ItemFailed
 		}
 	}
 }

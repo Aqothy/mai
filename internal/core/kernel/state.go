@@ -22,6 +22,7 @@ type State struct {
 	Parts      []model.Participant
 	Deliveries []model.Delivery // index is the delivery ID; 0 unused
 	Turns      []model.Turn
+	Items      []model.Item // index is the adapter's item ID
 	Procs      []model.Proc
 	Inflight   []model.Effect
 	Clients    []model.Client
@@ -31,6 +32,7 @@ type State struct {
 	Resumable  bool // the provider can reopen a released session (resume, load)
 	NoHistory  bool // the agent can't show its history (ACP v1): a cut can't be checked
 	Steer      bool // the agent takes a message into its running turn (Claude Code, Codex)
+	StopTask   bool // the agent can end one background task without ending its session
 	IdleAfter  int  // release an unwatched idle session after this many ticks; 0 = never
 	WarmMax    int  // quiet sessions no client shows kept open at most; 0 = no bound
 	// ContinueWithin: a cut older than this many ticks isn't continued by itself (Claude's
@@ -114,6 +116,10 @@ func (s State) Clone() State {
 	c.Projects = slices.Clone(s.Projects)
 	c.Deliveries = slices.Clone(s.Deliveries)
 	c.Turns = slices.Clone(s.Turns)
+	c.Items = slices.Clone(s.Items)
+	for i := range c.Items {
+		c.Items[i].Segs = slices.Clone(c.Items[i].Segs)
+	}
 	c.Procs = slices.Clone(s.Procs)
 	for i := range c.Procs {
 		c.Procs[i].Parts = slices.Clone(c.Procs[i].Parts)

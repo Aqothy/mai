@@ -251,7 +251,7 @@ func inputName(in model.Input) string {
 		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Part, in.Delivery, in.Steer, in.Tree, in.Force, in.Archive}))
 	case model.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
-			"TaskStarted", "TaskEnded"}[in.Ev]
+			"TaskStarted", "TaskEnded", "Item", "Append"}[in.Ev]
 		extra := ""
 		switch {
 		case in.Ev == model.EvProbed:

@@ -252,5 +252,8 @@ func (d *decoder) input() model.Input {
 	in.Instance = model.InstanceID(d.i())
 	in.Project = model.ProjectID(d.i())
 	in.Scope = model.Scope(d.u())
+	in.Item = model.ItemID(d.i())
+	in.ItemKind = model.ItemKind(d.u())
+	in.Status = model.ItemStatus(d.u())
 	return in
 }

@@ -39,7 +39,7 @@ func (s *State) Asserts(before int, b model.Batch) error {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case model.EOpen, model.EPrompt, model.EProbe:
+		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
@@ -249,6 +249,16 @@ func (s *State) Invariants() error {
 		}
 		if dispatching > 1 {
 			return fmt.Errorf("d%d has %d prompts in flight", d, dispatching)
+		}
+	}
+	for i, it := range s.Items {
+		n := 0
+		for _, seg := range it.Segs {
+			n += len(seg)
+		}
+		if it.Exists && (s.Parts[it.Part].Thread != it.Thread || n != it.Len) {
+			return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d of %d", i, it.Thread, it.Part,
+				s.Parts[it.Part].Thread, it.Len, n)
 		}
 	}
 	keys, children := map[int]bool{}, map[model.ThreadID]bool{}

@@ -81,3 +81,38 @@ func TestThreadCommands(t *testing.T) {
 	}
 	ok(do(t, &s, model.Input{Cmd: model.CProjectRemove, Project: 0}))
 }
+
+func TestItemStop(t *testing.T) {
+	s := New(1, 1, 1, false)
+	s.StopTask = true
+	ev := func(in model.Input) model.Batch {
+		in.Kind, in.Slot, in.Gen = model.IEvent, 0, 1
+		return s.Step(in)
+	}
+	if do(t, &s, model.Input{Cmd: model.CSend, Part: 0, Delivery: 1}) != model.ROK {
+		t.Fatal("send")
+	}
+	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
+	b = ev(model.Input{Ev: model.EvOpened, Effect: b.Effects[0].ID})
+	ev(model.Input{Ev: model.EvAccepted, Effect: b.Effects[0].ID, Delivery: 1, Turn: 1})
+	ev(model.Input{Ev: model.EvTaskStarted, Item: 3, Turn: 1})
+	if it := s.Items[3]; it.Kind != model.ItemTask || it.Status != model.ItemRunning || s.Parts[0].Tasks != 1 {
+		t.Fatalf("task item %+v", it)
+	}
+	ev(model.Input{Ev: model.EvItem, Item: 4, Turn: 1, ItemKind: model.ItemMessage})
+	b = ev(model.Input{Ev: model.EvAppend, Item: 4, Text: "héllo"})
+	if c := b.Changes; len(c) != 1 || c[0].Op != model.OpAppend || c[0].Offset != 0 || s.Items[4].Text() != "héllo" {
+		t.Fatalf("append: changes %v, text %q", c, s.Items[4].Text())
+	}
+	if do(t, &s, model.Input{Cmd: model.CItemStop, Item: 4}) != model.RInvalid {
+		t.Fatal("stopped an item that isn't a task")
+	}
+	in := model.Input{Kind: model.ICommand, Seq: s.Clients[0].LastSeq + 1, Cmd: model.CItemStop, Item: 3}
+	if b := s.Step(in); len(b.Effects) != 1 || b.Effects[0].Kind != model.EStopTask || b.Effects[0].Item != 3 {
+		t.Fatalf("item.stop effects %v", b.Effects)
+	}
+	ev(model.Input{Ev: model.EvTaskEnded, Item: 3})
+	if s.Items[3].Status != model.ItemDone || s.Parts[0].Tasks != 0 {
+		t.Fatalf("after the task ended: %+v, tasks %d", s.Items[3], s.Parts[0].Tasks)
+	}
+}

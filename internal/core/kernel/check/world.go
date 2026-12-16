@@ -58,6 +58,8 @@ type Config struct {
 	// starts; Ticks, Pressures: clock ticks and memory-pressure reports from the edge;
 	// Outside: a turn runs on an open session outside maiD (`claude --resume` in a terminal).
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside int
+	// Items: item events a running turn emits: its message item, then text appended to it.
+	Items int
 	// DiesOnOpen: the provider's process exits whenever a session opens on it (a broken
 	// install, a bad flag), as often as it is started.
 	DiesOnOpen bool
@@ -94,6 +96,7 @@ type Seg struct {
 type budgets struct {
 	Crashes, ProcDeaths, Hangs, SelfTurns, Retries, Persons int
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside  int
+	Items                                                   int
 }
 
 // person is the checker's own record of what the person asked for and what they must
@@ -165,6 +168,8 @@ type wsess struct {
 	// ByAgent: an agent's brief or reply started this turn, so it counts toward the tree's
 	// MaxRunning.
 	ByAgent bool
+	Item    model.ItemID // this turn's message item, once it has one
+	Task    model.ItemID // the running background task's item
 }
 
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
@@ -194,6 +199,7 @@ type Node struct {
 	CallHops    []int // per spawn key: the hops of the brief the call makes
 	Taken       []int // per delivery: times the provider took it
 	NextTurn    model.TurnID
+	NextItem    model.ItemID
 	Script      []Cmd
 	Sent        int
 	PersonMsgs  int // delivery IDs the person used for new messages, after the script's
@@ -294,6 +300,8 @@ func (n *Node) key() [16]byte {
 		e.Bool(s.Stale)
 		e.Bool(s.Told)
 		e.Bool(s.ByAgent)
+		e.I(int(s.Item))
+		e.I(int(s.Task))
 	}
 	for _, r := range n.WRec {
 		e.I(int(r.Turn))
@@ -310,6 +318,7 @@ func (n *Node) key() [16]byte {
 	ints(n.WHops)
 	ints(n.CallHops)
 	e.I(int(n.NextTurn))
+	e.I(int(n.NextItem))
 	e.I(len(n.Script))
 	for _, c := range n.Script {
 		e.U(uint8(c.Kind))
@@ -343,7 +352,7 @@ func (n *Node) key() [16]byte {
 	}
 	l := n.Left
 	for _, v := range []int{l.Crashes, l.ProcDeaths, l.Hangs, l.SelfTurns, l.Retries, l.Persons,
-		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside} {
+		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items} {
 		e.I(v)
 	}
 	sum := sha256.Sum256(e.B)
@@ -419,7 +428,7 @@ func Initial(c *Config) *Node {
 		Acked:      make([]int, len(c.Script)+c.Persons+1),
 		MaxResends: make([]int, len(s.Deliveries)),
 		Left: budgets{c.Crashes, c.ProcDeaths, c.Hangs, c.SelfTurns, c.Retries, c.Persons,
-			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside},
+			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items},
 	}
 }
 
@@ -592,14 +601,28 @@ func Successors(c *Config, n *Node) []Edge {
 			m := n.clone()
 			m.Left.Tasks--
 			m.WSess[p].Tasks++
-			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskStarted, Part: part})
+			m.NextItem++
+			m.WSess[p].Task = m.NextItem
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskStarted, Part: part, Item: m.NextItem, Turn: ws.Turn})
 			add(fmt.Sprintf("turn %d starts a background task", ws.Turn), m, nil)
 		}
 		if ws.Tasks > 0 {
 			m := n.clone()
 			m.WSess[p].Tasks--
-			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskEnded, Part: part})
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskEnded, Part: part, Item: ws.Task})
 			add(fmt.Sprintf("a background task of p%d ends", p), m, nil)
+		}
+		if ws.Turn != 0 && n.Left.Items > 0 {
+			m := n.clone()
+			m.Left.Items--
+			in := model.Input{Kind: model.IEvent, Ev: model.EvAppend, Part: part, Item: ws.Item, Text: "x"}
+			if ws.Item == 0 {
+				m.NextItem++
+				m.WSess[p].Item = m.NextItem
+				in = model.Input{Kind: model.IEvent, Ev: model.EvItem, Part: part, Item: m.NextItem, Turn: ws.Turn}
+			}
+			m.emit(s, in)
+			add(fmt.Sprintf("turn %d streams item %d", ws.Turn, m.WSess[p].Item), m, nil)
 		}
 		if ws.Turn != 0 && c.NaturalEnd && !ws.Hung {
 			m := n.clone()
@@ -743,12 +766,35 @@ func checkChanges(before, after *k.State, b model.Batch) error {
 	diffRows(&want, before.Rev, model.RowProc, before.Procs, after.Procs, (*model.Enc).Proc)
 	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client)
 	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
+	diffItems(&want, before, after)
 	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
 	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
 		return fmt.Errorf("changes %v (rev %d), but the rows that changed are %v", b.Changes, b.Rev, want)
 	}
 	return nil
+}
+
+// diffItems expects a put for each item that is new or whose fields changed, and an append
+// from its old length for each whose text grew.
+func diffItems(want *[]model.Change, before, after *k.State) {
+	for i, it := range after.Items {
+		var pre model.Item
+		if i < len(before.Items) {
+			pre = before.Items[i]
+		}
+		pre.Segs, pre.Len, pre.Rev, pre.MetaRev = it.Segs, it.Len, it.Rev, it.MetaRev
+		var x, y model.Enc
+		x.Item(pre)
+		y.Item(it)
+		if !bytes.Equal(x.B, y.B) {
+			*want = append(*want, model.Change{Rev: before.Rev + model.Rev(len(*want)+1), Row: model.RowItem, Key: i})
+		}
+		if i < len(before.Items) && it.Len > before.Items[i].Len {
+			*want = append(*want, model.Change{Rev: before.Rev + model.Rev(len(*want)+1), Row: model.RowItem, Key: i,
+				Op: model.OpAppend, Offset: before.Items[i].Len})
+		}
+	}
 }
 
 func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before, after []T, enc func(*model.Enc, T)) {
@@ -1095,7 +1141,7 @@ func (n *Node) endTurn(slot int, p model.ParticipantID) {
 		n.WRec[p].Done = true
 	}
 	turn := ws.Turn
-	ws.Turn, ws.Self, ws.ByAgent = 0, false, false
+	ws.Turn, ws.Self, ws.ByAgent, ws.Item = 0, false, false, 0
 	n.emit(slot, model.Input{Kind: model.IEvent, Ev: model.EvTurnEnded, Part: p, Turn: turn})
 }
 

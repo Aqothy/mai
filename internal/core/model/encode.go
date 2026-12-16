@@ -44,6 +44,7 @@ func (e *Enc) Effect(x Effect) {
 	e.I(x.Lo)
 	e.I(x.Hi)
 	e.U(uint8(x.Why))
+	e.I(int(x.Item))
 }
 
 // Input writes the fields in declaration order; the journal's decoder reads them back.
@@ -77,6 +78,9 @@ func (e *Enc) Input(in Input) {
 	e.I(int(in.Instance))
 	e.I(int(in.Project))
 	e.U(uint8(in.Scope))
+	e.I(int(in.Item))
+	e.U(uint8(in.ItemKind))
+	e.U(uint8(in.Status))
 }
 
 func (e *Enc) Batch(b Batch) {
@@ -87,6 +91,7 @@ func (e *Enc) Batch(b Batch) {
 		e.U(uint8(c.Row))
 		e.I(c.Key)
 		e.U(uint8(c.Op))
+		e.I(c.Offset)
 	}
 	e.I(len(b.Effects))
 	for _, x := range b.Effects {
@@ -211,4 +216,21 @@ func (e *Enc) Project(p Project) {
 	e.S(p.Name)
 	e.S(p.Path)
 	e.Rev(p.Rev)
+}
+
+func (e *Enc) Item(it Item) {
+	e.Bool(it.Exists)
+	e.I(int(it.Thread))
+	e.I(int(it.Part))
+	e.I(int(it.Turn))
+	e.U(uint8(it.Kind))
+	e.U(uint8(it.Status))
+	e.S(it.Fields)
+	e.I(len(it.Segs))
+	for _, seg := range it.Segs {
+		e.S(seg)
+	}
+	e.I(it.Len)
+	e.Rev(it.MetaRev)
+	e.Rev(it.Rev)
 }

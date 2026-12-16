@@ -39,6 +39,12 @@ func (s *State) command(in model.Input, b *model.Batch) {
 		t = s.Deliveries[in.Delivery].Thread
 	case model.CPartRemove, model.CPartRelease:
 		t = s.Parts[in.Part].Thread
+	case model.CItemStop:
+		if int(in.Item) >= len(s.Items) {
+			reply(model.RInvalid)
+			return
+		}
+		t = s.Items[in.Item].Thread
 	case model.CCreate:
 		reply(s.create(in))
 		return
@@ -141,6 +147,16 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			return model.RInvalid
 		}
 		s.release(b, in.Part, model.WhyPerson)
+	case model.CItemStop:
+		it := s.Items[in.Item]
+		slot := s.slot(it.Part)
+		if !s.StopTask || it.Kind != model.ItemTask || it.Status != model.ItemRunning ||
+			s.Procs[slot].State != model.PUp || s.draining(slot) {
+			return model.RInvalid
+		}
+		e := s.effect(model.EStopTask, it.Part)
+		e.Item = in.Item
+		s.issue(b, e)
 	case model.CRebuild:
 		if th.Hold != model.HoldFrozen {
 			return model.RInvalid

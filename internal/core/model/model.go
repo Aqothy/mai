@@ -2,6 +2,8 @@
 // store and the hub share.
 package model
 
+import "strings"
+
 // IDs are typed so one kind can't be passed where another is meant. Delivery 0, turn 0 and
 // generation 0 mean none; a thread with no parent has NoThread.
 type (
@@ -9,6 +11,7 @@ type (
 	ParticipantID int
 	InstanceID    int
 	ProjectID     int
+	ItemID        int // the adapter's, unique per daemon run
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -127,20 +130,20 @@ const (
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
 type Thread struct {
-	Exists  bool            // created, or spawned
-	Deleted bool            // a tombstone: its sessions are released, and nothing new happens in it
+	Exists  bool // created, or spawned
+	Deleted bool // a tombstone: its sessions are released, and nothing new happens in it
 	Title   string
 	Pinned  bool
 	Project ProjectID
 	Parts   []ParticipantID // its agents, each with its own session
 	Address ParticipantID   // the participant a message goes to unless it names one
-	Queue  []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
-	Hold   Hold
-	Force  bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
-	Parent ThreadID
-	By     ParticipantID // the parent's participant that spawned it: its reply goes there
-	Owes   bool          // a reply to the parent is due once this thread settles
-	Hops   int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
+	Queue   []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
+	Hold    Hold
+	Force   bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
+	Parent  ThreadID
+	By      ParticipantID // the parent's participant that spawned it: its reply goes there
+	Owes    bool          // a reply to the parent is due once this thread settles
+	Hops    int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
 	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
 	// since connections end with the daemon.
 	Open       bool
@@ -158,10 +161,10 @@ type Participant struct {
 	Instance InstanceID
 	Slot     int  // the process slot its session runs on
 	Removed  bool // taken out of its thread: its session is released once quiet
-	Session SState
-	Running TurnID
-	Seen    int // the thread's turns (Thread.Log) its provider has been given or made itself
-	Tasks   int // background tasks the provider reports running in this session
+	Session  SState
+	Running  TurnID
+	Seen     int // the thread's turns (Thread.Log) its provider has been given or made itself
+	Tasks    int // background tasks the provider reports running in this session
 	// Stale: turns ran on the open session outside maiD (the adapter found the session file
 	// changed when maiD sent). The session is reopened, which imports them, before anything
 	// is sent; it waits for a running turn or background task to end first.
@@ -213,10 +216,11 @@ const (
 	EInterrupt       // end the running turn
 	ERelease         // end one session gracefully (stdin EOF, thread/unsubscribe, session/close)
 	EProbe           // the one check after a cut, against the agent's own record
+	EStopTask        // end one background task (Item) without ending the session
 )
 
 func (k EKind) String() string {
-	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe"}[k]
+	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask"}[k]
 }
 
 // Why says what asked for a release.
@@ -241,8 +245,9 @@ type Effect struct {
 	Delivery DeliveryID
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
-	Lo, Hi   int // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
-	Why      Why // ERelease
+	Lo, Hi   int    // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
+	Item     ItemID // EStopTask
+	Why      Why    // ERelease
 }
 
 // Spawn records an agent's spawn by its natural key (the tool call's key): MCP has no
@@ -257,6 +262,46 @@ type Client struct {
 	LastSeq int
 	Rev     Rev
 }
+
+type ItemKind uint8
+
+const (
+	ItemMessage ItemKind = iota
+	ItemReasoning
+	ItemTool
+	ItemTask // a background task the agent started: it may outlive its turn
+	ItemExt  // a vendor's own, shown generically
+)
+
+type ItemStatus uint8
+
+const (
+	ItemRunning ItemStatus = iota
+	ItemDone
+	ItemFailed
+)
+
+// Item is one thing a turn produced. Its fields are replaced as a whole; its text only grows,
+// kept as the deltas that made it, so an append costs the delta and the text is joined once,
+// when read.
+type Item struct {
+	Exists bool
+	Thread ThreadID
+	Part   ParticipantID
+	Turn   TurnID
+	Kind   ItemKind
+	Status ItemStatus
+	Fields string   // the adapter's other fields (a tool's input, a title, an exit code), opaque here
+	Segs   []string // the text's deltas, in order; only appended to
+	Len    int      // the text's length in UTF-8 bytes: where the next append starts
+	// MetaRev is the revision of the last change to the fields; Rev, of the last change of any
+	// kind.
+	MetaRev Rev
+	Rev     Rev
+}
+
+// Text joins the item's text.
+func (it Item) Text() string { return strings.Join(it.Segs, "") }
 
 // Scope says how an instance's provider hosts sessions in processes.
 type Scope uint8
@@ -298,6 +343,7 @@ const (
 	RowSpawn
 	RowInstance
 	RowProject
+	RowItem // in its thread's scope
 )
 
 type Op uint8
@@ -305,15 +351,17 @@ type Op uint8
 const (
 	OpPut    Op = iota
 	OpDelete    // a tombstone: a deleted thread's, which ends its scope
+	OpAppend    // an item's text grew from Offset: the row's other fields are unchanged
 )
 
 // Change says a row has a new value, at revision Rev: the store persists it and the hub sends
 // it to the row's scope.
 type Change struct {
-	Rev Rev
-	Row Row
-	Key int // the row's index in its collection
-	Op  Op
+	Rev    Rev
+	Row    Row
+	Key    int // the row's index in its collection
+	Op     Op
+	Offset int // OpAppend: where the appended text starts, in UTF-8 bytes
 }
 
 // Inputs.
@@ -335,26 +383,27 @@ const (
 type CKind uint8
 
 const (
-	CSend    CKind = iota // thread.send to participant Part; Steer is its mode
-	CStop                 // thread.stop; Tree: Stop all, Force: Force stop
-	CSendNow              // delivery.send: a held or queued message goes next
-	CCancel               // delivery.cancel: a person deletes a held or queued message
-	CRebuild              // a frozen thread is rebuilt from the agent's own history
-	CSpawn                // IAgent: participant Part spawns a child; Key is the call's natural key
-	CUpdate               // thread.update: the Fields given, of Text (title), Pin and Archive
-	CCreate               // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
-	CDelete               // thread.delete: Thread and every thread under it
-	CHandoff              // thread.handoff: messages to Thread go to Part unless they name one
-	CMove                 // delivery.move: Delivery moves to Index among the queued messages
-	CPartAdd              // participant.add: an agent of Instance joins Thread
-	CPartRemove           // participant.remove: Part leaves its thread
-	CPartRelease          // participant.release: Part's session ends now
-	CProjectAdd           // project.add: Project, named Text, at Path
-	CProjectUpdate        // project.update: Project's name (Text) and Path
-	CProjectRemove        // project.remove
-	CInstanceAdd          // instance.add: Instance, hosting sessions by Scope, with Settings in Text
-	CInstanceUpdate       // instance.update: Instance's settings (Text)
-	CInstanceRemove       // instance.remove: refused while a participant uses it
+	CSend           CKind = iota // thread.send to participant Part; Steer is its mode
+	CStop                        // thread.stop; Tree: Stop all, Force: Force stop
+	CSendNow                     // delivery.send: a held or queued message goes next
+	CCancel                      // delivery.cancel: a person deletes a held or queued message
+	CRebuild                     // a frozen thread is rebuilt from the agent's own history
+	CSpawn                       // IAgent: participant Part spawns a child; Key is the call's natural key
+	CUpdate                      // thread.update: the Fields given, of Text (title), Pin and Archive
+	CCreate                      // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
+	CDelete                      // thread.delete: Thread and every thread under it
+	CHandoff                     // thread.handoff: messages to Thread go to Part unless they name one
+	CMove                        // delivery.move: Delivery moves to Index among the queued messages
+	CPartAdd                     // participant.add: an agent of Instance joins Thread
+	CPartRemove                  // participant.remove: Part leaves its thread
+	CPartRelease                 // participant.release: Part's session ends now
+	CProjectAdd                  // project.add: Project, named Text, at Path
+	CProjectUpdate               // project.update: Project's name (Text) and Path
+	CProjectRemove               // project.remove
+	CInstanceAdd                 // instance.add: Instance, hosting sessions by Scope, with Settings in Text
+	CInstanceUpdate              // instance.update: Instance's settings (Text)
+	CInstanceRemove              // instance.remove: refused while a participant uses it
+	CItemStop                    // item.stop: end one background task, where the agent can (State.StopTask)
 )
 
 // Fields says which fields a thread.update sets.
@@ -377,8 +426,10 @@ const (
 	EvDone
 	EvFailed
 	EvProbed
-	EvTaskStarted
+	EvTaskStarted // Item: a background task's item
 	EvTaskEnded
+	EvItem   // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
+	EvAppend // ItemAppend: Text extends Item's text
 )
 
 type Probe uint8
@@ -419,6 +470,9 @@ type Input struct {
 	Instance InstanceID
 	Project  ProjectID
 	Scope    Scope
+	Item     ItemID
+	ItemKind ItemKind
+	Status   ItemStatus
 }
 
 type Result uint8

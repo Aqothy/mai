@@ -19,6 +19,7 @@ type undo struct {
 	parts      saved[model.Participant]
 	deliveries saved[model.Delivery]
 	turns      saved[model.Turn]
+	items      saved[model.Item]
 	procs      saved[model.Proc]
 	clients    saved[model.Client]
 	spawns     int
@@ -61,6 +62,7 @@ func (s *State) begin() {
 	u.parts.begin(len(s.Parts))
 	u.deliveries.begin(len(s.Deliveries))
 	u.turns.begin(len(s.Turns))
+	u.items.begin(len(s.Items))
 	u.procs.begin(len(s.Procs))
 	u.clients.begin(len(s.Clients))
 	u.spawns, u.inflight, u.nextEffect, u.now, u.rev = len(s.Spawns), s.Inflight, s.NextEffect, s.Now, s.Rev
@@ -74,6 +76,7 @@ func (s *State) rollback(u *undo) {
 	u.parts.restore(&s.Parts)
 	u.deliveries.restore(&s.Deliveries)
 	u.turns.restore(&s.Turns)
+	u.items.restore(&s.Items)
 	u.procs.restore(&s.Procs)
 	u.clients.restore(&s.Clients)
 	s.Spawns, s.Inflight, s.NextEffect, s.Now, s.Rev = s.Spawns[:u.spawns], u.inflight, u.nextEffect, u.now, u.rev
@@ -105,6 +108,7 @@ func (s *State) changes(b *model.Batch) {
 		spawns = append(spawns, i)
 	}
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
+	s.itemChanges(b)
 	emit(model.RowInstance, changed(&u.instances, s.Instances, same), func(i int) *model.Rev { return &s.Instances[i].Rev })
 	emit(model.RowProject, changed(&u.projects, s.Projects, same), func(i int) *model.Rev { return &s.Projects[i].Rev })
 	b.Rev = s.Rev
@@ -124,6 +128,44 @@ func changed[T any](l *saved[T], rows []T, same func(a, b *T) bool) []int {
 		keys = append(keys, i)
 	}
 	return keys
+}
+
+// itemChanges records the items the step changed: a put when an item is new or its fields
+// changed, and an append from the old length when its text grew.
+func (s *State) itemChanges(b *model.Batch) {
+	u := &s.undo.items
+	keys := slices.Clone(u.ids)
+	slices.Sort(keys)
+	for i := u.n; i < len(s.Items); i++ {
+		keys = append(keys, i)
+	}
+	for _, k := range keys {
+		it := &s.Items[k]
+		var pre model.Item
+		if k < u.n {
+			pre = u.rows[slices.Index(u.ids, k)]
+		}
+		if !sameFields(&pre, it) {
+			s.Rev++
+			it.MetaRev, it.Rev = s.Rev, s.Rev
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k})
+		}
+		if it.Len > pre.Len {
+			s.Rev++
+			it.Rev = s.Rev
+			off := pre.Len
+			if mut("append-offset-after") {
+				off = it.Len
+			}
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k, Op: model.OpAppend, Offset: off})
+		}
+	}
+}
+
+// sameFields compares two versions of an item but for its text.
+func sameFields(a, b *model.Item) bool {
+	return a.Exists == b.Exists && a.Thread == b.Thread && a.Part == b.Part && a.Turn == b.Turn && a.Kind == b.Kind &&
+		a.Status == b.Status && a.Fields == b.Fields
 }
 
 func same[T comparable](a, b *T) bool { return *a == *b }
@@ -184,6 +226,13 @@ func (s *State) proc(slot int) *model.Proc {
 		s.undo.procs.save(s.Procs, slot)
 	}
 	return &s.Procs[slot]
+}
+
+func (s *State) item(i model.ItemID) *model.Item {
+	if s.undo.on {
+		s.undo.items.save(s.Items, int(i))
+	}
+	return &s.Items[i]
 }
 
 func (s *State) instance(i model.InstanceID) *model.Instance {

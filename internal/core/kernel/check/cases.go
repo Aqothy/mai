@@ -198,6 +198,10 @@ var Cases = []Case{
 	// left to its person, not continued.
 	{Config{Name: "archive-cut", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), archive(0)},
 		MaxPending: 1, ProcDeaths: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A turn streams an item while its process may die and the daemon may crash: each change is
+	// a put of the item's fields or an append from its old length.
+	{Config{Name: "items-stream", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Items: 3,
+		Tasks: 1, Crashes: 1, ProcDeaths: 1, NaturalEnd: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
@@ -270,6 +274,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"undo-skips-threads", "v2-stop"},
 	{"changes-miss-added", "v2-stop"},
 	{"delete-not-stopped", "delete-tree"},
+	{"append-offset-after", "items-stream"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 
