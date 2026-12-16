@@ -178,6 +178,10 @@ const (
 	EProbe           // the one check after a cut, against the agent's own record
 )
 
+func (k EKind) String() string {
+	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe"}[k]
+}
+
 // Why says what asked for a release.
 type Why uint8
 

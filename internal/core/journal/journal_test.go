@@ -16,9 +16,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// kernelChecks are the assertions the daemon itself can run on a replay: the checker's state
-// invariants and per-step assertions, and that no command is acknowledged as applied twice.
-// None of them needs the world.
+// kernelChecks are the assertions the daemon itself can run on a replay: the kernel's
+// self-checks, and that no command is acknowledged as applied twice. None needs the world.
 func kernelChecks() Check {
 	acked := map[[2]int]int{}
 	before := -1
@@ -26,13 +25,10 @@ func kernelChecks() Check {
 		if before < 0 || in.Kind == k.IRecovered {
 			before = len(s.Deliveries)
 		}
-		if err := check.StepAsserts(s, before, b); err != nil {
+		if err := s.Asserts(before, b); err != nil {
 			return err
 		}
 		before = len(s.Deliveries)
-		if err := check.StateInvariants(s); err != nil {
-			return err
-		}
 		for _, r := range b.Replies {
 			if r.Result == k.ROK {
 				acked[[2]int{r.Client, r.Seq}]++

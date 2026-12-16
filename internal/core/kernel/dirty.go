@@ -8,7 +8,8 @@ import "slices"
 // next round), so reconciling only the dirty ones gives the full pass's state and batch.
 // The checker asserts that against StepAll on every step.
 type dirty struct {
-	all         bool // StepAll: every thread and slot, every round
+	all         bool  // StepAll: every thread and slot, every round
+	changed     []int // threads the step changed, ascending
 	procPhase   bool
 	cur         int
 	threads     []int // this round's, ascending
@@ -43,6 +44,7 @@ func (d *dirty) proc(slot int) {
 // touch marks t changed: its own rules, its slot's (which read its session, queue and
 // effects), its ancestors' (whether they settled) and its chat's (who has the floor).
 func (s *State) touch(t ThreadID) {
+	s.dirty.changed = insert(s.dirty.changed, int(t))
 	if s.dirty.all {
 		return
 	}
@@ -59,17 +61,17 @@ func (s *State) touch(t ThreadID) {
 	}
 }
 
-// touchProc marks a process slot changed, and with it every thread on it.
+// touchProc marks a process slot changed, and with it every thread on it. A thread the
+// change alters is touched by the caller.
 func (s *State) touchProc(slot int) {
 	if s.dirty.all {
 		return
 	}
+	s.dirty.proc(slot)
 	if !s.Shared {
-		s.touch(ThreadID(slot))
+		s.dirty.thread(slot)
 		return
 	}
-	// Every thread is on the shared slot, so this covers their ancestors and chats too.
-	s.dirty.proc(slot)
 	for t := range s.Threads {
 		s.dirty.thread(t)
 	}

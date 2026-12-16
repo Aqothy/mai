@@ -7,13 +7,20 @@ const MaxRounds = 16
 
 // Step applies one input, then runs the rules of what it touched to their fixpoint, and
 // returns what must happen once the changes are durable.
-func (s *State) Step(in Input) Batch { return s.step(in, false) }
+func (s *State) Step(in Input) Batch {
+	b, _ := s.step(in, false)
+	return b
+}
 
 // StepAll is Step reconciling every thread and slot: the reference its dirty set is
 // checked against.
-func (s *State) StepAll(in Input) Batch { return s.step(in, true) }
+func (s *State) StepAll(in Input) Batch {
+	b, _ := s.step(in, true)
+	return b
+}
 
-func (s *State) step(in Input, all bool) Batch {
+// step also returns the threads it changed.
+func (s *State) step(in Input, all bool) (Batch, []int) {
 	var b Batch
 	s.dirty = dirty{all: all, cur: -1}
 	switch in.Kind {
@@ -59,8 +66,9 @@ func (s *State) step(in Input, all bool) Batch {
 		s.touch(in.Thread)
 	}
 	s.reconcile(&b)
+	changed := s.dirty.changed
 	s.dirty = dirty{}
-	return b
+	return b, changed
 }
 
 func (s *State) command(in Input, b *Batch) {
@@ -207,6 +215,7 @@ func (s *State) agent(in Input) {
 	if in.Gen != p.Gen || p.State != PUp || in.Cmd != CSpawn {
 		return
 	}
+	s.touch(in.Thread)
 	if !mut("spawn-no-key") {
 		for _, sp := range s.Spawns {
 			if sp.Key == in.Key {

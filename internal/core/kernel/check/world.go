@@ -644,7 +644,7 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	if !bytes.Equal(got.B, want.B) {
 		return fmt.Errorf("reconciling the dirty set differs from reconciling everything after %s", inputName(in))
 	}
-	if err := StepAsserts(&m.K, pre.deliveries, b); err != nil {
+	if err := m.K.Asserts(pre.deliveries, b); err != nil {
 		return err
 	}
 	if err := m.notePerson(c, in, b, pre); err != nil {

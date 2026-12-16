@@ -17,6 +17,7 @@ func (s *State) procLost(slot int, restart bool) {
 		if s.slot(t) != slot || !th.Exists {
 			continue
 		}
+		s.touch(t)
 		forced := th.ForceGen != 0 && th.ForceGen == lostGen && !mut("force-crashes-self")
 		th.ForceGen = 0
 		opening := th.Session == SOpening || neverUp && s.head(t) != 0 && !s.held(t)
