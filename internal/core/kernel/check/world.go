@@ -34,9 +34,9 @@ type SpawnCall struct {
 }
 
 type Config struct {
-	Name       string
-	Threads    int
-	Children   int // the last Children thread slots start empty, for spawns
+	Name     string
+	Threads  int
+	Children int // the last Children thread slots start empty, for spawns
 	// Extra adds a participant to each thread listed, after the threads' first ones: thread
 	// t's first participant is t, and Extra[i]'s is Threads+i.
 	Extra      []k.ThreadID
@@ -685,16 +685,23 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	}
 	pre := snapshot(&m.K, in)
 	m.noteCuts(c, in)
+	var before k.Enc
+	before.State(&m.K)
 	full := m.K.Clone()
 	fb := full.StepAll(in)
 	b := m.K.Step(in)
-	var got, want k.Enc
+	var got, want, undone k.Enc
 	got.State(&m.K)
 	got.Batch(b)
 	want.State(&full)
 	want.Batch(fb)
 	if !bytes.Equal(got.B, want.B) {
 		return fmt.Errorf("reconciling the dirty set differs from reconciling everything after %s", inputName(in))
+	}
+	u := m.K.Undone()
+	undone.State(&u)
+	if !bytes.Equal(undone.B, before.B) {
+		return fmt.Errorf("undoing %s doesn't restore the state before it", inputName(in))
 	}
 	if err := m.K.Asserts(pre.deliveries, b); err != nil {
 		return err

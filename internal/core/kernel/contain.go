@@ -12,15 +12,17 @@ import (
 // batch: the daemon then stops, and its restart is the cure (a process-level step doesn't
 // recur after one).
 func (s *State) Contained(in Input, check func(s *State, before int, b Batch) error) (Batch, error) {
-	before := s.Clone()
 	b, changed, err := s.try(in)
 	if err == nil {
-		err = check(s, len(before.Deliveries), b)
+		err = check(s, s.undo.deliveries.n, b)
 	}
 	if err == nil {
 		return b, nil
 	}
-	*s = before
+	s.rollback(&s.undo)
+	s.dirty = dirty{}
+	s.begin()
+	defer func() { s.undo.on = false }()
 	changed = slices.DeleteFunc(changed, func(t int) bool { return !s.Threads[t].Exists })
 	if len(changed) == 0 {
 		return Batch{}, err
@@ -28,7 +30,7 @@ func (s *State) Contained(in Input, check func(s *State, before int, b Batch) er
 	var fb Batch
 	if in.Kind == ICommand && in.Seq == s.Clients[in.Client].LastSeq+1 {
 		// The command is used up, with the freeze as its result, so a retry stops.
-		s.Clients[in.Client].LastSeq = in.Seq
+		s.client(in.Client).LastSeq = in.Seq
 		fb.Replies = append(fb.Replies, Reply{in.Client, in.Seq, RFrozen})
 	}
 	for _, t := range changed {
@@ -57,16 +59,16 @@ func (s *State) try(in Input) (b Batch, changed []int, err error) {
 // per-session processes are ended, and nothing else about it changes until it is rebuilt.
 // Effects it had in flight are dropped, so their outcomes change nothing.
 func (s *State) freeze(t ThreadID, b *Batch) {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	th.Hold = HoldFrozen
 	s.dropInflight(func(e Effect) bool { return e.Thread == t })
 	for _, p := range th.Parts {
-		pt := &s.Parts[p]
+		pt := s.part(p)
 		pt.Cut, pt.AutoContinued = CutNone, false
 		if pt.Session == SOpening || pt.Session == SClosing {
 			pt.Session = SNone
 		}
-		proc := &s.Procs[s.slot(p)]
+		proc := s.proc(s.slot(p))
 		if proc.State == PUp && pt.Running != 0 {
 			e := s.effect(EInterrupt, p)
 			e.Turn = pt.Running

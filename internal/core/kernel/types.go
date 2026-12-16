@@ -17,9 +17,9 @@ type (
 	ThreadID      int
 	ParticipantID int
 	DeliveryID    int
-	TurnID     int
-	Gen        int
-	EffectID   int
+	TurnID        int
+	Gen           int
+	EffectID      int
 )
 
 const (
@@ -142,9 +142,11 @@ type Thread struct {
 	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
 	// since connections end with the daemon.
 	Open       bool
-	LastActive int  // State.Now when the thread last did or got anything
-	Archived   bool // its sessions are released once quiet, and a cut there waits for its person
+	LastActive int      // State.Now when the thread last did or got anything
+	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
 	Log        []TurnID // ended turns, in order: what participants hand off to each other
+	// Its slices are replaced or appended to, never written in place: a step's undo keeps
+	// their old headers.
 }
 
 // Participant is one agent of a thread, with its own native session.
@@ -270,6 +272,7 @@ type State struct {
 	Now                            int // ticks so far
 
 	dirty dirty // during a step only
+	undo  undo  // the last step's pre-images
 }
 
 // New makes a state with the given root threads, each with one participant (participant i
@@ -294,7 +297,7 @@ func New(threads, deliveries, clients int, shared bool) State {
 func (s *State) AddPart(t ThreadID) ParticipantID {
 	p := ParticipantID(len(s.Parts))
 	s.Parts = append(s.Parts, Participant{Thread: t})
-	s.Threads[t].Parts = append(s.Threads[t].Parts, p)
+	s.thread(t).Parts = append(s.Threads[t].Parts, p)
 	if !s.Shared {
 		s.Procs = append(s.Procs, Proc{})
 	}
@@ -415,5 +418,6 @@ func (s State) Clone() State {
 	c.Inflight = slices.Clone(s.Inflight)
 	c.Clients = slices.Clone(s.Clients)
 	c.Spawns = slices.Clone(s.Spawns)
+	c.undo = undo{}
 	return c
 }

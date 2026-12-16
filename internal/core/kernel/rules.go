@@ -6,7 +6,7 @@ import (
 )
 
 func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	if !th.Exists {
 		return false
 	}
@@ -25,7 +25,7 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 		s.Deliveries = append(s.Deliveries, Delivery{Thread: par, To: to, State: DQueued, Kind: DReply, From: t,
 			Steer: true, Hops: th.Hops + 1})
 		s.enqueue(par, DeliveryID(len(s.Deliveries)-1), false)
-		s.Threads[par].LastActive = s.Now
+		s.thread(par).LastActive = s.Now
 		s.touch(par)
 		changed = true
 	}
@@ -42,8 +42,8 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 
 // reconcilePart runs the rules of one session: Stop, release, and the one check after a cut.
 func (s *State) reconcilePart(p ParticipantID, b *Batch) bool {
-	pt := &s.Parts[p]
-	th := &s.Threads[pt.Thread]
+	pt := s.part(p)
+	th := s.thread(pt.Thread)
 	slot := s.slot(p)
 	proc := s.Procs[slot]
 	draining := s.draining(slot) && !mut("dispatch-while-draining")
@@ -97,17 +97,17 @@ func (s *State) reconcilePart(p ParticipantID, b *Batch) bool {
 // dispatch sends t's next message to its participant: one turn at a time per thread, so the
 // next speaker waits for the one that has the floor, then is handed what was said.
 func (s *State) dispatch(t ThreadID, b *Batch) bool {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	head := s.head(t)
 	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") {
 		return false
 	}
-	d := &s.Deliveries[head]
+	d := s.delivery(head)
 	if d.State == DUncertain {
 		return false // its check decides what goes next
 	}
 	p := d.To
-	pt := &s.Parts[p]
+	pt := s.part(p)
 	slot := s.slot(p)
 	if s.Procs[slot].State != PUp || s.draining(slot) && !mut("dispatch-while-draining") {
 		return false
@@ -241,7 +241,7 @@ func (s *State) release(b *Batch, p ParticipantID, why Why) {
 	e := s.effect(ERelease, p)
 	e.Why = why
 	s.issue(b, e)
-	s.Parts[p].Session = SClosing
+	s.part(p).Session = SClosing
 	s.touch(s.Parts[p].Thread)
 }
 
@@ -279,7 +279,7 @@ func (s *State) settled(t ThreadID) bool {
 }
 
 func (s *State) reconcileProc(slot int, b *Batch) bool {
-	p := &s.Procs[slot]
+	p := s.proc(slot)
 	if p.State != PDown && p.KillGen == p.Gen {
 		// Force stop: end the generation it named, at once, whatever runs on it: a hung
 		// turn, a Prompt nobody answers, an open or a start that never finishes.

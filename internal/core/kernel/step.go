@@ -23,6 +23,7 @@ func (s *State) StepAll(in Input) Batch {
 func (s *State) step(in Input, all bool) (Batch, []int) {
 	var b Batch
 	s.dirty = dirty{all: all, cur: -1}
+	s.begin()
 	switch in.Kind {
 	case ICommand:
 		s.command(in, &b)
@@ -31,7 +32,7 @@ func (s *State) step(in Input, all bool) (Batch, []int) {
 	case IEvent:
 		s.event(in)
 	case IProcStarted:
-		p := &s.Procs[in.Slot]
+		p := s.proc(in.Slot)
 		if in.Gen == p.Gen && p.State == PStarting {
 			p.State = PUp
 			s.dropInflight(func(e Effect) bool { return e.Kind == EStart && e.Slot == in.Slot })
@@ -61,18 +62,19 @@ func (s *State) step(in Input, all bool) (Batch, []int) {
 	case IPressure:
 		s.pressure(&b)
 	case IView:
-		th := &s.Threads[in.Thread]
+		th := s.thread(in.Thread)
 		th.Open, th.LastActive = in.Open, s.Now
 		s.touch(in.Thread)
 	}
 	s.reconcile(&b)
 	changed := s.dirty.changed
 	s.dirty = dirty{}
+	s.undo.on = false
 	return b, changed
 }
 
 func (s *State) command(in Input, b *Batch) {
-	c := &s.Clients[in.Client]
+	c := s.client(in.Client)
 	reply := func(r Result) { b.Replies = append(b.Replies, Reply{in.Client, in.Seq, r}) }
 	switch {
 	case mut("no-seq-dedupe"):
@@ -97,10 +99,10 @@ func (s *State) command(in Input, b *Batch) {
 		return
 	}
 	s.touch(t)
-	th := &s.Threads[t]
+	th := s.thread(t)
 	switch in.Cmd {
 	case CSend:
-		d := &s.Deliveries[in.Delivery]
+		d := s.delivery(in.Delivery)
 		if d.State != DNone {
 			reply(RInvalid)
 			return
@@ -112,7 +114,7 @@ func (s *State) command(in Input, b *Batch) {
 			s.proceed(t) // a person's message continues a held thread
 		}
 		if mut("send-cancels-kill") {
-			s.Procs[s.slot(in.Part)].KillGen = 0
+			s.proc(s.slot(in.Part)).KillGen = 0
 		}
 	case CStop:
 		for u := range ThreadID(len(s.Threads)) {
@@ -122,7 +124,7 @@ func (s *State) command(in Input, b *Batch) {
 			}
 		}
 	case CSendNow:
-		d := &s.Deliveries[in.Delivery]
+		d := s.delivery(in.Delivery)
 		switch d.State {
 		case DHeld:
 			if d.Held != HeldStopped {
@@ -142,7 +144,7 @@ func (s *State) command(in Input, b *Batch) {
 			s.proceed(t)
 		}
 	case CCancel:
-		d := &s.Deliveries[in.Delivery]
+		d := s.delivery(in.Delivery)
 		switch d.State {
 		case DHeld:
 		case DQueued:
@@ -164,11 +166,12 @@ func (s *State) command(in Input, b *Batch) {
 		// froze can't be vouched for.
 		th.Hold = HoldNone
 		if h := s.head(t); h != 0 && s.Deliveries[h].State != DQueued {
-			s.Deliveries[h].State, s.Deliveries[h].Held = DHeld, HeldMaybe
+			d := s.delivery(h)
+			d.State, d.Held = DHeld, HeldMaybe
 			s.popHead(t, h)
 		}
 		for _, p := range th.Parts {
-			pt := &s.Parts[p]
+			pt := s.part(p)
 			pt.Cut, pt.AutoContinued = CutNone, false
 			if pt.Session == SLive {
 				s.release(b, p, WhyPerson)
@@ -184,7 +187,7 @@ func (s *State) command(in Input, b *Batch) {
 // stay queued: they go with the person's next message. Force stop also ends the processes
 // the thread runs on, at once.
 func (s *State) stop(t ThreadID, force bool, b *Batch) {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	if th.Hold == HoldFrozen {
 		return
 	}
@@ -193,7 +196,7 @@ func (s *State) stop(t ThreadID, force bool, b *Batch) {
 	if !mut("stop-keeps-queue") {
 		kept := th.Queue[:0:0]
 		for i, id := range th.Queue {
-			d := &s.Deliveries[id]
+			d := s.delivery(id)
 			if i == 0 && d.State != DQueued || d.Kind == DReply {
 				kept = append(kept, id)
 				continue
@@ -203,10 +206,10 @@ func (s *State) stop(t ThreadID, force bool, b *Batch) {
 		th.Queue = kept
 	}
 	for _, p := range th.Parts {
-		pt := &s.Parts[p]
+		pt := s.part(p)
 		if force && !mut("force-ignored") {
 			th.Force = true
-			if proc := &s.Procs[s.slot(p)]; proc.State != PDown {
+			if proc := s.proc(s.slot(p)); proc.State != PDown {
 				proc.KillGen = proc.Gen
 				pt.ForceGen = proc.Gen
 				s.touchProc(s.slot(p))
@@ -251,7 +254,7 @@ func (s *State) agent(in Input) {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
 	s.Spawns = append(s.Spawns, Spawn{Key: in.Key, Child: child})
-	c := &s.Threads[child]
+	c := s.thread(child)
 	c.Exists, c.Parent, c.By, c.Owes, c.LastActive = true, caller, in.Part, true, s.Now
 	s.Deliveries = append(s.Deliveries, Delivery{Thread: child, To: c.Parts[0], State: DQueued, Kind: DBrief,
 		Hops: s.turnHops(caller) + 1})
@@ -264,7 +267,7 @@ func (s *State) event(in Input) {
 	if (in.Gen != p.Gen || p.State != PUp) && !mut("no-fence") {
 		return // fenced: an older process, or one the kernel already counts as gone
 	}
-	pt := &s.Parts[in.Part]
+	pt := s.part(in.Part)
 	s.touch(pt.Thread)
 	if s.Threads[pt.Thread].Hold == HoldFrozen {
 		s.frozenEvent(in)
@@ -273,27 +276,27 @@ func (s *State) event(in Input) {
 	switch in.Ev {
 	case EvOpened:
 		if e, ok := s.takeInflight(in.Effect, EOpen); ok {
-			s.Parts[e.Part].Session = SLive
+			s.part(e.Part).Session = SLive
 		}
 	case EvAccepted:
 		if e, ok := s.takeInflight(in.Effect, EPrompt); ok {
-			d := &s.Deliveries[e.Delivery]
+			d := s.delivery(e.Delivery)
 			d.State, d.Turn = DAccepted, in.Turn
-			s.Parts[e.Part].Seen = d.Hi
+			s.part(e.Part).Seen = d.Hi
 			s.popHead(e.Thread, e.Delivery)
 			if !e.Steer && !mut("accept-without-turn") {
 				s.startTurn(e.Part, in.Turn)
 				s.turn(in.Turn).ByAgent = d.Kind == DBrief || d.Kind == DReply
-				s.Threads[e.Thread].Hops = d.Hops
+				s.thread(e.Thread).Hops = d.Hops
 			}
 		}
 	case EvRejected:
 		if e, ok := s.takeInflight(in.Effect, EPrompt); ok {
 			// Back to the head of the queue: a steer whose turn had ended starts the next
 			// one. A stale session is reopened first, which imports what ran outside.
-			s.Deliveries[e.Delivery].State = DQueued
+			s.delivery(e.Delivery).State = DQueued
 			if in.Stale && !mut("stale-keeps-session") {
-				s.Parts[e.Part].Stale = true
+				s.part(e.Part).Stale = true
 			}
 		}
 	case EvTurnStarted:
@@ -309,13 +312,13 @@ func (s *State) event(in Input) {
 		pt.Tasks++
 	case EvTaskEnded:
 		pt.Tasks--
-		s.Threads[pt.Thread].LastActive = s.Now
+		s.thread(pt.Thread).LastActive = s.Now
 	case EvDone, EvFailed:
 		e, ok := s.takeInflight(in.Effect, anyEffect)
 		if !ok || e.Part == NoPart {
 			return
 		}
-		ept := &s.Parts[e.Part]
+		ept := s.part(e.Part)
 		switch e.Kind {
 		case EOpen:
 			if in.Ev == EvFailed && !mut("open-fail-wedges") {
@@ -339,7 +342,7 @@ func (s *State) event(in Input) {
 			if !s.Shared && !mut("open-on-released-proc") {
 				// A per-session process (Claude Code) is exiting on stdin EOF; mark it
 				// draining so nothing opens on it before IProcExited arrives.
-				if p := &s.Procs[e.Slot]; p.State != PDown {
+				if p := s.proc(e.Slot); p.State != PDown {
 					p.StopGen = p.Gen
 				}
 			}

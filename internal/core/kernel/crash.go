@@ -5,7 +5,7 @@ package kernel
 // checked once against the agent's own record before anything else is sent; then maiD
 // continues it by itself once, or the thread waits for its person.
 func (s *State) procLost(slot int, restart bool) {
-	p := &s.Procs[slot]
+	p := s.proc(slot)
 	lostGen := p.Gen
 	// Only a process that ended on its own says something about the provider.
 	unexpected := !restart && p.KillGen != lostGen && p.StopGen != lostGen
@@ -13,9 +13,9 @@ func (s *State) procLost(slot int, restart bool) {
 	p.State, p.KillGen, p.StopGen = PDown, 0, 0
 	s.touchProc(slot)
 	for _, part := range s.onSlot(slot) {
-		pt := &s.Parts[part]
+		pt := s.part(part)
 		t := pt.Thread
-		th := &s.Threads[t]
+		th := s.thread(t)
 		if !th.Exists {
 			continue
 		}
@@ -36,7 +36,7 @@ func (s *State) procLost(slot int, restart bool) {
 		}
 		uncertain, unsure := false, false
 		if mine {
-			d := &s.Deliveries[h]
+			d := s.delivery(h)
 			switch {
 			case d.State == DDispatching && mut("recover-requeues"):
 				d.State = DQueued
@@ -85,14 +85,14 @@ func (s *State) procLost(slot int, restart bool) {
 // checked takes the one check's answer for a cut on p's session: did the agent take the
 // message that was on its way in (d, if any), and does its record show its last turn finished?
 func (s *State) checked(p ParticipantID, d DeliveryID, probe Probe, finished bool) {
-	pt := &s.Parts[p]
+	pt := s.part(p)
 	t := pt.Thread
-	th := &s.Threads[t]
+	th := s.thread(t)
 	cut := pt.Cut
 	pt.Cut = CutNone
 	taken := false
 	if d != 0 && s.Deliveries[d].State == DUncertain {
-		dl := &s.Deliveries[d]
+		dl := s.delivery(d)
 		if probe == ProbeTaken {
 			dl.State, taken = DAccepted, true
 			th.Hops = dl.Hops
@@ -122,9 +122,9 @@ func (s *State) checked(p ParticipantID, d DeliveryID, probe Probe, finished boo
 // leaves it to the person: after a Stop, when it was already continued once and cut again,
 // on an archived thread, or when the cut is older than ContinueWithin.
 func (s *State) continueOrHold(p ParticipantID) {
-	pt := &s.Parts[p]
+	pt := s.part(p)
 	t := pt.Thread
-	th := &s.Threads[t]
+	th := s.thread(t)
 	switch {
 	case th.Hold >= HoldStopped && !mut("continue-when-stopped"):
 	case pt.AutoContinued && !mut("continue-twice"), th.Archived && !mut("continue-archived"),

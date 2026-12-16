@@ -5,7 +5,7 @@ import "slices"
 // hold raises t's hold to h. A lower hold never replaces a higher one: a crash during a
 // Stop leaves the thread stopped, and nothing but Rebuild unfreezes it.
 func (s *State) hold(t ThreadID, h Hold) {
-	if th := &s.Threads[t]; h > th.Hold {
+	if th := s.thread(t); h > th.Hold {
 		th.Hold = h
 	}
 }
@@ -30,7 +30,7 @@ func (s *State) checking(t ThreadID) bool {
 // but a freeze. A check still pending runs, but continues and holds nothing: the person has
 // taken over. A pending kill is the process's, so it still happens.
 func (s *State) proceed(t ThreadID) {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	if th.Hold != HoldFrozen {
 		th.Hold = HoldNone
 	}
@@ -38,14 +38,14 @@ func (s *State) proceed(t ThreadID) {
 	if !mut("hops-kept-after-person") {
 		// What agents queued here goes on as the person's: its hops start again.
 		for _, d := range th.Queue {
-			s.Deliveries[d].Hops = 0
+			s.delivery(d).Hops = 0
 		}
 	}
 	// The person acted after the cut, so nothing is continued; a message cut on its way in is
 	// still checked, so it is neither lost nor sent twice.
 	h := s.head(t)
 	for _, p := range th.Parts {
-		pt := &s.Parts[p]
+		pt := s.part(p)
 		pt.AutoContinued, pt.Cut = false, CutNone
 		if h != 0 && s.Deliveries[h].State == DUncertain && s.Deliveries[h].To == p {
 			pt.Cut = CutCheckOnly
@@ -56,7 +56,7 @@ func (s *State) proceed(t ThreadID) {
 // enqueue adds d to t's queue: at the back, or, for a steer, at the front, behind a message
 // already on its way in or being checked.
 func (s *State) enqueue(t ThreadID, d DeliveryID, front bool) {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	if !front {
 		th.Queue = append(th.Queue, d)
 		return
@@ -65,11 +65,11 @@ func (s *State) enqueue(t ThreadID, d DeliveryID, front bool) {
 	if len(th.Queue) > 0 && s.Deliveries[th.Queue[0]].State != DQueued {
 		pos = 1
 	}
-	th.Queue = slices.Insert(th.Queue, pos, d)
+	th.Queue = slices.Concat(th.Queue[:pos], []DeliveryID{d}, th.Queue[pos:])
 }
 
 func (s *State) unqueue(t ThreadID, d DeliveryID) {
-	th := &s.Threads[t]
+	th := s.thread(t)
 	th.Queue = slices.DeleteFunc(slices.Clone(th.Queue), func(x DeliveryID) bool { return x == d })
 }
 
@@ -178,16 +178,7 @@ func (s *State) popHead(t ThreadID, d DeliveryID) {
 	if len(q) == 0 || q[0] != d {
 		panic("kernel: resolved delivery is not the head of its queue")
 	}
-	s.Threads[t].Queue = append(q[:0:0], q[1:]...)
-}
-
-func (s *State) turn(id TurnID) *Turn {
-	for i := range s.Turns {
-		if s.Turns[i].ID == id {
-			return &s.Turns[i]
-		}
-	}
-	return nil
+	s.thread(t).Queue = append(q[:0:0], q[1:]...)
 }
 
 // running returns a turn running in t, if any.
@@ -201,20 +192,20 @@ func (s *State) running(t ThreadID) TurnID {
 }
 
 func (s *State) startTurn(p ParticipantID, id TurnID) {
-	pt := &s.Parts[p]
+	pt := s.part(p)
 	s.Turns = append(s.Turns, Turn{ID: id, Thread: pt.Thread, Part: p, Running: true})
 	pt.Running = id
-	s.Threads[pt.Thread].LastActive = s.Now
+	s.thread(pt.Thread).LastActive = s.Now
 }
 
 func (s *State) endTurn(p ParticipantID) {
-	pt := &s.Parts[p]
+	pt := s.part(p)
 	if turn := s.turn(pt.Running); turn != nil {
 		turn.Running = false
 	}
 	id := pt.Running
 	pt.Running = 0
-	th := &s.Threads[pt.Thread]
+	th := s.thread(pt.Thread)
 	th.LastActive = s.Now
 	if id != 0 {
 		th.Log = append(th.Log, id)
