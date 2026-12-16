@@ -1,28 +1,5 @@
 package kernel
 
-// reconcile runs the rules until nothing changes.
-func (s *State) reconcile(b *Batch) {
-	for round := 0; ; round++ {
-		if round > MaxRounds {
-			panic("kernel: rules did not reach a fixpoint")
-		}
-		changed := false
-		for t := range ThreadID(len(s.Threads)) {
-			if s.reconcileThread(t, b) {
-				changed = true
-			}
-		}
-		for slot := range s.Procs {
-			if s.reconcileProc(slot, b) {
-				changed = true
-			}
-		}
-		if !changed {
-			return
-		}
-	}
-}
-
 func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 	th := &s.Threads[t]
 	if !th.Exists {
@@ -40,6 +17,7 @@ func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 		s.Deliveries = append(s.Deliveries, Delivery{Thread: par, State: DQueued, Kind: DReply, From: t, Steer: true})
 		s.enqueue(par, DeliveryID(len(s.Deliveries)-1), false)
 		s.Threads[par].LastActive = s.Now
+		s.touch(par)
 		changed = true
 	}
 	if th.Hold == HoldFrozen {
@@ -178,10 +156,12 @@ func (s *State) release(b *Batch, t ThreadID, why Why) {
 	slot := s.slot(t)
 	s.issue(b, Effect{Kind: ERelease, Slot: slot, Gen: s.Procs[slot].Gen, Thread: t, Why: why})
 	s.Threads[t].Session = SClosing
+	s.touch(t)
 }
 
 // settled reports whether t has nothing left in motion: no turn, no Prompt or check out,
-// no cut awaiting its check, no message it will still dispatch, and every child settled.
+// no cut awaiting its check, no message it will still dispatch, and every child settled
+// with its reply sent: an answer still owed to t is work t must take in before it answers.
 // A held thread's queued messages wait for a person, so they don't hold its answer back; a
 // message on its way in or being checked does. A frozen thread is settled: its parent is
 // told, and can act on it.
@@ -204,7 +184,8 @@ func (s *State) settled(t ThreadID) bool {
 		}
 	}
 	for c := range ThreadID(len(s.Threads)) {
-		if s.Threads[c].Exists && s.Threads[c].Parent == t && !s.settled(c) {
+		ch := s.Threads[c]
+		if ch.Exists && ch.Parent == t && (ch.Owes && !mut("reply-before-grandchild") || !s.settled(c)) {
 			return false
 		}
 	}

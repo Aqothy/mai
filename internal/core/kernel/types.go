@@ -231,6 +231,8 @@ type State struct {
 	// app uses 24 hours); 0 = no limit.
 	ContinueWithin int
 	Now            int // ticks so far
+
+	dirty dirty // during a step only
 }
 
 // New makes a state with the given root threads, client-made delivery IDs 1..deliveries,

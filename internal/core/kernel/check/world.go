@@ -9,6 +9,7 @@
 package check
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 
@@ -632,7 +633,17 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	}
 	pre := snapshot(&m.K, in)
 	m.noteCuts(c, in)
+	full := m.K.Clone()
+	fb := full.StepAll(in)
 	b := m.K.Step(in)
+	var got, want k.Enc
+	got.State(&m.K)
+	got.Batch(b)
+	want.State(&full)
+	want.Batch(fb)
+	if !bytes.Equal(got.B, want.B) {
+		return fmt.Errorf("reconciling the dirty set differs from reconciling everything after %s", inputName(in))
+	}
 	if err := StepAsserts(&m.K, pre.deliveries, b); err != nil {
 		return err
 	}

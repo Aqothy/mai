@@ -11,6 +11,7 @@ func (s *State) procLost(slot int, restart bool) {
 	unexpected := !restart && p.KillGen != lostGen && p.StopGen != lostGen
 	neverUp := p.State == PStarting
 	p.State, p.KillGen, p.StopGen = PDown, 0, 0
+	s.touchProc(slot)
 	for t := range ThreadID(len(s.Threads)) {
 		th := &s.Threads[t]
 		if s.slot(t) != slot || !th.Exists {

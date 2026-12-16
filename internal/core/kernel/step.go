@@ -5,10 +5,17 @@ package kernel
 // fixpoint is reached in a few rounds; exceeding the bound is a kernel bug.
 const MaxRounds = 16
 
-// Step applies one input, then runs the rules to their fixpoint, and returns what must
-// happen once the changes are durable.
-func (s *State) Step(in Input) Batch {
+// Step applies one input, then runs the rules of what it touched to their fixpoint, and
+// returns what must happen once the changes are durable.
+func (s *State) Step(in Input) Batch { return s.step(in, false) }
+
+// StepAll is Step reconciling every thread and slot: the reference its dirty set is
+// checked against.
+func (s *State) StepAll(in Input) Batch { return s.step(in, true) }
+
+func (s *State) step(in Input, all bool) Batch {
 	var b Batch
+	s.dirty = dirty{all: all, cur: -1}
 	switch in.Kind {
 	case ICommand:
 		s.command(in, &b)
@@ -21,6 +28,7 @@ func (s *State) Step(in Input) Batch {
 		if in.Gen == p.Gen && p.State == PStarting {
 			p.State = PUp
 			s.dropInflight(func(e Effect) bool { return e.Kind == EStart && e.Slot == in.Slot })
+			s.touchProc(in.Slot)
 		}
 	case IProcExited:
 		if in.Gen == s.Procs[in.Slot].Gen {
@@ -38,13 +46,20 @@ func (s *State) Step(in Input) Batch {
 		s.Inflight = nil
 	case ITick:
 		s.Now++
+		if s.IdleAfter > 0 && !s.dirty.all {
+			for t := range s.Threads {
+				s.dirty.thread(t) // the idle release reads the clock
+			}
+		}
 	case IPressure:
 		s.pressure(&b)
 	case IView:
 		th := &s.Threads[in.Thread]
 		th.Open, th.LastActive = in.Open, s.Now
+		s.touch(in.Thread)
 	}
 	s.reconcile(&b)
+	s.dirty = dirty{}
 	return b
 }
 
@@ -70,6 +85,7 @@ func (s *State) command(in Input, b *Batch) {
 		reply(RFrozen)
 		return
 	}
+	s.touch(t)
 	th := &s.Threads[t]
 	switch in.Cmd {
 	case CSend:
@@ -156,6 +172,7 @@ func (s *State) stop(t ThreadID, force bool, b *Batch) {
 		return
 	}
 	s.hold(t, HoldStopped)
+	s.touch(t)
 	if !mut("stop-keeps-queue") {
 		kept := th.Queue[:0:0]
 		for i, id := range th.Queue {
@@ -173,6 +190,7 @@ func (s *State) stop(t ThreadID, force bool, b *Batch) {
 		if p := &s.Procs[s.slot(t)]; p.State != PDown {
 			p.KillGen = p.Gen
 			th.ForceGen = p.Gen
+			s.touchProc(s.slot(t))
 		}
 	}
 	if s.V1Stop && th.Running != 0 {
@@ -214,6 +232,7 @@ func (s *State) agent(in Input) {
 	c.Exists, c.Parent, c.Owes, c.LastActive = true, in.Thread, true, s.Now
 	s.Deliveries = append(s.Deliveries, Delivery{Thread: child, State: DQueued, Kind: DBrief})
 	c.Queue = append(c.Queue, DeliveryID(len(s.Deliveries)-1))
+	s.touch(child)
 }
 
 func (s *State) event(in Input) {
@@ -221,6 +240,7 @@ func (s *State) event(in Input) {
 	if (in.Gen != p.Gen || p.State != PUp) && !mut("no-fence") {
 		return // fenced: an older process, or one the kernel already counts as gone
 	}
+	s.touch(in.Thread)
 	if s.Threads[in.Thread].Hold == HoldFrozen {
 		s.frozenEvent(in)
 		return

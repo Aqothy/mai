@@ -97,6 +97,7 @@ func (s *State) takeInflight(id EffectID, kind EKind) (Effect, bool) {
 	for i, e := range s.Inflight {
 		if e.ID == id && (kind == anyEffect || e.Kind == kind) {
 			s.Inflight = append(s.Inflight[:i:i], s.Inflight[i+1:]...)
+			s.touch(e.Thread)
 			return e, true
 		}
 	}

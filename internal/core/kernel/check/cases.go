@@ -137,6 +137,11 @@ var Cases = []Case{
 	{Config{Name: "orch-handoff-no-history", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 3,
 		Script: []Cmd{send(0, 1), send(1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
 		NoHistory: true, NaturalEnd: true, CheckProgress: true}, ""},
+	// A child answers its parent only after its own child's reply arrived and it took it in;
+	// and a grandchild that already replied starts a turn by itself, which its parent's answer
+	// waits for too.
+	{Config{Name: "orch-grandchild-self-turn", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}, {1, 2}}, MaxPending: 1, SelfTurns: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Stop, Force stop, then a new message while the kill is pending: the kill still ends the
 	// hung process, the message goes to the next one, and nothing is continued.
 	{Config{Name: "v2-stop-force-send", Threads: 1, Deliveries: 2,
@@ -217,6 +222,9 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"seen-at-dispatch", "orch-handoff"},
 	{"seen-ignores-probe", "orch-handoff"},
 	{"no-floor", "orch-handoff"},
+	{"dirty-skips-ancestors", "orch-grandchild-self-turn"},
+	{"reply-before-grandchild", "orch-grandchild-self-turn"},
+	{"dirty-skips-chat", "orch-handoff"},
 }
 
 // CaseByName returns a case's config.
