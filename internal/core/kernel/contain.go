@@ -26,7 +26,8 @@ func (s *State) Contained(in model.Input, check func(s *State, b model.Batch) er
 	s.begin()
 	var fb model.Batch
 	defer func() { s.undo.on = false }()
-	changed = slices.DeleteFunc(changed, func(t int) bool { return !s.Threads[t].Exists })
+	// A thread the step made is gone with it.
+	changed = slices.DeleteFunc(changed, func(t int) bool { return t >= len(s.Threads) || !s.Threads[t].Exists })
 	if len(changed) == 0 {
 		return model.Batch{}, err
 	}

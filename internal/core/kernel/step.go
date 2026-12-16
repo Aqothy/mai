@@ -149,20 +149,18 @@ func (s *State) agent(in model.Input) {
 	if s.Threads[caller].Hold >= model.HoldStopped {
 		return // a stopped agent starts no new work
 	}
-	child := model.NoThread
-	for t := range model.ThreadID(len(s.Threads)) {
-		if !s.Threads[t].Exists {
-			child = t
-			break
-		}
+	child := in.Thread
+	if !s.unused(child) || !s.instanceOK(in.Instance) {
+		return
 	}
-	if child == model.NoThread || s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth && !mut("depth-ignored") {
+	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth && !mut("depth-ignored") {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
 	s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: child})
+	to := s.addThread(child, "", s.Threads[caller].Project, in.Instance)
 	c := s.thread(child)
-	c.Exists, c.Parent, c.By, c.Owes, c.LastActive = true, caller, in.Part, true, s.Now
-	s.Deliveries = append(s.Deliveries, model.Delivery{Thread: child, To: c.Parts[0], State: model.DQueued, Kind: model.DBrief,
+	c.Parent, c.By, c.Owes = caller, in.Part, true
+	s.Deliveries = append(s.Deliveries, model.Delivery{Thread: child, To: to, State: model.DQueued, Kind: model.DBrief,
 		Hops: s.turnHops(caller) + 1})
 	c.Queue = append(c.Queue, model.DeliveryID(len(s.Deliveries)-1))
 	s.touch(child)

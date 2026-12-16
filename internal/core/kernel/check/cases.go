@@ -115,28 +115,28 @@ var Cases = []Case{
 	// Orchestration. An agent spawns a child (retrying the call); the child replies once it
 	// settles; a daemon crash, or a process death, anywhere. Both at once with the retry is
 	// over 20M states since the crash rule continues cut work; each pair is checked here.
-	{Config{Name: "orch-spawn-reply", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-spawn-reply", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, Crashes: 1, Retries: 1, Persons: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-spawn-reply-death", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-spawn-reply-death", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, ProcDeaths: 1, Retries: 1, Persons: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-spawn-reply-crash-death", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-spawn-reply-crash-death", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, Crashes: 1, ProcDeaths: 1, Persons: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
 	// A child's reply joins its parent's running turn where the agent can steer.
-	{Config{Name: "orch-reply-steers", Threads: 2, Children: 1, Deliveries: 1, Steer: true, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-reply-steers", Threads: 1, Deliveries: 1, Steer: true, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// The thread's second agent spawns a child: the child's reply goes back to that agent.
-	{Config{Name: "orch-second-agent-spawns", Threads: 2, Children: 1, Extra: []model.ThreadID{0}, Deliveries: 1,
-		Script: []Cmd{sendTo(0, 2, 1)}, Spawns: []SpawnCall{{2, 1}}, MaxPending: 1, NaturalEnd: true,
+	{Config{Name: "orch-second-agent-spawns", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 1,
+		Script: []Cmd{sendTo(0, 1, 1)}, Spawns: []SpawnCall{{1, 1}}, MaxPending: 1, NaturalEnd: true,
 		CheckProgress: true}, ""},
 	// Stop all and Force stop all reach the tree, even a child that ignores interrupt and
 	// release.
-	{Config{Name: "orch-tree-stop-hung", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stopAll(0), forceAll(0)},
+	{Config{Name: "orch-tree-stop-hung", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stopAll(0), forceAll(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Hangs: 1}, ""},
 	// Stop on the parent leaves the child running; its reply waits for the parent's person.
-	{Config{Name: "orch-stop-parent-only", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
+	{Config{Name: "orch-stop-parent-only", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Two agents in one thread: one has the floor at a time, and each is handed the other's
 	// turns exactly once, in order, also when a crash cuts a message and the check finds it.
@@ -148,14 +148,14 @@ var Cases = []Case{
 		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// The tree's ceilings: a spawn past the depth is refused; agents' turns wait while the tree
 	// runs MaxRunning of them; a chain of agents' turns past the hop limit waits for a person.
-	{Config{Name: "orch-depth", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-depth", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}, {1, 2}}, MaxDepth: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-running", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-running", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}, {0, 2}}, MaxRunning: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-hops", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-hops", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}, {1, 2}}, HopLimit: 2, Persons: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A retried spawn with room for a second child: the key must make it a no-op.
-	{Config{Name: "orch-spawn-retry", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-spawn-retry", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Retries: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	{Config{Name: "orch-handoff-no-history", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 3,
 		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
@@ -163,7 +163,7 @@ var Cases = []Case{
 	// A child answers its parent only after its own child's reply arrived and it took it in;
 	// and a grandchild that already replied starts a turn by itself, which its parent's answer
 	// waits for too.
-	{Config{Name: "orch-grandchild-self-turn", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+	{Config{Name: "orch-grandchild-self-turn", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}, {1, 2}}, MaxPending: 1, SelfTurns: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Stop, Force stop, then a new message while the kill is pending: the kill still ends the
 	// hung process, the message goes to the next one, and nothing is continued.
@@ -181,7 +181,7 @@ var Cases = []Case{
 		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A stopped child whose brief was cut on its way in: the brief is checked, and the
 	// child replies.
-	{Config{Name: "orch-child-uncertain-stopped", Threads: 2, Children: 1, Deliveries: 1,
+	{Config{Name: "orch-child-uncertain-stopped", Threads: 1, Deliveries: 1,
 		Script: []Cmd{send(0, 1), stopAll(0)}, Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, ProcDeaths: 1,
 		NaturalEnd: true}, ""},
 	// Idle release: only an unwatched session with no turn, message or background task, and
@@ -222,7 +222,7 @@ var Cases = []Case{
 	{Config{Name: "fork-send", Threads: 1, Deliveries: 2, Script: []Cmd{{Kind: model.CFork, Thread: 1}, send(1, 2)},
 		MaxPending: 2, OpenFails: 1, ProcDeaths: 1, Crashes: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
-	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
+	{Config{Name: "delete-tree", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},

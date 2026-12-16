@@ -38,9 +38,8 @@ type SpawnCall struct {
 }
 
 type Config struct {
-	Name     string
-	Threads  int
-	Children int // the last Children thread slots start empty, for spawns
+	Name    string
+	Threads int
 	// Extra adds a participant to each thread listed, after the threads' first ones: thread
 	// t's first participant is t, and Extra[i]'s is Threads+i.
 	Extra      []model.ThreadID
@@ -224,6 +223,7 @@ type Node struct {
 	NextReq     model.RequestID
 	Responds    []int // per request: answers the provider got
 	NextConfig  int
+	NextChild   model.ThreadID // the thread ID the daemon gives the next spawn call
 	Script      []Cmd
 	Sent        int
 	PersonMsgs  int // delivery IDs the person used for new messages, after the script's
@@ -333,6 +333,7 @@ func (n *Node) key() [16]byte {
 		e.S(s.Config)
 	}
 	e.I(n.NextConfig)
+	e.I(int(n.NextChild))
 	for _, r := range n.WRec {
 		e.I(int(r.Turn))
 		e.Bool(r.Done)
@@ -419,9 +420,6 @@ func Initial(c *Config) *Node {
 	for t, open := range c.Open {
 		s.Threads[t].Open = open
 	}
-	for t := c.Threads - c.Children; t < c.Threads; t++ {
-		s.Threads[t].Exists = false
-	}
 	for _, t := range c.Extra {
 		s.AddPart(t, 0)
 	}
@@ -450,7 +448,8 @@ func Initial(c *Config) *Node {
 		make([]want, c.parts()),
 	}
 	return &Node{
-		PK: pk, PD: pk.clone(),
+		NextChild: model.ThreadID(c.Threads),
+		PK:        pk, PD: pk.clone(),
 		Segs:        segs,
 		FromMCP:     make([][]model.Input, slots),
 		SpawnLeft:   left,
@@ -563,6 +562,9 @@ func Successors(c *Config, n *Node) []Edge {
 
 	// Agents call spawn while their turn runs; a retry repeats the call's key.
 	for i, sc := range c.Spawns {
+		if int(sc.Caller) >= len(n.WSess) {
+			continue // a child not spawned yet
+		}
 		ws, s := n.WSess[sc.Caller], c.slot(sc.Caller)
 		if ws.Turn == 0 || !n.WProcs[s].Alive {
 			continue
@@ -578,8 +580,10 @@ func Successors(c *Config, n *Node) []Edge {
 			m.SpawnLeft[i]--
 		}
 		*at(&m.CallHops, sc.Key) = n.WHops[n.K.Parts[sc.Caller].Thread] + 1
+		// The daemon gives every call a new thread ID, a retry too: the key is what makes it one.
 		m.FromMCP[s] = append(m.FromMCP[s], model.Input{Kind: model.IAgent, Cmd: model.CSpawn, Part: sc.Caller,
-			Key: sc.Key, Slot: s, Gen: n.WProcs[s].Gen})
+			Key: sc.Key, Thread: m.NextChild, Slot: s, Gen: n.WProcs[s].Gen})
+		m.NextChild++
 		add(fmt.Sprintf("agent p%d calls spawn key %d (retry %v)", sc.Caller, sc.Key, retry), m, nil)
 	}
 

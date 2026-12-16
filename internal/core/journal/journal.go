@@ -97,15 +97,19 @@ func Fingerprints(segs []Segment) []uint64 {
 	return out
 }
 
-// Minimize shrinks the last segment's inputs to a subsequence that still breaks the check,
-// by delta debugging (Zeller and Hildebrandt, "Simplifying and Isolating Failure-Inducing
-// Input", IEEE TSE 2002). Earlier segments only build the state the last one starts from, so
-// they are kept. The result is 1-minimal: removing any one input makes the failure go away.
+// Minimize shrinks the last segment's inputs to a subsequence that still breaks the check the
+// same way, by delta debugging (Zeller and Hildebrandt, "Simplifying and Isolating
+// Failure-Inducing Input", IEEE TSE 2002). Earlier segments only build the state the last one
+// starts from, so they are kept. The result is 1-minimal: removing any one input makes the
+// failure go away. A subsequence that fails otherwise doesn't count: dropping an input can
+// leave one that names a row no longer made, which no daemon would step.
 func Minimize(segs []Segment, newCheck func() Check) []Segment {
 	last := len(segs) - 1
+	want := Replay(segs, newCheck())
 	fails := func(in []model.Input) bool {
 		try := append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
-		return Replay(try, newCheck()) != nil
+		v := Replay(try, newCheck())
+		return v != nil && want != nil && v.Err.Error() == want.Err.Error()
 	}
 	in := append([]model.Input(nil), segs[last].Inputs...)
 	for n := 2; len(in) >= 2; {

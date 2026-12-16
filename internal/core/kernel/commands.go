@@ -238,7 +238,7 @@ func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 // on in.Instance and, if in.Delivery is set, its first message.
 func (s *State) create(in model.Input) model.Result {
 	t := in.Thread
-	if int(t) < len(s.Threads) || !s.instanceOK(in.Instance) {
+	if !s.unused(t) || !s.instanceOK(in.Instance) {
 		return model.RInvalid
 	}
 	p := s.addThread(t, in.Text, in.Project, in.Instance)
@@ -246,6 +246,12 @@ func (s *State) create(in model.Input) model.Result {
 		return s.send(t, p, in.Delivery, false)
 	}
 	return model.ROK
+}
+
+// unused reports whether a new thread may take ID t: no thread ever had it. The daemon picks
+// IDs, and one it gave a call that hasn't been stepped yet may be below a later one's.
+func (s *State) unused(t model.ThreadID) bool {
+	return int(t) >= len(s.Threads) || !s.Threads[t].Exists && !s.Threads[t].Deleted && len(s.Threads[t].Parts) == 0
 }
 
 func (s *State) addThread(t model.ThreadID, title string, project model.ProjectID, inst model.InstanceID) model.ParticipantID {
@@ -268,7 +274,7 @@ func (s *State) operation(in model.Input) model.Result {
 		kind = model.OpImport
 	}
 	t := in.Thread
-	if int(t) < len(s.Threads) {
+	if !s.unused(t) {
 		th := s.Threads[t]
 		if !th.Exists || th.Deleted || th.Hold == model.HoldFrozen || th.Op == 0 || s.Ops[th.Op].Kind != kind ||
 			s.Ops[th.Op].State != model.OpFailed {

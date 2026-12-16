@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -189,5 +190,16 @@ func TestSignedIn(t *testing.T) {
 	s.Step(model.Input{Kind: model.ISignedIn, Instance: 0})
 	if !s.Parts[0].Stale || s.Parts[1].Stale {
 		t.Fatalf("stale: %v %v", s.Parts[0].Stale, s.Parts[1].Stale)
+	}
+}
+
+// TestContainedUndoesACreatedThread: a failed step that made a thread is undone with it, and
+// has nothing to freeze.
+func TestContainedUndoesACreatedThread(t *testing.T) {
+	s := New(1, 1, 1, false)
+	in := model.Input{Kind: model.ICommand, Seq: 1, Cmd: model.CCreate, Thread: 1, Delivery: 1}
+	b, err := s.Contained(in, func(*State, model.Batch) error { return errors.New("seeded") })
+	if err == nil || len(s.Threads) != 1 || len(s.Parts) != 1 || len(b.Changes) != 0 {
+		t.Fatalf("err %v, %d threads, %d participants, changes %v", err, len(s.Threads), len(s.Parts), b.Changes)
 	}
 }
