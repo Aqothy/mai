@@ -216,6 +216,7 @@ func (d *decoder) input() k.Input {
 	in.Seq = d.i()
 	in.Cmd = k.CKind(d.u())
 	in.Thread = k.ThreadID(d.i())
+	in.Part = k.ParticipantID(d.i())
 	in.Delivery = k.DeliveryID(d.i())
 	in.Slot = d.i()
 	in.Gen = k.Gen(d.i())

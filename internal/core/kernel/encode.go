@@ -20,6 +20,7 @@ func (e *Enc) Effect(x Effect) {
 	e.U(uint8(x.Kind))
 	e.I(x.Slot)
 	e.I(int(x.Gen))
+	e.I(int(x.Part))
 	e.I(int(x.Thread))
 	e.I(int(x.Delivery))
 	e.I(int(x.Turn))
@@ -36,6 +37,7 @@ func (e *Enc) Input(in Input) {
 	e.I(in.Seq)
 	e.U(uint8(in.Cmd))
 	e.I(int(in.Thread))
+	e.I(int(in.Part))
 	e.I(int(in.Delivery))
 	e.I(in.Slot)
 	e.I(int(in.Gen))
@@ -69,33 +71,46 @@ func (e *Enc) Batch(b Batch) {
 func (e *Enc) State(s *State) {
 	e.I(len(s.Threads))
 	for _, th := range s.Threads {
+		e.Bool(th.Exists)
+		e.I(len(th.Parts))
+		for _, p := range th.Parts {
+			e.I(int(p))
+		}
 		e.I(len(th.Queue))
 		for _, d := range th.Queue {
 			e.I(int(d))
 		}
-		e.I(int(th.Running))
 		e.U(uint8(th.Hold))
 		e.Bool(th.Force)
-		e.I(int(th.ForceGen))
-		e.U(uint8(th.Cut))
-		e.I(th.CutAt)
-		e.Bool(th.AutoContinued)
-		e.Bool(th.Stale)
-		e.U(uint8(th.Session))
-		e.Bool(th.Exists)
 		e.I(int(th.Parent))
+		e.I(int(th.By))
 		e.Bool(th.Owes)
-		e.I(th.Chat)
-		e.I(th.Seen)
+		e.I(th.Hops)
 		e.Bool(th.Open)
-		e.I(th.Tasks)
 		e.I(th.LastActive)
 		e.Bool(th.Archived)
-		e.I(th.Hops)
+		e.I(len(th.Log))
+		for _, id := range th.Log {
+			e.I(int(id))
+		}
+	}
+	e.I(len(s.Parts))
+	for _, p := range s.Parts {
+		e.I(int(p.Thread))
+		e.U(uint8(p.Session))
+		e.I(int(p.Running))
+		e.I(p.Seen)
+		e.I(p.Tasks)
+		e.Bool(p.Stale)
+		e.I(int(p.ForceGen))
+		e.U(uint8(p.Cut))
+		e.I(p.CutAt)
+		e.Bool(p.AutoContinued)
 	}
 	e.I(len(s.Deliveries))
 	for _, d := range s.Deliveries {
 		e.I(int(d.Thread))
+		e.I(int(d.To))
 		e.U(uint8(d.State))
 		e.U(uint8(d.Held))
 		e.Bool(d.Steer)
@@ -111,6 +126,7 @@ func (e *Enc) State(s *State) {
 	for _, t := range s.Turns {
 		e.I(int(t.ID))
 		e.I(int(t.Thread))
+		e.I(int(t.Part))
 		e.Bool(t.Running)
 		e.Bool(t.Stopping)
 		e.Bool(t.Interrupted)
@@ -128,12 +144,6 @@ func (e *Enc) State(s *State) {
 	}
 	for _, c := range s.Clients {
 		e.I(c.LastSeq)
-	}
-	for _, ch := range s.Chats {
-		e.I(len(ch))
-		for _, id := range ch {
-			e.I(int(id))
-		}
 	}
 	e.I(len(s.Spawns))
 	for _, sp := range s.Spawns {

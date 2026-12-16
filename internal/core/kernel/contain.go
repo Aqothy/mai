@@ -35,7 +35,9 @@ func (s *State) Contained(in Input, check func(s *State, before int, b Batch) er
 		s.freeze(ThreadID(t), &fb)
 	}
 	for _, t := range changed {
-		s.reconcileProc(s.slot(ThreadID(t)), &fb) // a per-session process's kill
+		for _, p := range s.Threads[t].Parts {
+			s.reconcileProc(s.slot(p), &fb) // a per-session process's kill
+		}
 	}
 	return fb, err
 }
@@ -51,23 +53,28 @@ func (s *State) try(in Input) (b Batch, changed []int, err error) {
 	return b, changed, nil
 }
 
-// freeze stops a thread the plainest way, with no rule of its own: its turn is interrupted, a
-// per-session process is ended, and nothing else about it changes until it is rebuilt. Effects
-// it had in flight are dropped, so their outcomes change nothing.
+// freeze stops a thread the plainest way, with no rule of its own: its turns are interrupted,
+// per-session processes are ended, and nothing else about it changes until it is rebuilt.
+// Effects it had in flight are dropped, so their outcomes change nothing.
 func (s *State) freeze(t ThreadID, b *Batch) {
 	th := &s.Threads[t]
-	th.Hold, th.Cut, th.AutoContinued = HoldFrozen, CutNone, false
+	th.Hold = HoldFrozen
 	s.dropInflight(func(e Effect) bool { return e.Thread == t })
-	if th.Session == SOpening || th.Session == SClosing {
-		th.Session = SNone
-	}
-	slot := s.slot(t)
-	p := &s.Procs[slot]
-	if p.State == PUp && th.Running != 0 {
-		s.issue(b, Effect{Kind: EInterrupt, Slot: slot, Gen: p.Gen, Thread: t, Turn: th.Running})
-	}
-	if !s.Shared && p.State != PDown {
-		p.KillGen, th.ForceGen = p.Gen, p.Gen
+	for _, p := range th.Parts {
+		pt := &s.Parts[p]
+		pt.Cut, pt.AutoContinued = CutNone, false
+		if pt.Session == SOpening || pt.Session == SClosing {
+			pt.Session = SNone
+		}
+		proc := &s.Procs[s.slot(p)]
+		if proc.State == PUp && pt.Running != 0 {
+			e := s.effect(EInterrupt, p)
+			e.Turn = pt.Running
+			s.issue(b, e)
+		}
+		if !s.Shared && proc.State != PDown {
+			proc.KillGen, pt.ForceGen = proc.Gen, proc.Gen
+		}
 	}
 }
 
@@ -78,8 +85,8 @@ func (s *State) frozenEvent(in Input) {
 	case EvDone, EvFailed:
 		s.takeInflight(in.Effect, anyEffect)
 	case EvTurnEnded:
-		if s.Threads[in.Thread].Running == in.Turn {
-			s.endTurn(in.Thread)
+		if s.Parts[in.Part].Running == in.Turn {
+			s.endTurn(in.Part)
 		}
 	}
 }

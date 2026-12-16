@@ -3,6 +3,9 @@ package check
 import k "github.com/Aqothy/maiD/internal/core/kernel"
 
 func send(t k.ThreadID, d k.DeliveryID) Cmd { return Cmd{Kind: k.CSend, Thread: t, Delivery: d} }
+func sendTo(t k.ThreadID, to k.ParticipantID, d k.DeliveryID) Cmd {
+	return Cmd{Kind: k.CSend, Thread: t, To: to, Delivery: d}
+}
 func steer(t k.ThreadID, d k.DeliveryID) Cmd {
 	return Cmd{Kind: k.CSend, Thread: t, Delivery: d, Steer: true}
 }
@@ -117,6 +120,10 @@ var Cases = []Case{
 	// A child's reply joins its parent's running turn where the agent can steer.
 	{Config{Name: "orch-reply-steers", Threads: 2, Children: 1, Deliveries: 1, Steer: true, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// The thread's second agent spawns a child: the child's reply goes back to that agent.
+	{Config{Name: "orch-second-agent-spawns", Threads: 2, Children: 1, Extra: []k.ThreadID{0}, Deliveries: 1,
+		Script: []Cmd{sendTo(0, 2, 1)}, Spawns: []SpawnCall{{2, 1}}, MaxPending: 1, NaturalEnd: true,
+		CheckProgress: true}, ""},
 	// Stop all and Force stop all reach the tree, even a child that ignores interrupt and
 	// release.
 	{Config{Name: "orch-tree-stop-hung", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stopAll(0), forceAll(0)},
@@ -124,13 +131,13 @@ var Cases = []Case{
 	// Stop on the parent leaves the child running; its reply waits for the parent's person.
 	{Config{Name: "orch-stop-parent-only", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	// Two agents in one chat: one has the floor at a time, and each is handed the other's
+	// Two agents in one thread: one has the floor at a time, and each is handed the other's
 	// turns exactly once, in order, also when a crash cuts a message and the check finds it.
-	{Config{Name: "orch-handoff", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 3,
-		Script: []Cmd{send(0, 1), send(1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1,
+	{Config{Name: "orch-handoff", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 3,
+		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1,
 		SelfTurns: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-handoff-crash", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 2,
-		Script: []Cmd{send(0, 1), send(1, 2)}, MaxPending: 2, Crashes: 1, ProcDeaths: 1,
+	{Config{Name: "orch-handoff-crash", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 2,
+		Script: []Cmd{send(0, 1), sendTo(0, 1, 2)}, MaxPending: 2, Crashes: 1, ProcDeaths: 1,
 		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// The tree's ceilings: a spawn past the depth is refused; agents' turns wait while the tree
 	// runs MaxRunning of them; a chain of agents' turns past the hop limit waits for a person.
@@ -143,8 +150,8 @@ var Cases = []Case{
 	// A retried spawn with room for a second child: the key must make it a no-op.
 	{Config{Name: "orch-spawn-retry", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Retries: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-handoff-no-history", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 3,
-		Script: []Cmd{send(0, 1), send(1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
+	{Config{Name: "orch-handoff-no-history", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 3,
+		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
 		NoHistory: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// A child answers its parent only after its own child's reply arrived and it took it in;
 	// and a grandchild that already replied starts a turn by itself, which its parent's answer
@@ -249,7 +256,8 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"no-floor", "orch-handoff"},
 	{"dirty-skips-ancestors", "orch-grandchild-self-turn"},
 	{"reply-before-grandchild", "orch-grandchild-self-turn"},
-	{"dirty-skips-chat", "orch-handoff"},
+	{"dirty-skips-slots", "v2-stop"},
+	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 
 // CaseByName returns a case's config.

@@ -1,6 +1,6 @@
 package kernel
 
-// procLost applies the crash rule to every thread on a process that ended: a
+// procLost applies the crash rule to every session on a process that ended: a
 // crash, a Force stop, a release, or the daemon's own restart (restart). Work it cut is
 // checked once against the agent's own record before anything else is sent; then maiD
 // continues it by itself once, or the thread waits for its person.
@@ -12,26 +12,30 @@ func (s *State) procLost(slot int, restart bool) {
 	neverUp := p.State == PStarting
 	p.State, p.KillGen, p.StopGen = PDown, 0, 0
 	s.touchProc(slot)
-	for t := range ThreadID(len(s.Threads)) {
+	for _, part := range s.onSlot(slot) {
+		pt := &s.Parts[part]
+		t := pt.Thread
 		th := &s.Threads[t]
-		if s.slot(t) != slot || !th.Exists {
+		if !th.Exists {
 			continue
 		}
 		s.touch(t)
-		forced := th.ForceGen != 0 && th.ForceGen == lostGen && !mut("force-crashes-self")
-		th.ForceGen = 0
-		opening := th.Session == SOpening || neverUp && s.head(t) != 0 && !s.held(t)
-		th.Session, th.Tasks, th.Stale = SNone, 0, false
+		forced := pt.ForceGen != 0 && pt.ForceGen == lostGen && !mut("force-crashes-self")
+		pt.ForceGen = 0
+		h := s.head(t)
+		mine := h != 0 && s.Deliveries[h].To == part
+		opening := pt.Session == SOpening || neverUp && mine && !s.held(t)
+		pt.Session, pt.Tasks, pt.Stale = SNone, 0, false
 		lastActive := th.LastActive
-		running := th.Running != 0
+		running := pt.Running != 0
 		if running {
-			s.endTurn(t)
+			s.endTurn(part)
 		}
 		if th.Hold == HoldFrozen {
 			continue // nothing about a frozen thread changes until it is rebuilt
 		}
 		uncertain, unsure := false, false
-		if h := s.head(t); h != 0 {
+		if mine {
 			d := &s.Deliveries[h]
 			switch {
 			case d.State == DDispatching && mut("recover-requeues"):
@@ -46,44 +50,46 @@ func (s *State) procLost(slot int, restart bool) {
 				s.popHead(t, h)
 			}
 		}
-		prev := th.Cut
-		th.Cut = CutNone
+		prev := pt.Cut
+		pt.Cut = CutNone
 		switch {
 		case forced || prev == CutCheckOnly || th.Hold >= HoldStopped && !mut("continue-when-stopped"):
 			// The person ended it, acted since, or stopped it: settle the message on its way
 			// in, and continue nothing.
 			if uncertain {
-				th.Cut = CutCheckOnly
+				pt.Cut = CutCheckOnly
 			}
 		case prev != CutNone && mut("check-again"):
-			th.Cut = prev
+			pt.Cut = prev
 		case prev != CutNone, unsure, running && s.NoHistory:
 			// Its one check was cut too, or there is nothing to check against: the person
 			// decides, and nothing is sent until they do.
 			s.hold(t, HoldCut)
 		case running:
-			th.Cut, th.CutAt = CutTurn, lastActive
+			pt.Cut, pt.CutAt = CutTurn, lastActive
 		case uncertain:
-			th.Cut, th.CutAt = CutMessage, lastActive
+			pt.Cut, pt.CutAt = CutMessage, lastActive
 		case unexpected && opening && !mut("open-death-restarts"):
 			// The process ended before the session opened. Starting it again might end the
 			// same way, so the thread waits for its person, as when the open fails.
 			s.hold(t, HoldOpenFailed)
 		}
 		if mut("cut-always-holds") && (running || uncertain) && !forced && th.Hold < HoldStopped {
-			th.Cut = CutCheckOnly
+			pt.Cut = CutCheckOnly
 			s.hold(t, HoldCut)
 		}
 	}
 	s.dropInflight(func(e Effect) bool { return e.Slot == slot })
 }
 
-// checked takes the one check's answer for a cut on t: did the agent take the message that
-// was on its way in (d, if any), and does its record show its last turn finished?
-func (s *State) checked(t ThreadID, d DeliveryID, probe Probe, finished bool) {
+// checked takes the one check's answer for a cut on p's session: did the agent take the
+// message that was on its way in (d, if any), and does its record show its last turn finished?
+func (s *State) checked(p ParticipantID, d DeliveryID, probe Probe, finished bool) {
+	pt := &s.Parts[p]
+	t := pt.Thread
 	th := &s.Threads[t]
-	cut := th.Cut
-	th.Cut = CutNone
+	cut := pt.Cut
+	pt.Cut = CutNone
 	taken := false
 	if d != 0 && s.Deliveries[d].State == DUncertain {
 		dl := &s.Deliveries[d]
@@ -91,7 +97,7 @@ func (s *State) checked(t ThreadID, d DeliveryID, probe Probe, finished bool) {
 			dl.State, taken = DAccepted, true
 			th.Hops = dl.Hops
 			if !mut("seen-ignores-probe") {
-				th.Seen = dl.Hi
+				pt.Seen = dl.Hi
 			}
 		} else {
 			dl.State, dl.Held = DHeld, HeldNotArrived // nothing is sent again on its own
@@ -108,24 +114,27 @@ func (s *State) checked(t ThreadID, d DeliveryID, probe Probe, finished bool) {
 		// Nothing was cut after all: the agent had finished its turn before its process
 		// ended. The next open's import brings its rows up to date.
 	default:
-		s.continueOrHold(t)
+		s.continueOrHold(p)
 	}
 }
 
-// continueOrHold continues t's cut work by itself, once, as Claude's app and t3code do, or
+// continueOrHold continues p's cut work by itself, once, as Claude's app and t3code do, or
 // leaves it to the person: after a Stop, when it was already continued once and cut again,
 // on an archived thread, or when the cut is older than ContinueWithin.
-func (s *State) continueOrHold(t ThreadID) {
+func (s *State) continueOrHold(p ParticipantID) {
+	pt := &s.Parts[p]
+	t := pt.Thread
 	th := &s.Threads[t]
 	switch {
 	case th.Hold >= HoldStopped && !mut("continue-when-stopped"):
-	case th.AutoContinued && !mut("continue-twice"), th.Archived && !mut("continue-archived"),
-		s.ContinueWithin > 0 && s.Now-th.CutAt >= s.ContinueWithin && !mut("continue-stale"):
+	case pt.AutoContinued && !mut("continue-twice"), th.Archived && !mut("continue-archived"),
+		s.ContinueWithin > 0 && s.Now-pt.CutAt >= s.ContinueWithin && !mut("continue-stale"):
 		s.hold(t, HoldCut)
 	default:
-		s.Deliveries = append(s.Deliveries, Delivery{Thread: t, State: DQueued, Kind: DContinue, Steer: true, Hops: th.Hops})
+		s.Deliveries = append(s.Deliveries, Delivery{Thread: t, To: p, State: DQueued, Kind: DContinue, Steer: true,
+			Hops: th.Hops})
 		s.enqueue(t, DeliveryID(len(s.Deliveries)-1), true)
-		th.AutoContinued = true
+		pt.AutoContinued = true
 		th.LastActive = s.Now
 	}
 }

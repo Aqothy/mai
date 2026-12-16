@@ -13,8 +13,17 @@ func (s *State) hold(t ThreadID, h Hold) {
 // held reports whether t's queue waits: for its person (a hold), or for the one check of a
 // cut, whose answer decides whether maiD continues by itself.
 func (s *State) held(t ThreadID) bool {
-	th := s.Threads[t]
-	return th.Hold != HoldNone || th.Cut == CutTurn || th.Cut == CutMessage
+	return s.Threads[t].Hold != HoldNone || s.checking(t)
+}
+
+// checking reports whether one of t's sessions has cut work whose check decides what's next.
+func (s *State) checking(t ThreadID) bool {
+	for _, p := range s.Threads[t].Parts {
+		if c := s.Parts[p].Cut; c == CutTurn || c == CutMessage {
+			return true
+		}
+	}
+	return false
 }
 
 // proceed is a person's go-ahead on t (a message, or sending one now): it clears every hold
@@ -25,7 +34,7 @@ func (s *State) proceed(t ThreadID) {
 	if th.Hold != HoldFrozen {
 		th.Hold = HoldNone
 	}
-	th.Force, th.AutoContinued = false, false
+	th.Force = false
 	if !mut("hops-kept-after-person") {
 		// What agents queued here goes on as the person's: its hops start again.
 		for _, d := range th.Queue {
@@ -34,10 +43,13 @@ func (s *State) proceed(t ThreadID) {
 	}
 	// The person acted after the cut, so nothing is continued; a message cut on its way in is
 	// still checked, so it is neither lost nor sent twice.
-	if h := s.head(t); h != 0 && s.Deliveries[h].State == DUncertain {
-		th.Cut = CutCheckOnly
-	} else {
-		th.Cut = CutNone
+	h := s.head(t)
+	for _, p := range th.Parts {
+		pt := &s.Parts[p]
+		pt.AutoContinued, pt.Cut = false, CutNone
+		if h != 0 && s.Deliveries[h].State == DUncertain && s.Deliveries[h].To == p {
+			pt.Cut = CutCheckOnly
+		}
 	}
 }
 
@@ -86,11 +98,34 @@ func (s *State) inTree(u, t ThreadID) bool {
 	return false
 }
 
-func (s *State) slot(t ThreadID) int {
+func (s *State) slot(p ParticipantID) int {
 	if s.Shared {
 		return 0
 	}
-	return int(t)
+	return int(p)
+}
+
+// onSlot lists the participants whose sessions run on slot.
+func (s *State) onSlot(slot int) []ParticipantID {
+	if !s.Shared {
+		return []ParticipantID{ParticipantID(slot)}
+	}
+	ps := make([]ParticipantID, len(s.Parts))
+	for i := range ps {
+		ps[i] = ParticipantID(i)
+	}
+	return ps
+}
+
+// effect makes an effect for p's session, on its process's current generation.
+func (s *State) effect(kind EKind, p ParticipantID) Effect {
+	slot := s.slot(p)
+	return Effect{Kind: kind, Slot: slot, Gen: s.Procs[slot].Gen, Part: p, Thread: s.Parts[p].Thread}
+}
+
+// procEffect makes an effect for a process itself.
+func (s *State) procEffect(kind EKind, slot int) Effect {
+	return Effect{Kind: kind, Slot: slot, Gen: s.Procs[slot].Gen, Part: NoPart, Thread: NoThread}
 }
 
 // draining reports whether the slot's current process is ending (by Force stop or polite
@@ -118,7 +153,9 @@ func (s *State) takeInflight(id EffectID, kind EKind) (Effect, bool) {
 	for i, e := range s.Inflight {
 		if e.ID == id && (kind == anyEffect || e.Kind == kind) {
 			s.Inflight = append(s.Inflight[:i:i], s.Inflight[i+1:]...)
-			s.touch(e.Thread)
+			if e.Thread != NoThread {
+				s.touch(e.Thread)
+			}
 			return e, true
 		}
 	}
@@ -153,21 +190,33 @@ func (s *State) turn(id TurnID) *Turn {
 	return nil
 }
 
-func (s *State) startTurn(t ThreadID, id TurnID) {
-	s.Turns = append(s.Turns, Turn{ID: id, Thread: t, Running: true})
-	s.Threads[t].Running = id
-	s.Threads[t].LastActive = s.Now
+// running returns a turn running in t, if any.
+func (s *State) running(t ThreadID) TurnID {
+	for _, p := range s.Threads[t].Parts {
+		if r := s.Parts[p].Running; r != 0 {
+			return r
+		}
+	}
+	return 0
 }
 
-func (s *State) endTurn(t ThreadID) {
-	th := &s.Threads[t]
-	if turn := s.turn(th.Running); turn != nil {
+func (s *State) startTurn(p ParticipantID, id TurnID) {
+	pt := &s.Parts[p]
+	s.Turns = append(s.Turns, Turn{ID: id, Thread: pt.Thread, Part: p, Running: true})
+	pt.Running = id
+	s.Threads[pt.Thread].LastActive = s.Now
+}
+
+func (s *State) endTurn(p ParticipantID) {
+	pt := &s.Parts[p]
+	if turn := s.turn(pt.Running); turn != nil {
 		turn.Running = false
 	}
-	id := th.Running
-	th.Running = 0
+	id := pt.Running
+	pt.Running = 0
+	th := &s.Threads[pt.Thread]
 	th.LastActive = s.Now
 	if id != 0 {
-		s.Chats[th.Chat] = append(s.Chats[th.Chat], id)
+		th.Log = append(th.Log, id)
 	}
 }

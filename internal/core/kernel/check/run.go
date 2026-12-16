@@ -207,7 +207,11 @@ func findTurn(s *k.State, id k.TurnID) *k.Turn {
 }
 
 func cmdInput(c Cmd, seq int) k.Input {
-	return k.Input{Kind: k.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Delivery: c.Delivery,
+	to := c.To
+	if to == 0 {
+		to = k.ParticipantID(c.Thread)
+	}
+	return k.Input{Kind: k.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
 		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive}
 }
 
@@ -223,6 +227,9 @@ func cmdName(c Cmd) string {
 	case c.Kind == k.CStop && c.Force:
 		name = "force"
 	}
+	if c.Kind == k.CSend {
+		return name + fmt.Sprintf("(t%d,p%d,d%d)", c.Thread, c.To, c.Delivery)
+	}
 	return name + fmt.Sprintf("(t%d,d%d)", c.Thread, c.Delivery)
 }
 
@@ -234,13 +241,13 @@ func effectName(e k.Effect) string {
 	if e.Steer {
 		name += "(steer)"
 	}
-	return fmt.Sprintf("%s#%d(slot %d gen %d t%d d%d turn %d)", name, e.ID, e.Slot, e.Gen, e.Thread, e.Delivery, e.Turn)
+	return fmt.Sprintf("%s#%d(slot %d gen %d p%d d%d turn %d)", name, e.ID, e.Slot, e.Gen, e.Part, e.Delivery, e.Turn)
 }
 
 func inputName(in k.Input) string {
 	switch in.Kind {
 	case k.ICommand:
-		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Delivery, in.Steer, in.Tree, in.Force, in.Archive}))
+		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Part, in.Delivery, in.Steer, in.Tree, in.Force, in.Archive}))
 	case k.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
 			"TaskStarted", "TaskEnded"}[in.Ev]
@@ -251,13 +258,13 @@ func inputName(in k.Input) string {
 		case in.Stale:
 			extra = " stale"
 		}
-		return fmt.Sprintf("%s(effect %d t%d d%d turn %d gen %d%s)", ev, in.Effect, in.Thread, in.Delivery, in.Turn, in.Gen, extra)
+		return fmt.Sprintf("%s(effect %d p%d d%d turn %d gen %d%s)", ev, in.Effect, in.Part, in.Delivery, in.Turn, in.Gen, extra)
 	case k.IProcStarted:
 		return fmt.Sprintf("ProcStarted(slot %d gen %d)", in.Slot, in.Gen)
 	case k.IProcExited:
 		return fmt.Sprintf("ProcExited(slot %d gen %d)", in.Slot, in.Gen)
 	case k.IAgent:
-		return fmt.Sprintf("Spawn(t%d key %d gen %d)", in.Thread, in.Key, in.Gen)
+		return fmt.Sprintf("Spawn(p%d key %d gen %d)", in.Part, in.Key, in.Gen)
 	case k.IRecovered:
 		return "Recovered"
 	case k.ITick:

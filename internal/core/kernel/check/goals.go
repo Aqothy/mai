@@ -19,56 +19,78 @@ func goals(c *Config, n *Node) error {
 			return fmt.Errorf("terminal state with effects never answered: %v", n.K.Inflight)
 		}
 	}
+	// quiet reports whether p's session is open with nothing in motion, as releasing it needs.
+	quiet := func(p int) bool {
+		pt := n.D.Parts[p]
+		th := n.D.Threads[pt.Thread]
+		return th.Exists && pt.Session == k.SLive && th.Hold != k.HoldFrozen && pt.Running == 0 && len(th.Queue) == 0 &&
+			pt.Tasks == 0 && pt.Cut == k.CutNone
+	}
 	warm := 0
-	for _, th := range n.D.Threads {
-		if th.Exists && !th.Open && th.Session == k.SLive && th.Hold != k.HoldFrozen && c.Resumable &&
-			th.Running == 0 && len(th.Queue) == 0 && th.Tasks == 0 && th.Cut == k.CutNone {
+	for p, pt := range n.D.Parts {
+		if c.Resumable && quiet(p) && !n.D.Threads[pt.Thread].Open {
 			warm++
 		}
 	}
 	if c.WarmMax > 0 && warm > c.WarmMax {
 		return fmt.Errorf("%d quiet sessions no client shows stay open, more than the warm set's %d", warm, c.WarmMax)
 	}
-	for i, th := range n.D.Threads {
-		t := k.ThreadID(i)
-		if !th.Exists {
+	for i, pt := range n.D.Parts {
+		p := k.ParticipantID(i)
+		t := pt.Thread
+		if !n.D.Threads[t].Exists {
 			continue
 		}
-		if th.Running != n.WSess[t].Turn {
-			return fmt.Errorf("thread %d: kernel says turn %d runs, provider says %d", t, th.Running, n.WSess[t].Turn)
+		ws := n.WSess[p]
+		if pt.Running != ws.Turn {
+			return fmt.Errorf("p%d: kernel says turn %d runs, provider says %d", p, pt.Running, ws.Turn)
 		}
-		if n.PK.Stop[t] && (th.Running != 0 || n.WSess[t].Turn != 0) {
-			return fmt.Errorf("thread %d is stopped but a turn still runs (kernel %d, provider %d)",
-				t, th.Running, n.WSess[t].Turn)
+		if n.PK.Stop[t] && (pt.Running != 0 || ws.Turn != 0) {
+			return fmt.Errorf("thread %d is stopped but a turn still runs (kernel %d, provider %d)", t, pt.Running, ws.Turn)
 		}
-		// A hung agent nobody stopped blocks its own queue until someone does.
-		wp := n.WProcs[c.slot(t)]
-		hung := n.WSess[t].Hung && n.WSess[t].Turn != 0 || wp.Alive && wp.Hung
-		if hung {
+		if wp := n.WProcs[c.slot(p)]; ws.Hung && ws.Turn != 0 || wp.Alive && wp.Hung {
+			continue
+		}
+		if n.PK.Archived[t] && quiet(i) {
+			return fmt.Errorf("archived t%d keeps p%d's quiet session open", t, p)
+		}
+		if pt.Cut != k.CutNone {
+			return fmt.Errorf("p%d: a cut was never checked (cut %d)", p, pt.Cut)
+		}
+		if !mayRepeat(n, p) && pt.Seen > 0 {
+			if want := others(&n.D, p, pt.Seen); fmt.Sprint(want) != fmt.Sprint(n.WCtx[p]) {
+				return fmt.Errorf("handoff: p%d's provider has %v, but maiD records it saw %v", p, n.WCtx[p], want)
+			}
+		}
+		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t)
+		if rec := n.WRec[p]; c.CheckProgress && rec.Turn != 0 && !rec.Done && !rec.Self && ws.Turn == 0 &&
+			!excused && n.PK.Waived[p] != rec.Turn {
+			// Work a cut left unfinished is continued, or shown to the person.
+			return fmt.Errorf("p%d: turn %d was cut and neither continued nor left to its person", p, rec.Turn)
+		}
+	}
+	for i, th := range n.D.Threads {
+		t := k.ThreadID(i)
+		if !th.Exists || hung(c, n, t) {
 			continue
 		}
 		if th.Owes {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
 		}
-		if n.PK.Archived[t] && th.Session == k.SLive && th.Running == 0 && len(th.Queue) == 0 && th.Tasks == 0 &&
-			th.Cut == k.CutNone && th.Hold != k.HoldFrozen {
-			return fmt.Errorf("archived t%d keeps its quiet session open", t)
-		}
-		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == k.DUncertain || th.Cut != k.CutNone {
-			return fmt.Errorf("thread %d: a cut was never checked (queue %v, cut %d)", t, th.Queue, th.Cut)
-		}
-		if !mayRepeat(n, t) && th.Seen > 0 {
-			if want := others(&n.D, t, th.Seen); fmt.Sprint(want) != fmt.Sprint(n.WCtx[t]) {
-				return fmt.Errorf("handoff: t%d's provider has %v, but maiD records it saw %v", t, n.WCtx[t], want)
-			}
+		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == k.DUncertain {
+			return fmt.Errorf("thread %d: a cut message was never checked (queue %v)", t, th.Queue)
 		}
 		if !c.CheckProgress {
 			continue
 		}
 		// Progress, judged by the person's record and the world's, not the kernel's flags.
-		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[t] >= c.ContinueWithin
+		stale := false
+		for _, p := range th.Parts {
+			stale = stale || c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
+		}
 		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t)
-		switch rec := n.WRec[t]; {
+		switch {
 		case len(th.Queue) > 0 && !excused:
 			// Every message reaches the provider unless the person stopped the thread, or
 			// something only they can decide waits for them.
@@ -77,10 +99,19 @@ func goals(c *Config, n *Node) error {
 			th.Hold == k.HoldOpenFailed && !n.PK.OpenFailed[t],
 			th.Hold == k.HoldHops && !overHops(c, n, t):
 			return fmt.Errorf("thread %d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
-		case rec.Turn != 0 && !rec.Done && !rec.Self && n.WSess[t].Turn == 0 && !excused:
-			// Work a cut left unfinished is continued, or shown to the person.
-			return fmt.Errorf("thread %d: turn %d was cut and neither continued nor left to its person", t, rec.Turn)
 		}
 	}
 	return nil
+}
+
+// hung reports whether one of t's agents hangs: a hung agent nobody stopped blocks the
+// thread's queue until someone does.
+func hung(c *Config, n *Node, t k.ThreadID) bool {
+	for _, p := range n.D.Threads[t].Parts {
+		ws, wp := n.WSess[p], n.WProcs[c.slot(p)]
+		if ws.Hung && ws.Turn != 0 || wp.Alive && wp.Hung {
+			return true
+		}
+	}
+	return false
 }

@@ -1,25 +1,31 @@
 // Package kernel is maiD's deterministic kernel. It covers client
-// command sequences, deliveries, turns, Stop and Force stop, crashes and the one automatic
-// Continue, sessions, provider processes with generations, idle release, and the
-// orchestration rules on top of them: spawns keyed by the agent's natural key, replies when a
-// child settles, and handoff context per participant.
+// command sequences, threads and their participants, deliveries, turns, Stop and Force stop,
+// crashes and the one automatic Continue, sessions, provider processes with generations, idle
+// release, and the orchestration rules on top of them: spawns keyed by the agent's natural
+// key, replies when a child settles, and handoff context per participant.
 //
 // It does no I/O and reads no clock: time comes in as ticks. Step is a pure function of
 // (state, input), so the model checker in ./check runs this exact code through every
 // interleaving.
 package kernel
 
+import "slices"
+
 // IDs are typed so one kind can't be passed where another is meant. Delivery 0, turn 0 and
 // generation 0 mean none; a thread with no parent has NoThread.
 type (
-	ThreadID   int
-	DeliveryID int
+	ThreadID      int
+	ParticipantID int
+	DeliveryID    int
 	TurnID     int
 	Gen        int
 	EffectID   int
 )
 
-const NoThread ThreadID = -1
+const (
+	NoThread ThreadID      = -1
+	NoPart   ParticipantID = -1
+)
 
 // DState is a delivery's state.
 type DState uint8
@@ -56,6 +62,7 @@ const (
 
 type Delivery struct {
 	Thread ThreadID
+	To     ParticipantID // fixed when it is queued
 	State  DState
 	Held   HeldWhy
 	// Steer: go next. It joins the running turn where the agent can steer and the turn isn't
@@ -65,9 +72,10 @@ type Delivery struct {
 	Turn    TurnID
 	Kind    DKind
 	From    ThreadID // DReply: the child thread
-	// Lo and Hi are the chat turns rendered into the Prompt as handoff context, fixed when
-	// it is dispatched and committed with it: if the provider took it, the participant has
-	// seen through Hi, whichever way the kernel learns that (acceptance or the check).
+	// Lo and Hi are the thread's turns (Thread.Log) rendered into the Prompt as handoff
+	// context, fixed when it is dispatched and committed with it: if the provider took it, the
+	// participant has seen through Hi, whichever way the kernel learns that (acceptance or the
+	// check).
 	Lo, Hi int
 	// Hops: the turns agents started one after another, since a person's message, that lead
 	// to the turn this one would start (a brief or a reply: one more than the turn that sent
@@ -78,6 +86,7 @@ type Delivery struct {
 type Turn struct {
 	ID          TurnID
 	Thread      ThreadID
+	Part        ParticipantID
 	Running     bool
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
@@ -119,36 +128,45 @@ const (
 	CutCheckOnly
 )
 
+// Thread is a conversation: one queue, one hold, one turn at a time across its participants.
 type Thread struct {
-	Exists  bool         // roots exist from the start; a child once spawned
-	Queue   []DeliveryID // open deliveries, oldest first; only the head is dispatching or uncertain
+	Exists bool            // roots exist from the start; a child once spawned
+	Parts  []ParticipantID // its agents, each with its own session
+	Queue  []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
+	Hold   Hold
+	Force  bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
+	Parent ThreadID
+	By     ParticipantID // the parent's participant that spawned it: its reply goes there
+	Owes   bool          // a reply to the parent is due once this thread settles
+	Hops   int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
+	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
+	// since connections end with the daemon.
+	Open       bool
+	LastActive int  // State.Now when the thread last did or got anything
+	Archived   bool // its sessions are released once quiet, and a cut there waits for its person
+	Log        []TurnID // ended turns, in order: what participants hand off to each other
+}
+
+// Participant is one agent of a thread, with its own native session.
+type Participant struct {
+	Thread  ThreadID
+	Session SState
 	Running TurnID
-	Hold    Hold
-	Force   bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
-	// ForceGen: the process generation this thread's Force stop named. Its end is the
-	// person's doing, not a cut, so a message sent during the kill goes to the next process.
+	Seen    int // the thread's turns (Thread.Log) its provider has been given or made itself
+	Tasks   int // background tasks the provider reports running in this session
+	// Stale: turns ran on the open session outside maiD (the adapter found the session file
+	// changed when maiD sent). The session is reopened, which imports them, before anything
+	// is sent; it waits for a running turn or background task to end first.
+	Stale bool
+	// ForceGen: the process generation the thread's Force stop named for this session. Its
+	// end is the person's doing, not a cut, so a message sent during the kill goes to the next
+	// process.
 	ForceGen Gen
 	Cut      Cut
 	CutAt    int // the thread's last activity before the cut (State.ContinueWithin)
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
-	// Stale: turns ran on the open session outside maiD (the adapter found the session file
-	// changed when maiD sent). The session is reopened, which imports them, before anything
-	// is sent; it waits for a running turn or background task to end first.
-	Stale   bool
-	Session SState
-	Parent  ThreadID
-	Owes    bool // a reply to the parent is due once this thread settles
-	Chat    int  // the conversation this participant takes part in
-	Seen    int  // chat turns this participant's provider has been given or made itself
-	Hops    int  // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
-	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
-	// since connections end with the daemon.
-	Open       bool
-	Tasks      int  // background tasks the provider reports running in this session
-	LastActive int  // State.Now when the thread last did or got anything
-	Archived   bool // its session is released once quiet, and a cut there waits for its person
 }
 
 type PState uint8
@@ -207,11 +225,12 @@ type Effect struct {
 	Kind     EKind
 	Slot     int
 	Gen      Gen
-	Thread   ThreadID
+	Part     ParticipantID // the session it is for; NoPart for a process's own effects
+	Thread   ThreadID      // Part's
 	Delivery DeliveryID
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
-	Lo, Hi   int // EPrompt: the handoff context it carries (Chats[chat][Lo:Hi], others' turns)
+	Lo, Hi   int // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
 	Why      Why // ERelease
 }
 
@@ -226,15 +245,15 @@ type Client struct{ LastSeq int }
 
 type State struct {
 	Threads    []Thread
+	Parts      []Participant
 	Deliveries []Delivery // index is the delivery ID; 0 unused
 	Turns      []Turn
 	Procs      []Proc
 	Inflight   []Effect
 	Clients    []Client
-	Chats      [][]TurnID // per chat, ended turns in order: what participants hand off
 	Spawns     []Spawn
 	NextEffect EffectID
-	Shared     bool // one process for every thread (Codex app-server); else one per thread (Claude Code)
+	Shared     bool // one process for every session (Codex app-server); else one per session (Claude Code)
 	V1Stop     bool // today's rule: Stop interrupts what runs at that instant, and nothing later
 	Resumable  bool // the provider can reopen a released session (resume, load)
 	NoHistory  bool // the agent can't show its history (ACP v1): a cut can't be checked
@@ -253,25 +272,33 @@ type State struct {
 	dirty dirty // during a step only
 }
 
-// New makes a state with the given root threads, client-made delivery IDs 1..deliveries,
-// and clients.
+// New makes a state with the given root threads, each with one participant (participant i
+// on thread i), client-made delivery IDs 1..deliveries, and clients.
 func New(threads, deliveries, clients int, shared bool) State {
-	procs := threads
-	if shared {
-		procs = 1
-	}
 	s := State{
-		Threads:    make([]Thread, threads),
 		Deliveries: make([]Delivery, deliveries+1),
-		Procs:      make([]Proc, procs),
 		Clients:    make([]Client, clients),
-		Chats:      make([][]TurnID, threads),
 		Shared:     shared,
 	}
-	for t := range s.Threads {
-		s.Threads[t].Exists, s.Threads[t].Chat, s.Threads[t].Parent = true, t, NoThread
+	if shared {
+		s.Procs = make([]Proc, 1)
+	}
+	for t := range ThreadID(threads) {
+		s.Threads = append(s.Threads, Thread{Exists: true, Parent: NoThread, By: NoPart})
+		s.AddPart(t)
 	}
 	return s
+}
+
+// AddPart adds a participant to t, with a process slot of its own unless processes are shared.
+func (s *State) AddPart(t ThreadID) ParticipantID {
+	p := ParticipantID(len(s.Parts))
+	s.Parts = append(s.Parts, Participant{Thread: t})
+	s.Threads[t].Parts = append(s.Threads[t].Parts, p)
+	if !s.Shared {
+		s.Procs = append(s.Procs, Proc{})
+	}
+	return p
 }
 
 // Inputs.
@@ -293,12 +320,12 @@ const (
 type CKind uint8
 
 const (
-	CSend    CKind = iota // thread.send; Steer is its mode
+	CSend    CKind = iota // thread.send to participant Part; Steer is its mode
 	CStop                 // thread.stop; Tree: Stop all, Force: Force stop
 	CSendNow              // delivery.send: a held or queued message goes next
 	CCancel               // delivery.cancel: a person deletes a held or queued message
 	CRebuild              // a frozen thread is rebuilt from the agent's own history
-	CSpawn                // IAgent: Thread spawns a child; Key is the call's natural key
+	CSpawn                // IAgent: participant Part spawns a child; Key is the call's natural key
 	CArchive              // thread.update's archive: Archive says whether it is archived
 )
 
@@ -331,6 +358,7 @@ type Input struct {
 	Seq      int
 	Cmd      CKind
 	Thread   ThreadID
+	Part     ParticipantID // CSend's recipient; an event's session; an agent command's caller
 	Delivery DeliveryID
 	Slot     int
 	Gen      Gen
@@ -375,18 +403,17 @@ func (s State) Clone() State {
 	c := s
 	c.Threads = make([]Thread, len(s.Threads))
 	for i, th := range s.Threads {
-		th.Queue = append([]DeliveryID(nil), th.Queue...)
+		th.Parts = slices.Clone(th.Parts)
+		th.Queue = slices.Clone(th.Queue)
+		th.Log = slices.Clone(th.Log)
 		c.Threads[i] = th
 	}
-	c.Deliveries = append([]Delivery(nil), s.Deliveries...)
-	c.Turns = append([]Turn(nil), s.Turns...)
-	c.Procs = append([]Proc(nil), s.Procs...)
-	c.Inflight = append([]Effect(nil), s.Inflight...)
-	c.Clients = append([]Client(nil), s.Clients...)
-	c.Chats = make([][]TurnID, len(s.Chats))
-	for i, ch := range s.Chats {
-		c.Chats[i] = append([]TurnID(nil), ch...)
-	}
-	c.Spawns = append([]Spawn(nil), s.Spawns...)
+	c.Parts = slices.Clone(s.Parts)
+	c.Deliveries = slices.Clone(s.Deliveries)
+	c.Turns = slices.Clone(s.Turns)
+	c.Procs = slices.Clone(s.Procs)
+	c.Inflight = slices.Clone(s.Inflight)
+	c.Clients = slices.Clone(s.Clients)
+	c.Spawns = slices.Clone(s.Spawns)
 	return c
 }
