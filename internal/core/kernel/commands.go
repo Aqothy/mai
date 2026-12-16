@@ -39,6 +39,12 @@ func (s *State) command(in model.Input, b *model.Batch) {
 		t = s.Deliveries[in.Delivery].Thread
 	case model.CPartRemove, model.CPartRelease:
 		t = s.Parts[in.Part].Thread
+	case model.CAnswer:
+		if int(in.Request) >= len(s.Requests) {
+			reply(model.RInvalid)
+			return
+		}
+		t = s.Requests[in.Request].Thread
 	case model.CItemStop:
 		if int(in.Item) >= len(s.Items) {
 			reply(model.RInvalid)
@@ -147,6 +153,12 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			return model.RInvalid
 		}
 		s.release(b, in.Part, model.WhyPerson)
+	case model.CAnswer:
+		rq := s.request(in.Request)
+		if (rq.State != model.ReqOpen || rq.Answer != "") && !mut("answer-twice") {
+			return model.RInvalid
+		}
+		rq.Answer, rq.State = in.Text, model.ReqOpen
 	case model.CItemStop:
 		it := s.Items[in.Item]
 		slot := s.slot(it.Part)

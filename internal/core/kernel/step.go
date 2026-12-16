@@ -1,6 +1,10 @@
 package kernel
 
-import "github.com/Aqothy/maiD/internal/core/model"
+import (
+	"slices"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
 
 // MaxRounds bounds the rule fixpoint. Every rule either moves an entity forward along a
 // finite graph or issues an effect the entity doesn't already have in flight, so the
@@ -223,6 +227,12 @@ func (s *State) event(in model.Input) {
 		}
 		ept := s.part(e.Part)
 		switch e.Kind {
+		case model.ERespond:
+			if in.Ev == model.EvDone {
+				s.closeRequest(e.Request)
+			} else if rq := s.request(e.Request); rq.State == model.ReqAnswering {
+				rq.State = model.ReqOpen // the rule sends the answer again
+			}
 		case model.EOpen:
 			if in.Ev == model.EvFailed && !mut("open-fail-wedges") {
 				ept.Session = model.SNone
@@ -242,7 +252,7 @@ func (s *State) event(in model.Input) {
 				s.endTurn(e.Part)
 			}
 			ept.Session, ept.Stale = model.SNone, false
-			s.endTasks(e.Part)
+			s.endSession(e.Part)
 			if s.perSession(e.Part) && !mut("open-on-released-proc") {
 				// A per-session process (Claude Code) is exiting on stdin EOF; mark it
 				// draining so nothing opens on it before IProcExited arrives.
@@ -251,6 +261,14 @@ func (s *State) event(in model.Input) {
 				}
 			}
 		}
+	case model.EvRequest:
+		if n := int(in.Request) + 1 - len(s.Requests); n > 0 {
+			s.Requests = append(s.Requests, make([]model.Request, n)...)
+		}
+		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
+		s.Asking = append(s.Asking, in.Request)
+	case model.EvRequestClosed:
+		s.closeRequest(in.Request)
 	case model.EvProbed:
 		if e, ok := s.takeInflight(in.Effect, model.EProbe); ok {
 			s.checked(e.Part, e.Delivery, in.Probe, in.Finished)
@@ -290,12 +308,26 @@ func (s *State) upsert(p model.ParticipantID, i model.ItemID, turn model.TurnID,
 	it.Status, it.Fields = st, fields
 }
 
-// endTasks ends p's background tasks with its session.
-func (s *State) endTasks(p model.ParticipantID) {
+// endSession ends what lives in p's session with it: its background tasks, and the requests
+// its agent asked.
+func (s *State) endSession(p model.ParticipantID) {
+	for _, r := range s.Asking {
+		if s.Requests[r].Part == p {
+			s.closeRequest(r)
+		}
+	}
 	s.part(p).Tasks = 0
 	for i, it := range s.Items {
 		if it.Part == p && it.Kind == model.ItemTask && it.Status == model.ItemRunning {
 			s.item(model.ItemID(i)).Status = model.ItemFailed
 		}
 	}
+}
+
+func (s *State) closeRequest(r model.RequestID) {
+	if int(r) >= len(s.Requests) || s.Requests[r].State == model.ReqClosed {
+		return
+	}
+	s.request(r).State = model.ReqClosed
+	s.Asking = slices.DeleteFunc(slices.Clone(s.Asking), func(x model.RequestID) bool { return x == r })
 }

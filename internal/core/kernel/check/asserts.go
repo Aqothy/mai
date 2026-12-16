@@ -19,6 +19,11 @@ func invariants(c *Config, n *Node) error {
 				d, n.Taken[d], n.MaxResends[d])
 		}
 	}
+	for r, c := range n.Responds {
+		if c > 1 {
+			return fmt.Errorf("request %d was answered %d times", r, c)
+		}
+	}
 	for d := 1; d < len(n.Probes); d++ {
 		if n.Probes[d] > 1+*at(&n.MaxResends, model.DeliveryID(d)) {
 			return fmt.Errorf("d%d was checked %d times: a cut is checked once", d, n.Probes[d])

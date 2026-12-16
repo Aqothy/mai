@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -39,13 +40,18 @@ func (s *State) Asserts(before int, b model.Batch) error {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask:
+		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
 			}
 			if th.Hold == model.HoldFrozen {
 				return fmt.Errorf("%v sent for frozen t%d", e.Kind, e.Thread)
+			}
+			if e.Kind == model.ERespond {
+				if rq := s.Requests[e.Request]; rq.State != model.ReqAnswering || rq.Answer == "" {
+					return fmt.Errorf("request %d answered in state %d with answer %q", e.Request, rq.State, rq.Answer)
+				}
 			}
 			if e.Kind != model.EPrompt {
 				break
@@ -260,6 +266,18 @@ func (s *State) Invariants() error {
 			return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d of %d", i, it.Thread, it.Part,
 				s.Parts[it.Part].Thread, it.Len, n)
 		}
+	}
+	asking := 0
+	for r, rq := range s.Requests {
+		if rq.Exists && rq.State != model.ReqClosed {
+			asking++
+			if !slices.Contains(s.Asking, model.RequestID(r)) {
+				return fmt.Errorf("request %d is open but not in %v", r, s.Asking)
+			}
+		}
+	}
+	if asking != len(s.Asking) {
+		return fmt.Errorf("asking %v, but %d requests are open", s.Asking, asking)
 	}
 	keys, children := map[int]bool{}, map[model.ThreadID]bool{}
 	for _, sp := range s.Spawns {

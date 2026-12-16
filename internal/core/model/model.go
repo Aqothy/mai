@@ -12,6 +12,7 @@ type (
 	InstanceID    int
 	ProjectID     int
 	ItemID        int // the adapter's, unique per daemon run
+	RequestID     int // the adapter's, unique per daemon run
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -217,10 +218,11 @@ const (
 	ERelease         // end one session gracefully (stdin EOF, thread/unsubscribe, session/close)
 	EProbe           // the one check after a cut, against the agent's own record
 	EStopTask        // end one background task (Item) without ending the session
+	ERespond         // answer Request with its row's Answer
 )
 
 func (k EKind) String() string {
-	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask"}[k]
+	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask", "Respond"}[k]
 }
 
 // Why says what asked for a release.
@@ -245,9 +247,10 @@ type Effect struct {
 	Delivery DeliveryID
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
-	Lo, Hi   int    // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
-	Item     ItemID // EStopTask
-	Why      Why    // ERelease
+	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
+	Item     ItemID    // EStopTask
+	Request  RequestID // ERespond
+	Why      Why       // ERelease
 }
 
 // Spawn records an agent's spawn by its natural key (the tool call's key): MCP has no
@@ -303,6 +306,37 @@ type Item struct {
 // Text joins the item's text.
 func (it Item) Text() string { return strings.Join(it.Segs, "") }
 
+type ReqKind uint8
+
+const (
+	ReqPermission ReqKind = iota
+	ReqQuestion
+)
+
+type ReqState uint8
+
+const (
+	ReqOpen      ReqState = iota // waiting for an answer, or for its answer to go out
+	ReqAnswering                 // the answer is out
+	ReqClosed                    // answered, withdrawn, or gone with its session
+)
+
+// Cancelled is the answer Stop gives an open request: an agent waiting on an answer can't end
+// its turn.
+const Cancelled = "cancelled"
+
+// Request is an agent's question to its person: a permission, or a question.
+type Request struct {
+	Exists bool
+	Thread ThreadID
+	Part   ParticipantID
+	Turn   TurnID
+	Kind   ReqKind
+	State  ReqState
+	Answer string // set once: the person's, or Cancelled
+	Rev    Rev
+}
+
 // Scope says how an instance's provider hosts sessions in processes.
 type Scope uint8
 
@@ -343,7 +377,8 @@ const (
 	RowSpawn
 	RowInstance
 	RowProject
-	RowItem // in its thread's scope
+	RowItem    // in its thread's scope
+	RowRequest // in its thread's scope
 )
 
 type Op uint8
@@ -404,6 +439,7 @@ const (
 	CInstanceUpdate              // instance.update: Instance's settings (Text)
 	CInstanceRemove              // instance.remove: refused while a participant uses it
 	CItemStop                    // item.stop: end one background task, where the agent can (State.StopTask)
+	CAnswer                      // request.answer: Text answers Request, once
 )
 
 // Fields says which fields a thread.update sets.
@@ -428,8 +464,10 @@ const (
 	EvProbed
 	EvTaskStarted // Item: a background task's item
 	EvTaskEnded
-	EvItem   // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
-	EvAppend // ItemAppend: Text extends Item's text
+	EvItem          // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
+	EvAppend        // ItemAppend: Text extends Item's text
+	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
+	EvRequestClosed // RequestClosed: the agent withdrew Request, or its turn ended
 )
 
 type Probe uint8
@@ -473,6 +511,8 @@ type Input struct {
 	Item     ItemID
 	ItemKind ItemKind
 	Status   ItemStatus
+	Request  RequestID
+	ReqKind  ReqKind
 }
 
 type Result uint8

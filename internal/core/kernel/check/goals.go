@@ -65,7 +65,7 @@ func goals(c *Config, n *Node) error {
 			}
 		}
 		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t)
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t)
 		if rec := n.WRec[p]; c.CheckProgress && rec.Turn != 0 && !rec.Done && !rec.Self && ws.Turn == 0 &&
 			!excused && n.PK.Waived[p] != rec.Turn {
 			// Work a cut left unfinished is continued, or shown to the person.
@@ -91,7 +91,7 @@ func goals(c *Config, n *Node) error {
 		for _, p := range th.Parts {
 			stale = stale || c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
 		}
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t)
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t)
 		switch {
 		case len(th.Queue) > 0 && !excused:
 			// Every message reaches the provider unless the person stopped the thread, or
@@ -104,6 +104,11 @@ func goals(c *Config, n *Node) error {
 		}
 	}
 	return nil
+}
+
+// asking reports whether one of t's agents waits on its person's answer.
+func asking(n *Node, t model.ThreadID) bool {
+	return slices.ContainsFunc(n.D.Threads[t].Parts, func(p model.ParticipantID) bool { return n.WSess[p].Req != 0 })
 }
 
 // hung reports whether one of t's agents hangs: a hung agent nobody stopped blocks the

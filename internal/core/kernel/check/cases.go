@@ -202,6 +202,14 @@ var Cases = []Case{
 	// a put of the item's fields or an append from its old length.
 	{Config{Name: "items-stream", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Items: 3,
 		Tasks: 1, Crashes: 1, ProcDeaths: 1, NaturalEnd: true}, ""},
+	// A turn waits on its person's answer: Stop answers it cancelled so the turn can end, the
+	// person's answer goes out once, also when it crosses the Stop.
+	{Config{Name: "request-stop", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)}, MaxPending: 2,
+		Requests: 1, NaturalEnd: true}, ""},
+	{Config{Name: "request-stop-answer", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)}, MaxPending: 2,
+		Requests: 1, Persons: 1, NaturalEnd: true}, ""},
+	{Config{Name: "request-answer", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2,
+		Requests: 1, Persons: 1, ProcDeaths: 1, Crashes: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
@@ -275,6 +283,8 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"changes-miss-added", "v2-stop"},
 	{"delete-not-stopped", "delete-tree"},
 	{"append-offset-after", "items-stream"},
+	{"stop-leaves-requests", "request-stop"},
+	{"answer-twice", "request-stop-answer"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

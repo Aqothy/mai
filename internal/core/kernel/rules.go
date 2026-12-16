@@ -82,6 +82,26 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
+	// Answers: the person's, or, while the thread is stopped, cancelled, so a turn waiting on
+	// its person can end.
+	for _, r := range s.Asking {
+		rq := s.Requests[r]
+		if rq.Part != p || rq.State != model.ReqOpen || proc.State != model.PUp || draining {
+			continue
+		}
+		if rq.Answer == "" && th.Hold == model.HoldStopped && !mut("stop-leaves-requests") {
+			s.request(r).Answer = model.Cancelled
+		}
+		if s.Requests[r].Answer == "" {
+			continue
+		}
+		e := s.effect(model.ERespond, p)
+		e.Request = r
+		s.issue(b, e)
+		s.request(r).State = model.ReqAnswering
+		changed = true
+	}
+
 	// The one check after a cut. It reads the agent's own record; it opens no session and
 	// sends nothing, so it runs on a held thread too, and nothing the agent might start by
 	// itself can come of it.
@@ -182,6 +202,7 @@ func (s *State) idle(p model.ParticipantID) bool {
 func (s *State) quiet(p model.ParticipantID) bool {
 	pt := s.Parts[p]
 	return pt.Session == model.SLive && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
+		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
 		(pt.Tasks == 0 || mut("release-ignores-tasks")) && !s.draining(s.slot(p)) &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Part == p && e.Kind != model.EStart && e.Kind != model.EKill })
 }

@@ -28,7 +28,7 @@ func (s *State) procLost(slot int, restart bool) {
 		mine := h != 0 && s.Deliveries[h].To == part
 		opening := pt.Session == model.SOpening || neverUp && mine && !s.held(t)
 		pt.Session, pt.Stale = model.SNone, false
-		s.endTasks(part)
+		s.endSession(part)
 		lastActive := th.LastActive
 		running := pt.Running != 0
 		if running {

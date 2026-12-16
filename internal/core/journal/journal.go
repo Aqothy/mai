@@ -255,5 +255,7 @@ func (d *decoder) input() model.Input {
 	in.Item = model.ItemID(d.i())
 	in.ItemKind = model.ItemKind(d.u())
 	in.Status = model.ItemStatus(d.u())
+	in.Request = model.RequestID(d.i())
+	in.ReqKind = model.ReqKind(d.u())
 	return in
 }

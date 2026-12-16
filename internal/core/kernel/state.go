@@ -22,7 +22,9 @@ type State struct {
 	Parts      []model.Participant
 	Deliveries []model.Delivery // index is the delivery ID; 0 unused
 	Turns      []model.Turn
-	Items      []model.Item // index is the adapter's item ID
+	Items      []model.Item      // index is the adapter's item ID
+	Requests   []model.Request   // index is the adapter's request ID
+	Asking     []model.RequestID // requests not yet closed; never written in place
 	Procs      []model.Proc
 	Inflight   []model.Effect
 	Clients    []model.Client
@@ -125,6 +127,8 @@ func (s State) Clone() State {
 		c.Procs[i].Parts = slices.Clone(c.Procs[i].Parts)
 	}
 	c.Inflight = slices.Clone(s.Inflight)
+	c.Requests = slices.Clone(s.Requests)
+	c.Asking = slices.Clone(s.Asking)
 	c.Clients = slices.Clone(s.Clients)
 	c.Spawns = slices.Clone(s.Spawns)
 	c.undo = undo{}

@@ -11,6 +11,11 @@ func (s *State) Encode(e *model.Enc) {
 	encodeAll(e, s.Deliveries, e.Delivery)
 	encodeAll(e, s.Turns, e.Turn)
 	encodeAll(e, s.Items, e.Item)
+	encodeAll(e, s.Requests, e.Request)
+	e.I(len(s.Asking))
+	for _, r := range s.Asking {
+		e.I(int(r))
+	}
 	encodeAll(e, s.Procs, e.Proc)
 	encodeAll(e, s.Inflight, e.Effect)
 	encodeAll(e, s.Clients, e.Client)

@@ -27,6 +27,8 @@ type Cmd struct {
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
 	Archive  bool // CUpdate's archive
+	Request  model.RequestID
+	Text     string // CAnswer's answer
 }
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
@@ -59,7 +61,8 @@ type Config struct {
 	// Outside: a turn runs on an open session outside maiD (`claude --resume` in a terminal).
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside int
 	// Items: item events a running turn emits: its message item, then text appended to it.
-	Items int
+	// Requests: questions a running turn asks its person; it can't end until one is answered.
+	Items, Requests int
 	// DiesOnOpen: the provider's process exits whenever a session opens on it (a broken
 	// install, a bad flag), as often as it is started.
 	DiesOnOpen bool
@@ -96,7 +99,7 @@ type Seg struct {
 type budgets struct {
 	Crashes, ProcDeaths, Hangs, SelfTurns, Retries, Persons int
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside  int
-	Items                                                   int
+	Items, Requests                                         int
 }
 
 // person is the checker's own record of what the person asked for and what they must
@@ -170,6 +173,10 @@ type wsess struct {
 	ByAgent bool
 	Item    model.ItemID // this turn's message item, once it has one
 	Task    model.ItemID // the running background task's item
+	Req     model.RequestID
+	// Interrupted: an interrupt came while the turn waited on its request; it ends once the
+	// request is answered.
+	Interrupted bool
 }
 
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
@@ -200,6 +207,8 @@ type Node struct {
 	Taken       []int // per delivery: times the provider took it
 	NextTurn    model.TurnID
 	NextItem    model.ItemID
+	NextReq     model.RequestID
+	Responds    []int // per request: answers the provider got
 	Script      []Cmd
 	Sent        int
 	PersonMsgs  int // delivery IDs the person used for new messages, after the script's
@@ -231,6 +240,7 @@ func (n *Node) clone() *Node {
 	c.WHops = append([]int(nil), n.WHops...)
 	c.CallHops = append([]int(nil), n.CallHops...)
 	c.Taken = append([]int(nil), n.Taken...)
+	c.Responds = append([]int(nil), n.Responds...)
 	c.Script = append([]Cmd(nil), n.Script...)
 	c.Acked = append([]int(nil), n.Acked...)
 	c.MaxResends = append([]int(nil), n.MaxResends...)
@@ -302,6 +312,8 @@ func (n *Node) key() [16]byte {
 		e.Bool(s.ByAgent)
 		e.I(int(s.Item))
 		e.I(int(s.Task))
+		e.I(int(s.Req))
+		e.Bool(s.Interrupted)
 	}
 	for _, r := range n.WRec {
 		e.I(int(r.Turn))
@@ -315,10 +327,12 @@ func (n *Node) key() [16]byte {
 		}
 	}
 	ints(n.Taken)
+	ints(n.Responds)
 	ints(n.WHops)
 	ints(n.CallHops)
 	e.I(int(n.NextTurn))
 	e.I(int(n.NextItem))
+	e.I(int(n.NextReq))
 	e.I(len(n.Script))
 	for _, c := range n.Script {
 		e.U(uint8(c.Kind))
@@ -352,7 +366,7 @@ func (n *Node) key() [16]byte {
 	}
 	l := n.Left
 	for _, v := range []int{l.Crashes, l.ProcDeaths, l.Hangs, l.SelfTurns, l.Retries, l.Persons,
-		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items} {
+		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items, l.Requests} {
 		e.I(v)
 	}
 	sum := sha256.Sum256(e.B)
@@ -428,7 +442,7 @@ func Initial(c *Config) *Node {
 		Acked:      make([]int, len(c.Script)+c.Persons+1),
 		MaxResends: make([]int, len(s.Deliveries)),
 		Left: budgets{c.Crashes, c.ProcDeaths, c.Hangs, c.SelfTurns, c.Retries, c.Persons,
-			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items},
+			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items, c.Requests},
 	}
 }
 
@@ -472,6 +486,14 @@ func Successors(c *Config, n *Node) []Edge {
 				m.Left.Persons--
 				m.Script = append(m.Script, Cmd{Kind: model.CSendNow, Delivery: model.DeliveryID(d)})
 				add(fmt.Sprintf("person sends d%d now", d), m, nil)
+			}
+		}
+		for r, rq := range n.D.Requests {
+			if rq.Exists && rq.State == model.ReqOpen && rq.Answer == "" {
+				m := n.clone()
+				m.Left.Persons--
+				m.Script = append(m.Script, Cmd{Kind: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
+				add(fmt.Sprintf("person answers request %d", r), m, nil)
 			}
 		}
 		for t, th := range n.D.Threads {
@@ -624,7 +646,15 @@ func Successors(c *Config, n *Node) []Edge {
 			m.emit(s, in)
 			add(fmt.Sprintf("turn %d streams item %d", ws.Turn, m.WSess[p].Item), m, nil)
 		}
-		if ws.Turn != 0 && c.NaturalEnd && !ws.Hung {
+		if ws.Turn != 0 && ws.Req == 0 && n.Left.Requests > 0 {
+			m := n.clone()
+			m.Left.Requests--
+			m.NextReq++
+			m.WSess[p].Req = m.NextReq
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvRequest, Part: part, Request: m.NextReq, Turn: ws.Turn})
+			add(fmt.Sprintf("turn %d asks request %d", ws.Turn, m.NextReq), m, nil)
+		}
+		if ws.Turn != 0 && ws.Req == 0 && c.NaturalEnd && !ws.Hung {
 			m := n.clone()
 			m.endTurn(s, part)
 			add(fmt.Sprintf("turn %d ends on its own", ws.Turn), m, nil)
@@ -767,6 +797,7 @@ func checkChanges(before, after *k.State, b model.Batch) error {
 	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client)
 	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
 	diffItems(&want, before, after)
+	diffRows(&want, before.Rev, model.RowRequest, before.Requests, after.Requests, (*model.Enc).Request)
 	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
 	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
@@ -1141,7 +1172,7 @@ func (n *Node) endTurn(slot int, p model.ParticipantID) {
 		n.WRec[p].Done = true
 	}
 	turn := ws.Turn
-	ws.Turn, ws.Self, ws.ByAgent, ws.Item = 0, false, false, 0
+	ws.Turn, ws.Self, ws.ByAgent, ws.Item, ws.Req, ws.Interrupted = 0, false, false, 0, 0, false
 	n.emit(slot, model.Input{Kind: model.IEvent, Ev: model.EvTurnEnded, Part: p, Turn: turn})
 }
 
@@ -1240,10 +1271,27 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 		ws.Turn = turn
 		ev(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: turn})
 	case model.EInterrupt:
-		if ws.Turn == e.Turn && !ws.Hung {
+		// An agent waiting on an answer can't end its turn: ACP requires the client to answer
+		// open permission requests with cancelled.
+		switch {
+		case ws.Turn != e.Turn || ws.Hung:
+		case ws.Req != 0:
+			ws.Interrupted = true
+		default:
 			n.endTurn(e.Slot, e.Part)
 		}
 		ev(model.Input{Ev: model.EvDone})
+	case model.ERespond:
+		if ws.Req != e.Request {
+			ev(model.Input{Ev: model.EvFailed})
+			return
+		}
+		*at(&n.Responds, e.Request)++
+		ws.Req = 0
+		ev(model.Input{Ev: model.EvDone})
+		if ws.Interrupted {
+			n.endTurn(e.Slot, e.Part)
+		}
 	case model.ERelease:
 		// A session with work keeps it: Codex unloads only an idle thread, and Claude
 		// Code at stdin EOF finishes its work first. The kernel learns it by the failure.

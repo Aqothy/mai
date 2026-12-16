@@ -45,6 +45,7 @@ func (e *Enc) Effect(x Effect) {
 	e.I(x.Hi)
 	e.U(uint8(x.Why))
 	e.I(int(x.Item))
+	e.I(int(x.Request))
 }
 
 // Input writes the fields in declaration order; the journal's decoder reads them back.
@@ -81,6 +82,8 @@ func (e *Enc) Input(in Input) {
 	e.I(int(in.Item))
 	e.U(uint8(in.ItemKind))
 	e.U(uint8(in.Status))
+	e.I(int(in.Request))
+	e.U(uint8(in.ReqKind))
 }
 
 func (e *Enc) Batch(b Batch) {
@@ -233,4 +236,15 @@ func (e *Enc) Item(it Item) {
 	e.I(it.Len)
 	e.Rev(it.MetaRev)
 	e.Rev(it.Rev)
+}
+
+func (e *Enc) Request(r Request) {
+	e.Bool(r.Exists)
+	e.I(int(r.Thread))
+	e.I(int(r.Part))
+	e.I(int(r.Turn))
+	e.U(uint8(r.Kind))
+	e.U(uint8(r.State))
+	e.S(r.Answer)
+	e.Rev(r.Rev)
 }

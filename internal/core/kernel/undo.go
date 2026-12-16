@@ -20,6 +20,8 @@ type undo struct {
 	deliveries saved[model.Delivery]
 	turns      saved[model.Turn]
 	items      saved[model.Item]
+	requests   saved[model.Request]
+	asking     []model.RequestID
 	procs      saved[model.Proc]
 	clients    saved[model.Client]
 	spawns     int
@@ -63,6 +65,8 @@ func (s *State) begin() {
 	u.deliveries.begin(len(s.Deliveries))
 	u.turns.begin(len(s.Turns))
 	u.items.begin(len(s.Items))
+	u.requests.begin(len(s.Requests))
+	u.asking = s.Asking
 	u.procs.begin(len(s.Procs))
 	u.clients.begin(len(s.Clients))
 	u.spawns, u.inflight, u.nextEffect, u.now, u.rev = len(s.Spawns), s.Inflight, s.NextEffect, s.Now, s.Rev
@@ -77,6 +81,8 @@ func (s *State) rollback(u *undo) {
 	u.deliveries.restore(&s.Deliveries)
 	u.turns.restore(&s.Turns)
 	u.items.restore(&s.Items)
+	u.requests.restore(&s.Requests)
+	s.Asking = u.asking
 	u.procs.restore(&s.Procs)
 	u.clients.restore(&s.Clients)
 	s.Spawns, s.Inflight, s.NextEffect, s.Now, s.Rev = s.Spawns[:u.spawns], u.inflight, u.nextEffect, u.now, u.rev
@@ -109,6 +115,7 @@ func (s *State) changes(b *model.Batch) {
 	}
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
 	s.itemChanges(b)
+	emit(model.RowRequest, changed(&u.requests, s.Requests, same), func(i int) *model.Rev { return &s.Requests[i].Rev })
 	emit(model.RowInstance, changed(&u.instances, s.Instances, same), func(i int) *model.Rev { return &s.Instances[i].Rev })
 	emit(model.RowProject, changed(&u.projects, s.Projects, same), func(i int) *model.Rev { return &s.Projects[i].Rev })
 	b.Rev = s.Rev
@@ -233,6 +240,13 @@ func (s *State) item(i model.ItemID) *model.Item {
 		s.undo.items.save(s.Items, int(i))
 	}
 	return &s.Items[i]
+}
+
+func (s *State) request(r model.RequestID) *model.Request {
+	if s.undo.on {
+		s.undo.requests.save(s.Requests, int(r))
+	}
+	return &s.Requests[r]
 }
 
 func (s *State) instance(i model.InstanceID) *model.Instance {
