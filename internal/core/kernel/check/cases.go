@@ -210,6 +210,10 @@ var Cases = []Case{
 		Requests: 1, Persons: 1, NaturalEnd: true}, ""},
 	{Config{Name: "request-answer", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2,
 		Requests: 1, Persons: 1, ProcDeaths: 1, Crashes: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// The person and the agent both change the session's settings, while its process may die
+	// and the daemon may crash: the last choice wins, and the session ends with it.
+	{Config{Name: "config", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Configs: 3,
+		Crashes: 1, ProcDeaths: 1, NaturalEnd: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
@@ -285,6 +289,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"append-offset-after", "items-stream"},
 	{"stop-leaves-requests", "request-stop"},
 	{"answer-twice", "request-stop-answer"},
+	{"agent-config-overrides", "config"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

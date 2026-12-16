@@ -40,7 +40,7 @@ func (s *State) Asserts(before int, b model.Batch) error {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond:
+		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond, model.EConfigure:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)

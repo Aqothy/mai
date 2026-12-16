@@ -62,7 +62,9 @@ type Config struct {
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside int
 	// Items: item events a running turn emits: its message item, then text appended to it.
 	// Requests: questions a running turn asks its person; it can't end until one is answered.
-	Items, Requests int
+	// Configs: settings the person chooses for a participant, or an open session's agent
+	// chooses itself.
+	Items, Requests, Configs int
 	// DiesOnOpen: the provider's process exits whenever a session opens on it (a broken
 	// install, a bad flag), as often as it is started.
 	DiesOnOpen bool
@@ -99,7 +101,7 @@ type Seg struct {
 type budgets struct {
 	Crashes, ProcDeaths, Hangs, SelfTurns, Retries, Persons int
 	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside  int
-	Items, Requests                                         int
+	Items, Requests, Configs                                int
 }
 
 // person is the checker's own record of what the person asked for and what they must
@@ -128,6 +130,7 @@ type person struct {
 	Hops []int
 	// Waived, per participant: a cut turn the person left unfinished by acting on its thread.
 	Waived []model.TurnID
+	Want   []want // per participant
 }
 
 func (p person) clone() person {
@@ -143,6 +146,7 @@ func (p person) clone() person {
 		append([]bool(nil), p.Archived...),
 		append([]int(nil), p.Hops...),
 		append([]model.TurnID(nil), p.Waived...),
+		append([]want(nil), p.Want...),
 	}
 }
 
@@ -177,6 +181,14 @@ type wsess struct {
 	// Interrupted: an interrupt came while the turn waited on its request; it ends once the
 	// request is answered.
 	Interrupted bool
+	Config      string // the settings the session has
+}
+
+// want is what a participant's settings should end as: the person's latest choice, or the
+// agent's own change made after that choice reached the session.
+type want struct {
+	Config  string
+	Pending bool // the person's choice hasn't reached a session yet
 }
 
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
@@ -209,6 +221,7 @@ type Node struct {
 	NextItem    model.ItemID
 	NextReq     model.RequestID
 	Responds    []int // per request: answers the provider got
+	NextConfig  int
 	Script      []Cmd
 	Sent        int
 	PersonMsgs  int // delivery IDs the person used for new messages, after the script's
@@ -219,6 +232,7 @@ type Node struct {
 	Left        budgets
 	Violations  []string // found while the world acted
 	Segs        []Seg    // Config.Journal only
+	Journaled   int      // the last segment's inputs committed so far
 }
 
 func (n *Node) clone() *Node {
@@ -314,7 +328,9 @@ func (n *Node) key() [16]byte {
 		e.I(int(s.Task))
 		e.I(int(s.Req))
 		e.Bool(s.Interrupted)
+		e.S(s.Config)
 	}
+	e.I(n.NextConfig)
 	for _, r := range n.WRec {
 		e.I(int(r.Turn))
 		e.Bool(r.Done)
@@ -342,6 +358,9 @@ func (n *Node) key() [16]byte {
 		e.Bool(c.Tree)
 		e.Bool(c.Force)
 		e.Bool(c.Archive)
+		e.I(int(c.To))
+		e.I(int(c.Request))
+		e.S(c.Text)
 	}
 	e.I(n.Sent)
 	e.I(n.PersonMsgs)
@@ -363,10 +382,15 @@ func (n *Node) key() [16]byte {
 		for _, w := range p.Waived {
 			e.I(int(w))
 		}
+		e.I(len(p.Want))
+		for _, w := range p.Want {
+			e.S(w.Config)
+			e.Bool(w.Pending)
+		}
 	}
 	l := n.Left
 	for _, v := range []int{l.Crashes, l.ProcDeaths, l.Hangs, l.SelfTurns, l.Retries, l.Persons,
-		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items, l.Requests} {
+		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items, l.Requests, l.Configs} {
 		e.I(v)
 	}
 	sum := sha256.Sum256(e.B)
@@ -420,6 +444,7 @@ func Initial(c *Config) *Node {
 		make([]bool, c.Threads),
 		nil,
 		make([]model.TurnID, c.parts()),
+		make([]want, c.parts()),
 	}
 	return &Node{
 		PK: pk, PD: pk.clone(),
@@ -439,10 +464,10 @@ func Initial(c *Config) *Node {
 		WHops:      make([]int, c.Threads),
 		Taken:      make([]int, len(s.Deliveries)),
 		Script:     append([]Cmd(nil), c.Script...),
-		Acked:      make([]int, len(c.Script)+c.Persons+1),
+		Acked:      make([]int, len(c.Script)+c.Persons+c.Configs+1),
 		MaxResends: make([]int, len(s.Deliveries)),
 		Left: budgets{c.Crashes, c.ProcDeaths, c.Hangs, c.SelfTurns, c.Retries, c.Persons,
-			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items, c.Requests},
+			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items, c.Requests, c.Configs},
 	}
 }
 
@@ -512,6 +537,16 @@ func Successors(c *Config, n *Node) []Edge {
 					Delivery: model.DeliveryID(c.Deliveries + m.PersonMsgs), Steer: true})
 				add(fmt.Sprintf("person continues t%d", t), m, nil)
 			}
+		}
+	}
+
+	if n.Left.Configs > 0 {
+		for p := range model.ParticipantID(c.parts()) {
+			m := n.clone()
+			m.Left.Configs--
+			m.NextConfig++
+			m.Script = append(m.Script, Cmd{Kind: model.CConfig, To: p, Text: fmt.Sprintf("c%d", m.NextConfig)})
+			add(fmt.Sprintf("person sets p%d's settings", p), m, nil)
 		}
 	}
 
@@ -646,6 +681,16 @@ func Successors(c *Config, n *Node) []Edge {
 			m.emit(s, in)
 			add(fmt.Sprintf("turn %d streams item %d", ws.Turn, m.WSess[p].Item), m, nil)
 		}
+		if ws.Open && n.Left.Configs > 0 {
+			// The agent changes its own settings, as Claude Code leaving plan mode does.
+			m := n.clone()
+			m.Left.Configs--
+			m.NextConfig++
+			cfg := fmt.Sprintf("a%d", m.NextConfig)
+			m.WSess[p].Config = cfg
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvConfig, Part: part, Text: cfg})
+			add(fmt.Sprintf("p%d's agent sets its settings", p), m, nil)
+		}
 		if ws.Turn != 0 && ws.Req == 0 && n.Left.Requests > 0 {
 			m := n.clone()
 			m.Left.Requests--
@@ -721,7 +766,10 @@ func Successors(c *Config, n *Node) []Edge {
 		m.FromClient = nil
 		m.Sent = m.D.Clients[0].LastSeq
 		if c.Journal {
-			m.Segs = append(m.Segs, Seg{Snapshot: m.D.Clone()})
+			// The daemon journals what it commits: the inputs since are lost with it.
+			last := &m.Segs[len(m.Segs)-1]
+			last.Inputs = last.Inputs[:m.Journaled:m.Journaled]
+			m.Segs, m.Journaled = append(m.Segs, Seg{Snapshot: m.D.Clone()}), 0
 		}
 		add("daemon crashes and restarts", m, step(c, m, model.Input{Kind: model.IRecovered}))
 	}
@@ -973,6 +1021,8 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				n.personTakesOver(t)
 			case model.CUpdate:
 				n.PK.Archived[in.Thread] = in.Archive
+			case model.CConfig:
+				*at(&n.PK.Want, in.Part) = want{Config: in.Text, Pending: true}
 			case model.CDelete:
 				// Delete is a Stop that also releases the thread's sessions and cancels its messages.
 				for u := range model.ThreadID(len(n.K.Threads)) {
@@ -1050,6 +1100,17 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 	if in.Kind == model.IEvent && in.Ev == model.EvTurnEnded && pre.running != 0 && pre.running == in.Turn {
 		n.PK.AutoPending[in.Part] = false
 	}
+	// Settings follow the provider's order, which is the order maiD takes its events in. An
+	// agent's change from a session already gone is lost with it: the next session opens with
+	// maiD's settings. Every change's value is new, so maiD's record shows what it took.
+	if w := at(&n.PK.Want, in.Part); in.Kind == model.IEvent && n.K.Parts[in.Part].Applied == in.Text {
+		switch {
+		case in.Ev == model.EvConfig && !w.Pending:
+			w.Config = in.Text
+		case (in.Ev == model.EvOpened || in.Ev == model.EvDone) && w.Config == in.Text:
+			w.Pending = false
+		}
+	}
 	for _, e := range b.Effects {
 		switch e.Kind {
 		case model.EPrompt:
@@ -1119,6 +1180,9 @@ func inTree(s *k.State, u, root model.ThreadID) bool {
 
 func commit(m *Node) error {
 	m.D = m.K.Clone()
+	if len(m.Segs) > 0 {
+		m.Journaled = len(m.Segs[len(m.Segs)-1].Inputs)
+	}
 	m.PD = m.PK.clone()
 	for s, p := range m.D.Procs {
 		m.ForcedGen[s] = max(m.ForcedGen[s], p.KillGen)
@@ -1230,8 +1294,11 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 			return
 		}
-		*ws = wsess{Open: true}
-		ev(model.Input{Ev: model.EvOpened})
+		*ws = wsess{Open: true, Config: e.Text}
+		ev(model.Input{Ev: model.EvOpened, Text: e.Text})
+	case model.EConfigure:
+		ws.Config = e.Text
+		ev(model.Input{Ev: model.EvDone, Text: e.Text})
 	case model.EPrompt:
 		if !promptTakeable(n, e) {
 			// A steer whose turn has ended, or a session that ran turns outside maiD: the

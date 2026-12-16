@@ -180,6 +180,7 @@ func (s *State) event(in model.Input) {
 	case model.EvOpened:
 		if e, ok := s.takeInflight(in.Effect, model.EOpen); ok {
 			s.part(e.Part).Session = model.SLive
+			s.applied(e.Part, in.Text)
 		}
 	case model.EvAccepted:
 		if e, ok := s.takeInflight(in.Effect, model.EPrompt); ok {
@@ -227,6 +228,13 @@ func (s *State) event(in model.Input) {
 		}
 		ept := s.part(e.Part)
 		switch e.Kind {
+		case model.EConfigure:
+			if in.Ev == model.EvDone {
+				s.applied(e.Part, e.Text)
+			} else {
+				// The agent refused the settings: the participant shows the ones its session has.
+				ept.Config, ept.Configuring = ept.Applied, false
+			}
 		case model.ERespond:
 			if in.Ev == model.EvDone {
 				s.closeRequest(e.Request)
@@ -267,6 +275,11 @@ func (s *State) event(in model.Input) {
 		}
 		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
 		s.Asking = append(s.Asking, in.Request)
+	case model.EvConfig:
+		pt.Applied = in.Text
+		if !pt.Configuring || mut("agent-config-overrides") {
+			pt.Config, pt.Configuring = in.Text, false
+		}
 	case model.EvRequestClosed:
 		s.closeRequest(in.Request)
 	case model.EvProbed:
@@ -330,4 +343,13 @@ func (s *State) closeRequest(r model.RequestID) {
 	}
 	s.request(r).State = model.ReqClosed
 	s.Asking = slices.DeleteFunc(slices.Clone(s.Asking), func(x model.RequestID) bool { return x == r })
+}
+
+// applied records that p's session has settings cfg.
+func (s *State) applied(p model.ParticipantID, cfg string) {
+	pt := s.part(p)
+	pt.Applied = cfg
+	if cfg == pt.Config {
+		pt.Configuring = false
+	}
 }

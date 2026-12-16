@@ -102,6 +102,14 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
+	if pt.Configuring && pt.Session == model.SLive && proc.State == model.PUp && !draining &&
+		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EConfigure && e.Part == p }) {
+		e := s.effect(model.EConfigure, p)
+		e.Text = pt.Config
+		s.issue(b, e)
+		changed = true
+	}
+
 	// The one check after a cut. It reads the agent's own record; it opens no session and
 	// sends nothing, so it runs on a held thread too, and nothing the agent might start by
 	// itself can come of it.
@@ -151,7 +159,9 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 		return false
 	}
 	if pt.Session == model.SNone && !s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
-		s.issue(b, s.effect(model.EOpen, p))
+		e := s.effect(model.EOpen, p)
+		e.Text = pt.Config
+		s.issue(b, e)
 		pt.Session = model.SOpening
 		return true
 	}

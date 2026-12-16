@@ -221,6 +221,9 @@ func cmdName(c Cmd) string {
 	if c.Kind == model.CAnswer {
 		return fmt.Sprintf("answer(r%d)", c.Request)
 	}
+	if c.Kind == model.CConfig {
+		return fmt.Sprintf("config(p%d, %s)", c.To, c.Text)
+	}
 	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn", "archive", "create", "delete"}[c.Kind]
 	switch {
 	case c.Kind == model.CSend && c.Steer:
@@ -253,10 +256,10 @@ func inputName(in model.Input) string {
 	switch in.Kind {
 	case model.ICommand:
 		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{Kind: in.Cmd, Thread: in.Thread, To: in.Part, Delivery: in.Delivery,
-			Steer: in.Steer, Tree: in.Tree, Force: in.Force, Archive: in.Archive, Request: in.Request}))
+			Steer: in.Steer, Tree: in.Tree, Force: in.Force, Archive: in.Archive, Request: in.Request, Text: in.Text}))
 	case model.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
-			"TaskStarted", "TaskEnded", "Item", "Append", "Request", "RequestClosed"}[in.Ev]
+			"TaskStarted", "TaskEnded", "Item", "Append", "Request", "RequestClosed", "Config"}[in.Ev]
 		extra := ""
 		switch {
 		case in.Ev == model.EvProbed:

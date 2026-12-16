@@ -179,7 +179,13 @@ type Participant struct {
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
-	Rev           Rev
+	// Config is the settings (model, mode, effort) its person chose, or its agent since chose
+	// itself; Applied, what its session last reported having. Configuring: the person's
+	// choice hasn't reached a session yet, so a rule sends it, and the agent's own changes
+	// until then don't replace it.
+	Config, Applied string
+	Configuring     bool
+	Rev             Rev
 }
 
 type PState uint8
@@ -219,10 +225,11 @@ const (
 	EProbe           // the one check after a cut, against the agent's own record
 	EStopTask        // end one background task (Item) without ending the session
 	ERespond         // answer Request with its row's Answer
+	EConfigure       // set the session's settings to Text
 )
 
 func (k EKind) String() string {
-	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask", "Respond"}[k]
+	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask", "Respond", "Configure"}[k]
 }
 
 // Why says what asked for a release.
@@ -250,6 +257,7 @@ type Effect struct {
 	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
 	Item     ItemID    // EStopTask
 	Request  RequestID // ERespond
+	Text     string    // EOpen, EConfigure: the settings it applies
 	Why      Why       // ERelease
 }
 
@@ -440,6 +448,7 @@ const (
 	CInstanceRemove              // instance.remove: refused while a participant uses it
 	CItemStop                    // item.stop: end one background task, where the agent can (State.StopTask)
 	CAnswer                      // request.answer: Text answers Request, once
+	CConfig                      // participant.config: Part's settings become Text
 )
 
 // Fields says which fields a thread.update sets.
@@ -468,6 +477,7 @@ const (
 	EvAppend        // ItemAppend: Text extends Item's text
 	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
 	EvRequestClosed // RequestClosed: the agent withdrew Request, or its turn ended
+	EvConfig        // ConfigChanged: the agent itself changed its session's settings to Text
 )
 
 type Probe uint8

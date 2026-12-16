@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -114,5 +115,39 @@ func TestItemStop(t *testing.T) {
 	ev(model.Input{Ev: model.EvTaskEnded, Item: 3})
 	if s.Items[3].Status != model.ItemDone || s.Parts[0].Tasks != 0 {
 		t.Fatalf("after the task ended: %+v, tasks %d", s.Items[3], s.Parts[0].Tasks)
+	}
+}
+
+func TestConfig(t *testing.T) {
+	s := New(1, 1, 1, false)
+	ev := func(in model.Input) model.Batch {
+		in.Kind, in.Slot, in.Gen = model.IEvent, 0, 1
+		return s.Step(in)
+	}
+	if do(t, &s, model.Input{Cmd: model.CConfig, Part: 0, Text: "opus"}) != model.ROK ||
+		do(t, &s, model.Input{Cmd: model.CSend, Part: 0, Delivery: 1}) != model.ROK {
+		t.Fatal("commands")
+	}
+	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
+	if e := b.Effects[0]; e.Kind != model.EOpen || e.Text != "opus" {
+		t.Fatalf("open %+v", e)
+	}
+	ev(model.Input{Ev: model.EvOpened, Effect: b.Effects[0].ID, Text: "opus"})
+	if pt := s.Parts[0]; pt.Applied != "opus" || pt.Configuring {
+		t.Fatalf("after open: %+v", pt)
+	}
+	ev(model.Input{Ev: model.EvConfig, Text: "plan"})
+	if s.Parts[0].Config != "plan" {
+		t.Fatalf("the agent's own change wasn't kept: %+v", s.Parts[0])
+	}
+	in := model.Input{Kind: model.ICommand, Seq: s.Clients[0].LastSeq + 1, Cmd: model.CConfig, Part: 0, Text: "bogus"}
+	b = s.Step(in)
+	i := slices.IndexFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EConfigure })
+	if i < 0 || b.Effects[i].Text != "bogus" {
+		t.Fatalf("configure effects %v", b.Effects)
+	}
+	ev(model.Input{Ev: model.EvFailed, Effect: b.Effects[i].ID})
+	if pt := s.Parts[0]; pt.Config != "plan" || pt.Configuring {
+		t.Fatalf("after a refused configure: %+v", pt)
 	}
 }

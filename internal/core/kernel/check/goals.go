@@ -44,6 +44,10 @@ func goals(c *Config, n *Node) error {
 			continue
 		}
 		ws := n.WSess[p]
+		if w := at(&n.PK.Want, p); pt.Config != w.Config || ws.Open && !hung(c, n, t) && (ws.Config != w.Config || pt.Applied != ws.Config) {
+			return fmt.Errorf("p%d's settings: wanted %q, maiD has %q (session has %q, by maiD's record %q)", p, w.Config,
+				pt.Config, ws.Config, pt.Applied)
+		}
 		if pt.Running != ws.Turn {
 			return fmt.Errorf("p%d: kernel says turn %d runs, provider says %d", p, pt.Running, ws.Turn)
 		}

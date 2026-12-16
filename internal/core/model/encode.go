@@ -46,6 +46,7 @@ func (e *Enc) Effect(x Effect) {
 	e.U(uint8(x.Why))
 	e.I(int(x.Item))
 	e.I(int(x.Request))
+	e.S(x.Text)
 }
 
 // Input writes the fields in declaration order; the journal's decoder reads them back.
@@ -153,6 +154,9 @@ func (e *Enc) Part(p Participant) {
 	e.U(uint8(p.Cut))
 	e.I(p.CutAt)
 	e.Bool(p.AutoContinued)
+	e.S(p.Config)
+	e.S(p.Applied)
+	e.Bool(p.Configuring)
 	e.Rev(p.Rev)
 }
 
