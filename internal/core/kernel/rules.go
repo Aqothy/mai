@@ -82,6 +82,16 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
+	// An operation's session: opened at once, not with the thread's first message, which waits.
+	if s.opening(p) && proc.State == model.PUp && !draining &&
+		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
+		e := s.effect(model.EOpen, p)
+		e.Text, e.Op = pt.Config, th.Op
+		s.issue(b, e)
+		pt.Session = model.SOpening
+		changed = true
+	}
+
 	// Answers: the person's, or, while the thread is stopped, cancelled, so a turn waiting on
 	// its person can end.
 	for _, r := range s.Asking {
@@ -130,7 +140,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 	th := s.thread(t)
 	head := s.head(t)
-	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") {
+	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") || th.Op != 0 && !mut("dispatch-during-op") {
 		return false
 	}
 	d := s.delivery(head)
@@ -346,7 +356,8 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 			hasSession = true
 		}
 		h := s.head(pt.Thread)
-		if th.Hold != model.HoldFrozen && (pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == q && !s.held(pt.Thread)) {
+		if th.Hold != model.HoldFrozen && (pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == q && !s.held(pt.Thread) ||
+			s.opening(q) && !mut("op-not-wanted")) {
 			wanted = true
 		}
 	}
@@ -414,4 +425,10 @@ func (s *State) agentLoad(t model.ThreadID) int {
 		}
 	}
 	return n
+}
+
+// opening reports whether p's session is one an operation still has to open.
+func (s *State) opening(p model.ParticipantID) bool {
+	o := s.Threads[s.Parts[p].Thread].Op
+	return o != 0 && s.Ops[o].Part == p && s.Ops[o].State == model.OpRunning && s.Parts[p].Session == model.SNone
 }

@@ -13,6 +13,7 @@ type (
 	ProjectID     int
 	ItemID        int // the adapter's, unique per daemon run
 	RequestID     int // the adapter's, unique per daemon run
+	OperationID   int // 0 is none
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -148,9 +149,10 @@ type Thread struct {
 	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
 	// since connections end with the daemon.
 	Open       bool
-	LastActive int      // State.Now when the thread last did or got anything
-	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
-	Log        []TurnID // ended turns, in order: what participants hand off to each other
+	LastActive int         // State.Now when the thread last did or got anything
+	Archived   bool        // its sessions are released once quiet, and a cut there waits for its person
+	Log        []TurnID    // ended turns, in order: what participants hand off to each other
+	Op         OperationID // what it waits on before it takes messages
 	Rev        Rev
 	// Its slices are replaced or appended to, never written in place: a step's undo keeps
 	// their old headers.
@@ -254,11 +256,12 @@ type Effect struct {
 	Delivery DeliveryID
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
-	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
-	Item     ItemID    // EStopTask
-	Request  RequestID // ERespond
-	Text     string    // EOpen, EConfigure: the settings it applies
-	Why      Why       // ERelease
+	Lo, Hi   int         // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
+	Item     ItemID      // EStopTask
+	Request  RequestID   // ERespond
+	Op       OperationID // EOpen: the operation it runs
+	Text     string      // EOpen, EConfigure: the settings it applies
+	Why      Why         // ERelease
 }
 
 // Spawn records an agent's spawn by its natural key (the tool call's key): MCP has no
@@ -345,6 +348,35 @@ type Request struct {
 	Rev    Rev
 }
 
+type OpKind uint8
+
+const (
+	OpFork   OpKind = iota // open From's session forked after turn At, for Part
+	OpImport               // adopt native session Key, for Part
+)
+
+type OpState uint8
+
+const (
+	OpRunning OpState = iota
+	OpDone
+	OpFailed // its person retries it or deletes the thread
+)
+
+// Operation is work a thread waits on before it can take messages: opening a session that
+// isn't new. Its thread exists at once, and its messages queue until the operation is done.
+type Operation struct {
+	Exists bool
+	Kind   OpKind
+	Thread ThreadID
+	Part   ParticipantID
+	From   ParticipantID // OpFork
+	At     TurnID        // OpFork: the last turn the fork keeps; 0 keeps them all
+	Key    string        // OpImport
+	State  OpState
+	Rev    Rev
+}
+
 // Scope says how an instance's provider hosts sessions in processes.
 type Scope uint8
 
@@ -385,8 +417,9 @@ const (
 	RowSpawn
 	RowInstance
 	RowProject
-	RowItem    // in its thread's scope
-	RowRequest // in its thread's scope
+	RowItem      // in its thread's scope
+	RowRequest   // in its thread's scope
+	RowOperation // global
 )
 
 type Op uint8
@@ -420,7 +453,10 @@ const (
 	IRecovered
 	ITick     // the clock moved on by one tick (the daemon passes wall time; the model counts)
 	IPressure // the OS reports memory pressure (polled while it lasts)
-	IView     // a client opened or closed a thread (Open)
+	// ISignedIn: the person signed Instance in. Sessions it opened before restart before their
+	// next message, to run as the new account.
+	ISignedIn
+	IView // a client opened or closed a thread (Open)
 )
 
 type CKind uint8
@@ -449,6 +485,12 @@ const (
 	CItemStop                    // item.stop: end one background task, where the agent can (State.StopTask)
 	CAnswer                      // request.answer: Text answers Request, once
 	CConfig                      // participant.config: Part's settings become Text
+	// thread.fork: new thread Thread, titled Text, forks Part's session after Turn. On a thread
+	// whose fork failed, it retries it.
+	CFork
+	// thread.import: new thread Thread adopts the native session Text of Instance. On a thread
+	// whose import failed, it retries it.
+	CImport
 )
 
 // Fields says which fields a thread.update sets.

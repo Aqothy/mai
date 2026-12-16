@@ -69,7 +69,7 @@ func goals(c *Config, n *Node) error {
 			}
 		}
 		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t)
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Op != 0
 		if rec := n.WRec[p]; c.CheckProgress && rec.Turn != 0 && !rec.Done && !rec.Self && ws.Turn == 0 &&
 			!excused && n.PK.Waived[p] != rec.Turn {
 			// Work a cut left unfinished is continued, or shown to the person.
@@ -80,6 +80,9 @@ func goals(c *Config, n *Node) error {
 		t := model.ThreadID(i)
 		if !th.Exists || hung(c, n, t) {
 			continue
+		}
+		if th.Op != 0 && n.D.Ops[th.Op].State == model.OpRunning {
+			return fmt.Errorf("t%d's operation %d never finished", t, th.Op)
 		}
 		if th.Owes {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
@@ -95,7 +98,7 @@ func goals(c *Config, n *Node) error {
 		for _, p := range th.Parts {
 			stale = stale || c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
 		}
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t)
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Op != 0
 		switch {
 		case len(th.Queue) > 0 && !excused:
 			// Every message reaches the provider unless the person stopped the thread, or

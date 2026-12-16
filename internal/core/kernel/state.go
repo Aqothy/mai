@@ -25,6 +25,7 @@ type State struct {
 	Items      []model.Item      // index is the adapter's item ID
 	Requests   []model.Request   // index is the adapter's request ID
 	Asking     []model.RequestID // requests not yet closed; never written in place
+	Ops        []model.Operation // index is the operation ID; 0 unused
 	Procs      []model.Proc
 	Inflight   []model.Effect
 	Clients    []model.Client
@@ -58,6 +59,7 @@ func New(threads, deliveries, clients int, shared bool) State {
 	s := State{
 		Deliveries: make([]model.Delivery, deliveries+1),
 		Clients:    make([]model.Client, clients),
+		Ops:        make([]model.Operation, 1),
 	}
 	scope := model.ScopeSession
 	if shared {
@@ -129,6 +131,7 @@ func (s State) Clone() State {
 	c.Inflight = slices.Clone(s.Inflight)
 	c.Requests = slices.Clone(s.Requests)
 	c.Asking = slices.Clone(s.Asking)
+	c.Ops = slices.Clone(s.Ops)
 	c.Clients = slices.Clone(s.Clients)
 	c.Spawns = slices.Clone(s.Spawns)
 	c.undo = undo{}

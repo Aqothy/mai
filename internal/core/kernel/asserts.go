@@ -267,6 +267,11 @@ func (s *State) Invariants() error {
 				s.Parts[it.Part].Thread, it.Len, n)
 		}
 	}
+	for t, th := range s.Threads {
+		if o := s.Ops[th.Op]; th.Op != 0 && (o.Thread != model.ThreadID(t) || o.State == model.OpDone) {
+			return fmt.Errorf("thread %d waits on operation %d of thread %d, state %d", t, th.Op, o.Thread, o.State)
+		}
+	}
 	asking := 0
 	for r, rq := range s.Requests {
 		if rq.Exists && rq.State != model.ReqClosed {

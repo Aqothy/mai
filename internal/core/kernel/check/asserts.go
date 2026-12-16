@@ -53,8 +53,8 @@ func invariants(c *Config, n *Node) error {
 	}
 	// Handoff: what each provider was given is a prefix of the others' turns in its thread,
 	// in order, with nothing skipped and nothing twice (unless a person chose a resend).
-	for p, got := range n.WCtx {
-		part := model.ParticipantID(p)
+	for p := range n.D.Parts {
+		got, part := n.WCtx[p], model.ParticipantID(p)
 		if mayRepeat(n, part) {
 			continue
 		}

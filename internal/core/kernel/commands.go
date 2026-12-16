@@ -54,6 +54,9 @@ func (s *State) command(in model.Input, b *model.Batch) {
 	case model.CCreate:
 		reply(s.create(in))
 		return
+	case model.CFork, model.CImport:
+		reply(s.operation(in))
+		return
 	}
 	th := s.Threads[t]
 	switch {
@@ -238,17 +241,64 @@ func (s *State) create(in model.Input) model.Result {
 	if int(t) < len(s.Threads) || !s.instanceOK(in.Instance) {
 		return model.RInvalid
 	}
+	p := s.addThread(t, in.Text, in.Project, in.Instance)
+	if in.Delivery != 0 {
+		return s.send(t, p, in.Delivery, false)
+	}
+	return model.ROK
+}
+
+func (s *State) addThread(t model.ThreadID, title string, project model.ProjectID, inst model.InstanceID) model.ParticipantID {
 	for len(s.Threads) <= int(t) {
 		s.Threads = append(s.Threads, model.Thread{Parent: model.NoThread, By: model.NoPart, Address: model.NoPart,
 			Project: model.NoProject})
 	}
 	th := s.thread(t)
-	th.Exists, th.Title, th.Project, th.LastActive = true, in.Text, in.Project, s.Now
-	p := s.AddPart(t, in.Instance)
+	th.Exists, th.Title, th.Project, th.LastActive = true, title, project, s.Now
+	p := s.AddPart(t, inst)
 	s.touch(t)
-	if in.Delivery != 0 {
-		return s.send(t, p, in.Delivery, false)
+	return p
+}
+
+// operation makes thread in.Thread wait on a fork or an import, or retries the one that failed
+// on it.
+func (s *State) operation(in model.Input) model.Result {
+	kind := model.OpFork
+	if in.Cmd == model.CImport {
+		kind = model.OpImport
 	}
+	t := in.Thread
+	if int(t) < len(s.Threads) {
+		th := s.Threads[t]
+		if !th.Exists || th.Deleted || th.Hold == model.HoldFrozen || th.Op == 0 || s.Ops[th.Op].Kind != kind ||
+			s.Ops[th.Op].State != model.OpFailed {
+			return model.RInvalid
+		}
+		s.op(th.Op).State = model.OpRunning
+		s.touch(t)
+		return model.ROK
+	}
+	o := model.Operation{Exists: true, Kind: kind, Thread: t, From: model.NoPart}
+	inst, title := in.Instance, ""
+	if kind == model.OpImport {
+		o.Key = in.Text
+	} else {
+		if int(in.Part) >= len(s.Parts) || s.Parts[in.Part].Removed {
+			return model.RInvalid
+		}
+		if tu := s.findTurn(in.Turn); in.Turn != 0 && (tu == nil || tu.Part != in.Part || tu.Running) {
+			return model.RInvalid
+		}
+		from := s.Threads[s.Parts[in.Part].Thread]
+		inst, title, o.From, o.At = s.Parts[in.Part].Instance, in.Text, in.Part, in.Turn
+		in.Project = from.Project
+	}
+	if !s.instanceOK(inst) {
+		return model.RInvalid
+	}
+	o.Part = s.addThread(t, title, in.Project, inst)
+	s.Ops = append(s.Ops, o)
+	s.thread(t).Op = model.OperationID(len(s.Ops) - 1)
 	return model.ROK
 }
 
@@ -260,6 +310,9 @@ func (s *State) delete(t model.ThreadID, b *model.Batch) {
 	}
 	th := s.thread(t)
 	th.Deleted, th.Archived, th.Owes = true, true, false
+	if th.Op != 0 && s.Ops[th.Op].State == model.OpRunning {
+		s.op(th.Op).State = model.OpFailed
+	}
 	for _, d := range slices.Clone(th.Queue) {
 		if s.Deliveries[d].State == model.DQueued {
 			s.cancel(t, d)

@@ -46,6 +46,7 @@ func (e *Enc) Effect(x Effect) {
 	e.U(uint8(x.Why))
 	e.I(int(x.Item))
 	e.I(int(x.Request))
+	e.I(int(x.Op))
 	e.S(x.Text)
 }
 
@@ -137,6 +138,7 @@ func (e *Enc) Thread(th Thread) {
 	for _, id := range th.Log {
 		e.I(int(id))
 	}
+	e.I(int(th.Op))
 	e.Rev(th.Rev)
 }
 
@@ -251,4 +253,16 @@ func (e *Enc) Request(r Request) {
 	e.U(uint8(r.State))
 	e.S(r.Answer)
 	e.Rev(r.Rev)
+}
+
+func (e *Enc) Operation(o Operation) {
+	e.Bool(o.Exists)
+	e.U(uint8(o.Kind))
+	e.I(int(o.Thread))
+	e.I(int(o.Part))
+	e.I(int(o.From))
+	e.I(int(o.At))
+	e.S(o.Key)
+	e.U(uint8(o.State))
+	e.Rev(o.Rev)
 }

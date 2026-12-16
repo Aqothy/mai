@@ -28,7 +28,7 @@ type Cmd struct {
 	Force    bool // CStop: Force stop
 	Archive  bool // CUpdate's archive
 	Request  model.RequestID
-	Text     string // CAnswer's answer
+	Text     string // CAnswer's answer, CConfig's settings
 }
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
@@ -129,8 +129,9 @@ type person struct {
 	// message, lead to the turn it would start.
 	Hops []int
 	// Waived, per participant: a cut turn the person left unfinished by acting on its thread.
-	Waived []model.TurnID
-	Want   []want // per participant
+	Waived  []model.TurnID
+	Opening []bool // per participant: an operation, not a message, opens its session
+	Want    []want // per participant
 }
 
 func (p person) clone() person {
@@ -146,6 +147,7 @@ func (p person) clone() person {
 		append([]bool(nil), p.Archived...),
 		append([]int(nil), p.Hops...),
 		append([]model.TurnID(nil), p.Waived...),
+		append([]bool(nil), p.Opening...),
 		append([]want(nil), p.Want...),
 	}
 }
@@ -368,7 +370,7 @@ func (n *Node) key() [16]byte {
 	ints(n.MaxResends)
 	ints(n.Probes)
 	for _, p := range []person{n.PK, n.PD} {
-		for _, bs := range [][]bool{p.Stop, p.MustWait, p.OpenFailed, p.AutoPending, p.CutWork, p.StopHeld, p.Archived} {
+		for _, bs := range [][]bool{p.Stop, p.MustWait, p.OpenFailed, p.AutoPending, p.CutWork, p.StopHeld, p.Archived, p.Opening} {
 			e.I(len(bs))
 			for _, b := range bs {
 				e.Bool(b)
@@ -444,6 +446,7 @@ func Initial(c *Config) *Node {
 		make([]bool, c.Threads),
 		nil,
 		make([]model.TurnID, c.parts()),
+		make([]bool, c.parts()),
 		make([]want, c.parts()),
 	}
 	return &Node{
@@ -519,6 +522,14 @@ func Successors(c *Config, n *Node) []Edge {
 				m.Left.Persons--
 				m.Script = append(m.Script, Cmd{Kind: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
 				add(fmt.Sprintf("person answers request %d", r), m, nil)
+			}
+		}
+		for t, th := range n.D.Threads {
+			if o := n.D.Ops[th.Op]; th.Op != 0 && o.State == model.OpFailed && !th.Deleted {
+				m := n.clone()
+				m.Left.Persons--
+				m.Script = append(m.Script, Cmd{Kind: model.CFork + model.CKind(o.Kind), Thread: model.ThreadID(t)})
+				add(fmt.Sprintf("person retries t%d's operation", t), m, nil)
 			}
 		}
 		for t, th := range n.D.Threads {
@@ -812,6 +823,7 @@ func step(c *Config, m *Node, in model.Input) (err error) {
 	if err := m.K.Asserts(pre.deliveries, b); err != nil {
 		return err
 	}
+	m.fit()
 	if err := m.notePerson(c, in, b, pre); err != nil {
 		return err
 	}
@@ -846,6 +858,7 @@ func checkChanges(before, after *k.State, b model.Batch) error {
 	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
 	diffItems(&want, before, after)
 	diffRows(&want, before.Rev, model.RowRequest, before.Requests, after.Requests, (*model.Enc).Request)
+	diffRows(&want, before.Rev, model.RowOperation, before.Ops, after.Ops, (*model.Enc).Operation)
 	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
 	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
@@ -1023,6 +1036,9 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				n.PK.Archived[in.Thread] = in.Archive
 			case model.CConfig:
 				*at(&n.PK.Want, in.Part) = want{Config: in.Text, Pending: true}
+			case model.CFork, model.CImport:
+				n.PK.Opening[n.K.Ops[n.K.Threads[in.Thread].Op].Part] = true
+				n.PK.OpenFailed[in.Thread] = false // a retry is the person's go-ahead
 			case model.CDelete:
 				// Delete is a Stop that also releases the thread's sessions and cancels its messages.
 				for u := range model.ThreadID(len(n.K.Threads)) {
@@ -1097,6 +1113,11 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 		}
 		n.PK.AutoPending[p], n.PK.CutWork[p] = true, false
 	}
+	for p, o := range n.PK.Opening {
+		if o && n.K.Threads[n.K.Parts[p].Thread].Op == 0 {
+			n.PK.Opening[p] = false
+		}
+	}
 	if in.Kind == model.IEvent && in.Ev == model.EvTurnEnded && pre.running != 0 && pre.running == in.Turn {
 		n.PK.AutoPending[in.Part] = false
 	}
@@ -1131,6 +1152,9 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				return fmt.Errorf("interrupt to t%d, which its person didn't stop", e.Thread)
 			}
 		case model.EOpen:
+			if n.PK.Opening[e.Part] && e.Op == 0 {
+				return fmt.Errorf("opened a new session for p%d, whose thread waits on an operation to open its own", e.Part)
+			}
 			// An agent that died opening is tried again only when its person says so; else a
 			// provider that dies on every start would restart forever.
 			if n.PK.OpenFailed[e.Thread] {
@@ -1389,6 +1413,40 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 
 // at returns &(*s)[i], growing the slice: deliveries made by the kernel (briefs, replies,
 // Continues) have IDs the configuration didn't list.
+// fit grows the world's records to the kernel's threads, participants and process slots: a
+// fork adds one of each.
+func (n *Node) fit() {
+	t, p, s := len(n.K.Threads), len(n.K.Parts), len(n.K.Procs)
+	for _, xs := range []*[][]model.Input{&n.ToKernel, &n.FromSup, &n.FromMCP} {
+		grow(xs, s)
+	}
+	grow(&n.ToWorld, s)
+	grow(&n.ForcedGen, s)
+	grow(&n.ReleasedGen, s)
+	grow(&n.WProcs, s)
+	grow(&n.WHops, t)
+	grow(&n.WSess, p)
+	grow(&n.WRec, p)
+	grow(&n.WCtx, p)
+	pk := &n.PK
+	for _, xs := range []*[]bool{&pk.Stop, &pk.MustWait, &pk.OpenFailed, &pk.Archived} {
+		grow(xs, t)
+	}
+	for _, xs := range []*[]bool{&pk.AutoPending, &pk.CutWork, &pk.Opening} {
+		grow(xs, p)
+	}
+	grow(&pk.ForcedGen, p)
+	grow(&pk.CutAt, p)
+	grow(&pk.Waived, p)
+	grow(&pk.Want, p)
+}
+
+func grow[T any](s *[]T, n int) {
+	if len(*s) < n {
+		*s = append(*s, make([]T, n-len(*s))...)
+	}
+}
+
 func at[T any, I ~int](s *[]T, i I) *T {
 	if n := int(i) + 1 - len(*s); n > 0 {
 		*s = append(*s, make([]T, n)...)

@@ -151,3 +151,43 @@ func TestConfig(t *testing.T) {
 		t.Fatalf("after a refused configure: %+v", pt)
 	}
 }
+
+func TestOperations(t *testing.T) {
+	s := New(1, 2, 1, true)
+	if do(t, &s, model.Input{Cmd: model.CFork, Thread: 1, Part: 0, Turn: 7}) != model.RInvalid {
+		t.Fatal("forked after a turn that isn't the participant's")
+	}
+	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1, Text: "native-1"}) != model.ROK {
+		t.Fatal("import")
+	}
+	o := s.Threads[1].Op
+	if op := s.Ops[o]; op.Kind != model.OpImport || op.Key != "native-1" || op.Part != 1 || op.State != model.OpRunning {
+		t.Fatalf("operation %+v", op)
+	}
+	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1}) != model.RInvalid {
+		t.Fatal("retried an operation that hasn't failed")
+	}
+	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
+	if len(b.Effects) != 1 || b.Effects[0].Kind != model.EOpen || b.Effects[0].Op != o {
+		t.Fatalf("effects %v", b.Effects)
+	}
+	s.Step(model.Input{Kind: model.IEvent, Ev: model.EvFailed, Effect: b.Effects[0].ID, Slot: 0, Gen: 1, Part: 1})
+	if s.Ops[o].State != model.OpFailed || s.Threads[1].Hold != model.HoldNone {
+		t.Fatalf("after the open failed: %+v, hold %d", s.Ops[o], s.Threads[1].Hold)
+	}
+	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1}) != model.ROK || s.Ops[o].State != model.OpRunning {
+		t.Fatal("retry")
+	}
+	if do(t, &s, model.Input{Cmd: model.CDelete, Thread: 1}) != model.ROK || s.Ops[o].State != model.OpFailed {
+		t.Fatalf("delete left operation %+v", s.Ops[o])
+	}
+}
+
+func TestSignedIn(t *testing.T) {
+	s := New(2, 0, 1, true)
+	s.Parts[0].Session = model.SLive
+	s.Step(model.Input{Kind: model.ISignedIn, Instance: 0})
+	if !s.Parts[0].Stale || s.Parts[1].Stale {
+		t.Fatalf("stale: %v %v", s.Parts[0].Stale, s.Parts[1].Stale)
+	}
+}

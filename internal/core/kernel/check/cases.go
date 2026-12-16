@@ -214,6 +214,13 @@ var Cases = []Case{
 	// and the daemon may crash: the last choice wins, and the session ends with it.
 	{Config{Name: "config", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Configs: 3,
 		Crashes: 1, ProcDeaths: 1, NaturalEnd: true}, ""},
+	// A fork's session opens at once, though it may fail or have its process die, and the daemon
+	// may crash: the fork ends done, or failed and retried by its person.
+	{Config{Name: "fork", Threads: 1, Script: []Cmd{{Kind: model.CFork, Thread: 1}}, MaxPending: 2, OpenFails: 1,
+		ProcDeaths: 1, Crashes: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A message to a fork's thread waits for the fork's session.
+	{Config{Name: "fork-send", Threads: 1, Deliveries: 2, Script: []Cmd{{Kind: model.CFork, Thread: 1}, send(1, 2)},
+		MaxPending: 2, OpenFails: 1, ProcDeaths: 1, Crashes: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
@@ -290,6 +297,8 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"stop-leaves-requests", "request-stop"},
 	{"answer-twice", "request-stop-answer"},
 	{"agent-config-overrides", "config"},
+	{"dispatch-during-op", "fork-send"},
+	{"op-not-wanted", "fork"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

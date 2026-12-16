@@ -67,6 +67,13 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 		}
 	case model.IPressure:
 		s.pressure(&b)
+	case model.ISignedIn:
+		for p, pt := range s.Parts {
+			if pt.Instance == in.Instance && pt.Session != model.SNone {
+				s.part(model.ParticipantID(p)).Stale = true
+				s.touch(pt.Thread)
+			}
+		}
 	case model.IView:
 		th := s.thread(in.Thread)
 		th.Open, th.LastActive = in.Open, s.Now
@@ -181,6 +188,10 @@ func (s *State) event(in model.Input) {
 		if e, ok := s.takeInflight(in.Effect, model.EOpen); ok {
 			s.part(e.Part).Session = model.SLive
 			s.applied(e.Part, in.Text)
+			if e.Op != 0 && s.Ops[e.Op].State == model.OpRunning {
+				s.op(e.Op).State = model.OpDone
+				s.thread(e.Thread).Op = 0
+			}
 		}
 	case model.EvAccepted:
 		if e, ok := s.takeInflight(in.Effect, model.EPrompt); ok {
@@ -245,7 +256,7 @@ func (s *State) event(in model.Input) {
 			if in.Ev == model.EvFailed && !mut("open-fail-wedges") {
 				ept.Session = model.SNone
 				if !mut("open-fail-loops") {
-					s.hold(e.Thread, model.HoldOpenFailed)
+					s.openFailed(e.Thread)
 				}
 			}
 		case model.ERelease:
@@ -352,4 +363,14 @@ func (s *State) applied(p model.ParticipantID, cfg string) {
 	if cfg == pt.Config {
 		pt.Configuring = false
 	}
+}
+
+// openFailed: opening t's session failed, or its process ended first. Starting it again might
+// end the same way, so its person decides: by a message, or by retrying the operation.
+func (s *State) openFailed(t model.ThreadID) {
+	if o := s.Threads[t].Op; o != 0 {
+		s.op(o).State = model.OpFailed
+		return
+	}
+	s.hold(t, model.HoldOpenFailed)
 }

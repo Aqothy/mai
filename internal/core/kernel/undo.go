@@ -22,6 +22,7 @@ type undo struct {
 	items      saved[model.Item]
 	requests   saved[model.Request]
 	asking     []model.RequestID
+	ops        saved[model.Operation]
 	procs      saved[model.Proc]
 	clients    saved[model.Client]
 	spawns     int
@@ -66,6 +67,7 @@ func (s *State) begin() {
 	u.turns.begin(len(s.Turns))
 	u.items.begin(len(s.Items))
 	u.requests.begin(len(s.Requests))
+	u.ops.begin(len(s.Ops))
 	u.asking = s.Asking
 	u.procs.begin(len(s.Procs))
 	u.clients.begin(len(s.Clients))
@@ -82,6 +84,7 @@ func (s *State) rollback(u *undo) {
 	u.turns.restore(&s.Turns)
 	u.items.restore(&s.Items)
 	u.requests.restore(&s.Requests)
+	u.ops.restore(&s.Ops)
 	s.Asking = u.asking
 	u.procs.restore(&s.Procs)
 	u.clients.restore(&s.Clients)
@@ -116,6 +119,7 @@ func (s *State) changes(b *model.Batch) {
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
 	s.itemChanges(b)
 	emit(model.RowRequest, changed(&u.requests, s.Requests, same), func(i int) *model.Rev { return &s.Requests[i].Rev })
+	emit(model.RowOperation, changed(&u.ops, s.Ops, same), func(i int) *model.Rev { return &s.Ops[i].Rev })
 	emit(model.RowInstance, changed(&u.instances, s.Instances, same), func(i int) *model.Rev { return &s.Instances[i].Rev })
 	emit(model.RowProject, changed(&u.projects, s.Projects, same), func(i int) *model.Rev { return &s.Projects[i].Rev })
 	b.Rev = s.Rev
@@ -249,6 +253,13 @@ func (s *State) request(r model.RequestID) *model.Request {
 	return &s.Requests[r]
 }
 
+func (s *State) op(o model.OperationID) *model.Operation {
+	if s.undo.on {
+		s.undo.ops.save(s.Ops, int(o))
+	}
+	return &s.Ops[o]
+}
+
 func (s *State) instance(i model.InstanceID) *model.Instance {
 	if s.undo.on {
 		s.undo.instances.save(s.Instances, int(i))
@@ -278,6 +289,14 @@ func (s *State) turn(id model.TurnID) *model.Turn {
 			}
 			return &s.Turns[i]
 		}
+	}
+	return nil
+}
+
+// findTurn reads turn id, or nil.
+func (s *State) findTurn(id model.TurnID) *model.Turn {
+	if i := slices.IndexFunc(s.Turns, func(tu model.Turn) bool { return tu.ID == id }); i >= 0 {
+		return &s.Turns[i]
 	}
 	return nil
 }

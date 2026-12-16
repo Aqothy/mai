@@ -209,7 +209,7 @@ func findTurn(s *k.State, id model.TurnID) *model.Turn {
 
 func cmdInput(c Cmd, seq int) model.Input {
 	to := c.To
-	if to == 0 {
+	if to == 0 && c.Kind != model.CFork {
 		to = model.ParticipantID(c.Thread)
 	}
 	return model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
@@ -220,6 +220,9 @@ func cmdInput(c Cmd, seq int) model.Input {
 func cmdName(c Cmd) string {
 	if c.Kind == model.CAnswer {
 		return fmt.Sprintf("answer(r%d)", c.Request)
+	}
+	if c.Kind == model.CFork || c.Kind == model.CImport {
+		return fmt.Sprintf("fork(p%d into t%d)", c.To, c.Thread)
 	}
 	if c.Kind == model.CConfig {
 		return fmt.Sprintf("config(p%d, %s)", c.To, c.Text)

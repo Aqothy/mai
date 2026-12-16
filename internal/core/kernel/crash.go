@@ -26,7 +26,7 @@ func (s *State) procLost(slot int, restart bool) {
 		pt.ForceGen = 0
 		h := s.head(t)
 		mine := h != 0 && s.Deliveries[h].To == part
-		opening := pt.Session == model.SOpening || neverUp && mine && !s.held(t)
+		opening := pt.Session == model.SOpening || neverUp && (mine && !s.held(t) || s.opening(part))
 		pt.Session, pt.Stale = model.SNone, false
 		s.endSession(part)
 		lastActive := th.LastActive
@@ -75,7 +75,7 @@ func (s *State) procLost(slot int, restart bool) {
 		case unexpected && opening && !mut("open-death-restarts"):
 			// The process ended before the session opened. Starting it again might end the
 			// same way, so the thread waits for its person, as when the open fails.
-			s.hold(t, model.HoldOpenFailed)
+			s.openFailed(t)
 		}
 		if mut("cut-always-holds") && (running || uncertain) && !forced && th.Hold < model.HoldStopped {
 			pt.Cut = model.CutCheckOnly
