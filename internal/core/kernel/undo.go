@@ -3,6 +3,8 @@ package kernel
 import (
 	"reflect"
 	"slices"
+
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // undo records, during a step, each row before the step first writes it: undoing the step
@@ -11,17 +13,17 @@ import (
 // appended to, so a shallow copy is its pre-image.
 type undo struct {
 	on         bool
-	threads    saved[Thread]
-	parts      saved[Participant]
-	deliveries saved[Delivery]
-	turns      saved[Turn]
-	procs      saved[Proc]
-	clients    saved[Client]
+	threads    saved[model.Thread]
+	parts      saved[model.Participant]
+	deliveries saved[model.Delivery]
+	turns      saved[model.Turn]
+	procs      saved[model.Proc]
+	clients    saved[model.Client]
 	spawns     int
-	inflight   []Effect
-	nextEffect EffectID
+	inflight   []model.Effect
+	nextEffect model.EffectID
 	now        int
-	rev        Rev
+	rev        model.Rev
 }
 
 type saved[T any] struct {
@@ -73,26 +75,26 @@ func (s *State) rollback(u *undo) {
 
 // changes gives every row the step changed or added the next revision, in collection and key
 // order, and records each in b.
-func (s *State) changes(b *Batch) {
+func (s *State) changes(b *model.Batch) {
 	u := &s.undo
-	emit := func(row Row, keys []int, rev func(int) *Rev) {
+	emit := func(row model.Row, keys []int, rev func(int) *model.Rev) {
 		for _, k := range keys {
 			s.Rev++
 			*rev(k) = s.Rev
-			b.Changes = append(b.Changes, Change{Rev: s.Rev, Row: row, Key: k})
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: row, Key: k})
 		}
 	}
-	emit(RowThread, changed(&u.threads, s.Threads, sameThread), func(i int) *Rev { return &s.Threads[i].Rev })
-	emit(RowPart, changed(&u.parts, s.Parts, same), func(i int) *Rev { return &s.Parts[i].Rev })
-	emit(RowDelivery, changed(&u.deliveries, s.Deliveries, same), func(i int) *Rev { return &s.Deliveries[i].Rev })
-	emit(RowTurn, changed(&u.turns, s.Turns, same), func(i int) *Rev { return &s.Turns[i].Rev })
-	emit(RowProc, changed(&u.procs, s.Procs, same), func(i int) *Rev { return &s.Procs[i].Rev })
-	emit(RowClient, changed(&u.clients, s.Clients, same), func(i int) *Rev { return &s.Clients[i].Rev })
+	emit(model.RowThread, changed(&u.threads, s.Threads, sameThread), func(i int) *model.Rev { return &s.Threads[i].Rev })
+	emit(model.RowPart, changed(&u.parts, s.Parts, same), func(i int) *model.Rev { return &s.Parts[i].Rev })
+	emit(model.RowDelivery, changed(&u.deliveries, s.Deliveries, same), func(i int) *model.Rev { return &s.Deliveries[i].Rev })
+	emit(model.RowTurn, changed(&u.turns, s.Turns, same), func(i int) *model.Rev { return &s.Turns[i].Rev })
+	emit(model.RowProc, changed(&u.procs, s.Procs, same), func(i int) *model.Rev { return &s.Procs[i].Rev })
+	emit(model.RowClient, changed(&u.clients, s.Clients, same), func(i int) *model.Rev { return &s.Clients[i].Rev })
 	var spawns []int
 	for i := u.spawns; i < len(s.Spawns); i++ {
 		spawns = append(spawns, i)
 	}
-	emit(RowSpawn, spawns, func(i int) *Rev { return &s.Spawns[i].Rev })
+	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
 	b.Rev = s.Rev
 }
 
@@ -115,7 +117,7 @@ func changed[T any](l *saved[T], rows []T, same func(a, b *T) bool) []int {
 func same[T comparable](a, b *T) bool { return *a == *b }
 
 // sameThread compares two versions of a thread; a nil slice equals an empty one.
-func sameThread(a, b *Thread) bool {
+func sameThread(a, b *model.Thread) bool {
 	x, y := *a, *b
 	if !slices.Equal(x.Parts, y.Parts) || !slices.Equal(x.Queue, y.Queue) || !slices.Equal(x.Log, y.Log) {
 		return false
@@ -135,42 +137,42 @@ func (s *State) Undone() State {
 
 // The accessors through which a step writes rows, so each is recorded before its first write.
 
-func (s *State) thread(t ThreadID) *Thread {
+func (s *State) thread(t model.ThreadID) *model.Thread {
 	if s.undo.on && !mut("undo-skips-threads") {
 		s.undo.threads.save(s.Threads, int(t))
 	}
 	return &s.Threads[t]
 }
 
-func (s *State) part(p ParticipantID) *Participant {
+func (s *State) part(p model.ParticipantID) *model.Participant {
 	if s.undo.on {
 		s.undo.parts.save(s.Parts, int(p))
 	}
 	return &s.Parts[p]
 }
 
-func (s *State) delivery(d DeliveryID) *Delivery {
+func (s *State) delivery(d model.DeliveryID) *model.Delivery {
 	if s.undo.on {
 		s.undo.deliveries.save(s.Deliveries, int(d))
 	}
 	return &s.Deliveries[d]
 }
 
-func (s *State) proc(slot int) *Proc {
+func (s *State) proc(slot int) *model.Proc {
 	if s.undo.on {
 		s.undo.procs.save(s.Procs, slot)
 	}
 	return &s.Procs[slot]
 }
 
-func (s *State) client(c int) *Client {
+func (s *State) client(c int) *model.Client {
 	if s.undo.on {
 		s.undo.clients.save(s.Clients, c)
 	}
 	return &s.Clients[c]
 }
 
-func (s *State) turn(id TurnID) *Turn {
+func (s *State) turn(id model.TurnID) *model.Turn {
 	for i := range s.Turns {
 		if s.Turns[i].ID == id {
 			if s.undo.on {

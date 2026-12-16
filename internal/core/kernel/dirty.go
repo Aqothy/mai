@@ -1,6 +1,10 @@
 package kernel
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
 
 // dirty is a step's dirty set: the threads and process slots whose rules may fire because
 // the step changed something they read. Rules run in the order a full pass takes them
@@ -44,7 +48,7 @@ func (d *dirty) proc(slot int) {
 
 // touch marks t changed: its own rules, its sessions' slots (which read its sessions, queue
 // and effects), its ancestors' (whether they settled) and, under MaxRunning, its tree's.
-func (s *State) touch(t ThreadID) {
+func (s *State) touch(t model.ThreadID) {
 	s.dirty.changed = insert(s.dirty.changed, int(t))
 	if s.dirty.all {
 		return
@@ -56,12 +60,12 @@ func (s *State) touch(t ThreadID) {
 			s.dirty.proc(s.slot(p))
 		}
 	}
-	for p := s.Threads[t].Parent; p != NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
+	for p := s.Threads[t].Parent; p != model.NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
 	}
 	if s.MaxRunning > 0 {
 		root := s.root(t)
-		for u := range ThreadID(len(s.Threads)) {
+		for u := range model.ThreadID(len(s.Threads)) {
 			if u != t && s.root(u) == root {
 				s.dirty.thread(int(u))
 			}
@@ -83,7 +87,7 @@ func (s *State) touchProc(slot int) {
 
 // reconcile runs the rules of the dirty threads and slots, then the warm set's, until
 // nothing changes.
-func (s *State) reconcile(b *Batch) {
+func (s *State) reconcile(b *model.Batch) {
 	d := &s.dirty
 	for round := 0; ; round++ {
 		if round > MaxRounds {
@@ -102,9 +106,9 @@ func (s *State) reconcile(b *Batch) {
 		d.procPhase, d.cur = false, -1
 		for len(d.threads) > 0 {
 			d.cur, d.threads = d.threads[0], d.threads[1:]
-			if s.reconcileThread(ThreadID(d.cur), b) {
+			if s.reconcileThread(model.ThreadID(d.cur), b) {
 				changed = true
-				s.touch(ThreadID(d.cur))
+				s.touch(model.ThreadID(d.cur))
 			}
 		}
 		d.procPhase, d.cur = true, -1

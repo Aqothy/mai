@@ -10,6 +10,7 @@ import (
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/kernel/check"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // TestReproduceSeededBugs runs the checker on each seeded bug with the journal on. It takes
@@ -71,12 +72,12 @@ func TestReproduceSeededBugs(t *testing.T) {
 // twice"), in terms of the journal's inputs: the provider's own reports of what it took.
 func symptom() Check {
 	base := kernelChecks()
-	taken := map[k.DeliveryID]int{}
-	return func(s *k.State, in k.Input, b k.Batch) error {
+	taken := map[model.DeliveryID]int{}
+	return func(s *k.State, in model.Input, b model.Batch) error {
 		if err := base(s, in, b); err != nil {
 			return err
 		}
-		if in.Kind == k.IEvent && in.Ev == k.EvAccepted && in.Delivery > 0 {
+		if in.Kind == model.IEvent && in.Ev == model.EvAccepted && in.Delivery > 0 {
 			taken[in.Delivery]++
 			if taken[in.Delivery] > 1+s.Deliveries[in.Delivery].Resends {
 				return fmt.Errorf("d%d taken %d times", in.Delivery, taken[in.Delivery])

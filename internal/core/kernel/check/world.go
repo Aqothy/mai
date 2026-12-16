@@ -15,13 +15,14 @@ import (
 	"slices"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 type Cmd struct {
-	Kind     k.CKind
-	Thread   k.ThreadID
-	To       k.ParticipantID // CSend's recipient; 0: the thread's first participant
-	Delivery k.DeliveryID
+	Kind     model.CKind
+	Thread   model.ThreadID
+	To       model.ParticipantID // CSend's recipient; 0: the thread's first participant
+	Delivery model.DeliveryID
 	Steer    bool // CSend's mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
@@ -30,7 +31,7 @@ type Cmd struct {
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
 type SpawnCall struct {
-	Caller k.ParticipantID
+	Caller model.ParticipantID
 	Key    int
 }
 
@@ -40,7 +41,7 @@ type Config struct {
 	Children int // the last Children thread slots start empty, for spawns
 	// Extra adds a participant to each thread listed, after the threads' first ones: thread
 	// t's first participant is t, and Extra[i]'s is Threads+i.
-	Extra      []k.ThreadID
+	Extra      []model.ThreadID
 	Spawns     []SpawnCall
 	Deliveries int // client-made delivery IDs the script uses: 1..Deliveries
 	Shared     bool
@@ -87,7 +88,7 @@ type Config struct {
 // recovered state, after a crash) and every input the kernel stepped, in order.
 type Seg struct {
 	Snapshot k.State
-	Inputs   []k.Input
+	Inputs   []model.Input
 }
 
 type budgets struct {
@@ -100,8 +101,8 @@ type budgets struct {
 // is copied at each commit, and a daemon crash returns K to D. The kernel's holds and its
 // automatic Continue are judged against it, and against the world's own record of each turn.
 type person struct {
-	Stop      []bool  // the person's Stop applies to the thread, until they next act on it
-	ForcedGen []k.Gen // per participant
+	Stop      []bool      // the person's Stop applies to the thread, until they next act on it
+	ForcedGen []model.Gen // per participant
 	// MustWait: since the person last acted on the thread, something happened that only
 	// they can decide: a message didn't arrive or may not have, a cut couldn't be checked or
 	// its check was cut, or work maiD had already continued was cut again.
@@ -120,13 +121,13 @@ type person struct {
 	// message, lead to the turn it would start.
 	Hops []int
 	// Waived, per participant: a cut turn the person left unfinished by acting on its thread.
-	Waived []k.TurnID
+	Waived []model.TurnID
 }
 
 func (p person) clone() person {
 	return person{
 		append([]bool(nil), p.Stop...),
-		append([]k.Gen(nil), p.ForcedGen...),
+		append([]model.Gen(nil), p.ForcedGen...),
 		append([]bool(nil), p.MustWait...),
 		append([]bool(nil), p.OpenFailed...),
 		append([]bool(nil), p.AutoPending...),
@@ -135,12 +136,12 @@ func (p person) clone() person {
 		append([]bool(nil), p.StopHeld...),
 		append([]bool(nil), p.Archived...),
 		append([]int(nil), p.Hops...),
-		append([]k.TurnID(nil), p.Waived...),
+		append([]model.TurnID(nil), p.Waived...),
 	}
 }
 
 // proceed records a person's go-ahead on t: a message, or a message sent now.
-func (p person) proceed(s *k.State, t k.ThreadID) {
+func (p person) proceed(s *k.State, t model.ThreadID) {
 	p.Stop[t], p.MustWait[t], p.OpenFailed[t] = false, false, false
 	for _, q := range s.Threads[t].Parts {
 		p.AutoPending[q], p.CutWork[q] = false, false
@@ -148,14 +149,14 @@ func (p person) proceed(s *k.State, t k.ThreadID) {
 }
 
 type wproc struct {
-	Gen   k.Gen
+	Gen   model.Gen
 	Alive bool
 	Hung  bool // answers nothing; only a kill ends it
 }
 
 type wsess struct {
 	Open  bool
-	Turn  k.TurnID
+	Turn  model.TurnID
 	Hung  bool // this turn ignores interrupt
 	Self  bool // the provider started this turn by itself
 	Tasks int  // background tasks running
@@ -169,30 +170,30 @@ type wsess struct {
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
 // Codex's rollout): it survives the process, and the check after a cut reads it.
 type wrec struct {
-	Turn k.TurnID
+	Turn model.TurnID
 	Done bool
 	Self bool // the provider started it by itself
 }
 
 type Node struct {
 	K, D        k.State
-	Pending     []k.Batch
-	ToWorld     [][]k.Effect
-	ToKernel    [][]k.Input // the adapter's ordered stream, per slot
-	FromSup     [][]k.Input // the supervisor's process notices, per slot: a separate source
-	FromClient  []k.Input
-	FromMCP     [][]k.Input // agents' tool calls, per caller slot
+	Pending     []model.Batch
+	ToWorld     [][]model.Effect
+	ToKernel    [][]model.Input // the adapter's ordered stream, per slot
+	FromSup     [][]model.Input // the supervisor's process notices, per slot: a separate source
+	FromClient  []model.Input
+	FromMCP     [][]model.Input // agents' tool calls, per caller slot
 	SpawnLeft   []int
-	WCtx        [][]k.TurnID // per participant: the thread's turns its provider was given, in order
-	ForcedGen   []k.Gen      // per slot: the latest generation a committed Force stop named
-	ReleasedGen []k.Gen      // per slot (!Shared): generation whose ERelease already ended the process
+	WCtx        [][]model.TurnID // per participant: the thread's turns its provider was given, in order
+	ForcedGen   []model.Gen      // per slot: the latest generation a committed Force stop named
+	ReleasedGen []model.Gen      // per slot (!Shared): generation whose ERelease already ended the process
 	WProcs      []wproc
 	WSess       []wsess
 	WRec        []wrec
 	WHops       []int // per thread: the hops of its latest turn
 	CallHops    []int // per spawn key: the hops of the brief the call makes
 	Taken       []int // per delivery: times the provider took it
-	NextTurn    k.TurnID
+	NextTurn    model.TurnID
 	Script      []Cmd
 	Sent        int
 	PersonMsgs  int // delivery IDs the person used for new messages, after the script's
@@ -208,16 +209,16 @@ type Node struct {
 func (n *Node) clone() *Node {
 	c := *n
 	c.K, c.D = n.K.Clone(), n.D.Clone()
-	c.Pending = append([]k.Batch(nil), n.Pending...)
+	c.Pending = append([]model.Batch(nil), n.Pending...)
 	c.ToWorld = cloneAll(n.ToWorld)
 	c.ToKernel = cloneAll(n.ToKernel)
 	c.FromSup = cloneAll(n.FromSup)
-	c.FromClient = append([]k.Input(nil), n.FromClient...)
+	c.FromClient = append([]model.Input(nil), n.FromClient...)
 	c.FromMCP = cloneAll(n.FromMCP)
 	c.SpawnLeft = append([]int(nil), n.SpawnLeft...)
 	c.WCtx = cloneAll(n.WCtx)
-	c.ForcedGen = append([]k.Gen(nil), n.ForcedGen...)
-	c.ReleasedGen = append([]k.Gen(nil), n.ReleasedGen...)
+	c.ForcedGen = append([]model.Gen(nil), n.ForcedGen...)
+	c.ReleasedGen = append([]model.Gen(nil), n.ReleasedGen...)
 	c.WProcs = append([]wproc(nil), n.WProcs...)
 	c.WSess = append([]wsess(nil), n.WSess...)
 	c.WRec = append([]wrec(nil), n.WRec...)
@@ -243,9 +244,9 @@ func cloneAll[T any](s [][]T) [][]T {
 }
 
 func (n *Node) key() [16]byte {
-	e := k.Enc{NoRevs: true}
-	e.State(&n.K)
-	e.State(&n.D)
+	e := model.Enc{NoRevs: true}
+	n.K.Encode(&e)
+	n.D.Encode(&e)
 	e.I(len(n.Pending))
 	for _, b := range n.Pending {
 		e.Batch(b)
@@ -256,7 +257,7 @@ func (n *Node) key() [16]byte {
 			e.Effect(x)
 		}
 	}
-	for _, qs := range [][][]k.Input{n.ToKernel, n.FromSup, {n.FromClient}, n.FromMCP} {
+	for _, qs := range [][][]model.Input{n.ToKernel, n.FromSup, {n.FromClient}, n.FromMCP} {
 		for _, q := range qs {
 			e.I(len(q))
 			for _, in := range q {
@@ -351,7 +352,7 @@ func (n *Node) key() [16]byte {
 	return out
 }
 
-func (c *Config) slot(p k.ParticipantID) int {
+func (c *Config) slot(p model.ParticipantID) int {
 	if c.Shared {
 		return 0
 	}
@@ -386,7 +387,7 @@ func Initial(c *Config) *Node {
 	}
 	pk := person{
 		make([]bool, c.Threads),
-		make([]k.Gen, c.parts()),
+		make([]model.Gen, c.parts()),
 		make([]bool, c.Threads),
 		make([]bool, c.Threads),
 		make([]bool, c.parts()),
@@ -395,20 +396,20 @@ func Initial(c *Config) *Node {
 		nil,
 		make([]bool, c.Threads),
 		nil,
-		make([]k.TurnID, c.parts()),
+		make([]model.TurnID, c.parts()),
 	}
 	return &Node{
 		PK: pk, PD: pk.clone(),
 		Segs:        segs,
-		FromMCP:     make([][]k.Input, slots),
+		FromMCP:     make([][]model.Input, slots),
 		SpawnLeft:   left,
-		WCtx:        make([][]k.TurnID, c.parts()),
-		ForcedGen:   make([]k.Gen, slots),
-		ReleasedGen: make([]k.Gen, slots),
+		WCtx:        make([][]model.TurnID, c.parts()),
+		ForcedGen:   make([]model.Gen, slots),
+		ReleasedGen: make([]model.Gen, slots),
 		K:           s, D: s.Clone(),
-		ToWorld:    make([][]k.Effect, slots),
-		ToKernel:   make([][]k.Input, slots),
-		FromSup:    make([][]k.Input, slots),
+		ToWorld:    make([][]model.Effect, slots),
+		ToKernel:   make([][]model.Input, slots),
+		FromSup:    make([][]model.Input, slots),
 		WProcs:     make([]wproc, slots),
 		WSess:      make([]wsess, c.parts()),
 		WRec:       make([]wrec, c.parts()),
@@ -457,15 +458,15 @@ func Successors(c *Config, n *Node) []Edge {
 	// thread that waits for them (a message of their own, which goes first).
 	if n.Left.Persons > 0 {
 		for d := 1; d < len(n.D.Deliveries); d++ {
-			if n.D.Deliveries[d].State == k.DHeld {
+			if n.D.Deliveries[d].State == model.DHeld {
 				m := n.clone()
 				m.Left.Persons--
-				m.Script = append(m.Script, Cmd{Kind: k.CSendNow, Delivery: k.DeliveryID(d)})
+				m.Script = append(m.Script, Cmd{Kind: model.CSendNow, Delivery: model.DeliveryID(d)})
 				add(fmt.Sprintf("person sends d%d now", d), m, nil)
 			}
 		}
 		for t, th := range n.D.Threads {
-			if th.Hold == k.HoldCut || th.Hold == k.HoldOpenFailed || th.Hold == k.HoldHops {
+			if th.Hold == model.HoldCut || th.Hold == model.HoldOpenFailed || th.Hold == model.HoldHops {
 				// The person continues the participant whose work was cut, if one's was.
 				to := th.Parts[0]
 				for _, p := range th.Parts {
@@ -476,8 +477,8 @@ func Successors(c *Config, n *Node) []Edge {
 				m := n.clone()
 				m.Left.Persons--
 				m.PersonMsgs++
-				m.Script = append(m.Script, Cmd{Kind: k.CSend, Thread: k.ThreadID(t), To: to,
-					Delivery: k.DeliveryID(c.Deliveries + m.PersonMsgs), Steer: true})
+				m.Script = append(m.Script, Cmd{Kind: model.CSend, Thread: model.ThreadID(t), To: to,
+					Delivery: model.DeliveryID(c.Deliveries + m.PersonMsgs), Steer: true})
 				add(fmt.Sprintf("person continues t%d", t), m, nil)
 			}
 		}
@@ -500,7 +501,7 @@ func Successors(c *Config, n *Node) []Edge {
 			m.SpawnLeft[i]--
 		}
 		*at(&m.CallHops, sc.Key) = n.WHops[n.K.Parts[sc.Caller].Thread] + 1
-		m.FromMCP[s] = append(m.FromMCP[s], k.Input{Kind: k.IAgent, Cmd: k.CSpawn, Part: sc.Caller,
+		m.FromMCP[s] = append(m.FromMCP[s], model.Input{Kind: model.IAgent, Cmd: model.CSpawn, Part: sc.Caller,
 			Key: sc.Key, Slot: s, Gen: n.WProcs[s].Gen})
 		add(fmt.Sprintf("agent p%d calls spawn key %d (retry %v)", sc.Caller, sc.Key, retry), m, nil)
 	}
@@ -538,12 +539,12 @@ func Successors(c *Config, n *Node) []Edge {
 		if n.Left.Ticks > 0 {
 			m := n.clone()
 			m.Left.Ticks--
-			add("clock ticks", m, step(c, m, k.Input{Kind: k.ITick}))
+			add("clock ticks", m, step(c, m, model.Input{Kind: model.ITick}))
 		}
 		if n.Left.Pressures > 0 {
 			m := n.clone()
 			m.Left.Pressures--
-			add("OS reports memory pressure", m, step(c, m, k.Input{Kind: k.IPressure}))
+			add("OS reports memory pressure", m, step(c, m, model.Input{Kind: model.IPressure}))
 		}
 	}
 
@@ -563,16 +564,16 @@ func Successors(c *Config, n *Node) []Edge {
 		m.ToWorld[s] = m.ToWorld[s][1:]
 		worldHandle(c, m, e, false)
 		add("provider handles "+effectName(e), m, nil)
-		if e.Kind == k.EOpen && n.Left.OpenFails > 0 {
+		if e.Kind == model.EOpen && n.Left.OpenFails > 0 {
 			if wp := n.WProcs[s]; wp.Alive && !wp.Hung && wp.Gen == e.Gen {
 				m := n.clone()
 				m.ToWorld[s] = m.ToWorld[s][1:]
 				m.Left.OpenFails--
-				m.emit(s, k.Input{Kind: k.IEvent, Ev: k.EvFailed, Effect: e.ID, Part: e.Part})
+				m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvFailed, Effect: e.ID, Part: e.Part})
 				add("provider fails "+effectName(e), m, nil)
 			}
 		}
-		if e.Kind == k.EPrompt && n.Left.ProcDeaths > 0 && promptTakeable(n, e) {
+		if e.Kind == model.EPrompt && n.Left.ProcDeaths > 0 && promptTakeable(n, e) {
 			m := n.clone()
 			m.ToWorld[s] = m.ToWorld[s][1:]
 			m.Left.ProcDeaths--
@@ -582,7 +583,7 @@ func Successors(c *Config, n *Node) []Edge {
 	}
 	for p := range n.WSess {
 		ws := n.WSess[p]
-		part := k.ParticipantID(p)
+		part := model.ParticipantID(p)
 		s := c.slot(part)
 		if n.WProcs[s].Hung {
 			continue
@@ -591,13 +592,13 @@ func Successors(c *Config, n *Node) []Edge {
 			m := n.clone()
 			m.Left.Tasks--
 			m.WSess[p].Tasks++
-			m.emit(s, k.Input{Kind: k.IEvent, Ev: k.EvTaskStarted, Part: part})
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskStarted, Part: part})
 			add(fmt.Sprintf("turn %d starts a background task", ws.Turn), m, nil)
 		}
 		if ws.Tasks > 0 {
 			m := n.clone()
 			m.WSess[p].Tasks--
-			m.emit(s, k.Input{Kind: k.IEvent, Ev: k.EvTaskEnded, Part: part})
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTaskEnded, Part: part})
 			add(fmt.Sprintf("a background task of p%d ends", p), m, nil)
 		}
 		if ws.Turn != 0 && c.NaturalEnd && !ws.Hung {
@@ -617,7 +618,7 @@ func Successors(c *Config, n *Node) []Edge {
 			m.NextTurn++
 			m.WSess[p].Turn, m.WSess[p].Self = m.NextTurn, true
 			m.WRec[p] = wrec{Turn: m.NextTurn, Self: true}
-			m.emit(s, k.Input{Kind: k.IEvent, Ev: k.EvTurnStarted, Part: part, Turn: m.NextTurn})
+			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTurnStarted, Part: part, Turn: m.NextTurn})
 			add(fmt.Sprintf("provider starts turn %d by itself", m.NextTurn), m, nil)
 		}
 		if ws.Open && ws.Turn == 0 && !ws.Stale && n.Left.Outside > 0 {
@@ -642,7 +643,7 @@ func Successors(c *Config, n *Node) []Edge {
 			m := n.clone()
 			m.Left.ProcDeaths--
 			m.die(c, s)
-			m.emit(s, k.Input{Kind: k.IProcExited, Slot: s, Gen: p.Gen})
+			m.emit(s, model.Input{Kind: model.IProcExited, Slot: s, Gen: p.Gen})
 			add(fmt.Sprintf("process slot %d gen %d dies", s, p.Gen), m, nil)
 		}
 	}
@@ -669,12 +670,12 @@ func Successors(c *Config, n *Node) []Edge {
 		if c.Journal {
 			m.Segs = append(m.Segs, Seg{Snapshot: m.D.Clone()})
 		}
-		add("daemon crashes and restarts", m, step(c, m, k.Input{Kind: k.IRecovered}))
+		add("daemon crashes and restarts", m, step(c, m, model.Input{Kind: model.IRecovered}))
 	}
 	return out
 }
 
-func step(c *Config, m *Node, in k.Input) (err error) {
+func step(c *Config, m *Node, in model.Input) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("kernel panic: %v", r)
@@ -686,21 +687,21 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	}
 	pre := snapshot(&m.K, in)
 	m.noteCuts(c, in)
-	var before k.Enc
-	before.State(&m.K)
+	var before model.Enc
+	m.K.Encode(&before)
 	full := m.K.Clone()
 	fb := full.StepAll(in)
 	b := m.K.Step(in)
-	var got, want, undone k.Enc
-	got.State(&m.K)
+	var got, want, undone model.Enc
+	m.K.Encode(&got)
 	got.Batch(b)
-	want.State(&full)
+	full.Encode(&want)
 	want.Batch(fb)
 	if !bytes.Equal(got.B, want.B) {
 		return fmt.Errorf("reconciling the dirty set differs from reconciling everything after %s", inputName(in))
 	}
 	u := m.K.Undone()
-	undone.State(&u)
+	u.Encode(&undone)
 	if !bytes.Equal(undone.B, before.B) {
 		return fmt.Errorf("undoing %s doesn't restore the state before it", inputName(in))
 	}
@@ -713,7 +714,7 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	if err := m.notePerson(c, in, b, pre); err != nil {
 		return err
 	}
-	if in.Kind == k.IEvent && in.Ev == k.EvRejected && in.Stale {
+	if in.Kind == model.IEvent && in.Ev == model.EvRejected && in.Stale {
 		if ws := &m.WSess[in.Part]; ws.Open && ws.Stale {
 			ws.Told = true
 		}
@@ -721,37 +722,37 @@ func step(c *Config, m *Node, in k.Input) (err error) {
 	m.Pending = append(m.Pending, b)
 	if c.ActBeforeCommit {
 		release(m, b)
-		m.Pending[len(m.Pending)-1] = k.Batch{Replies: b.Replies}
+		m.Pending[len(m.Pending)-1] = model.Batch{Replies: b.Replies}
 	}
 	return nil
 }
 
 // checkChanges checks that b's Changes name exactly the rows that differ between before and
 // after, in collection and key order, with the revisions that follow before's.
-func checkChanges(before, after *k.State, b k.Batch) error {
-	var want []k.Change
-	diffRows(&want, before.Rev, k.RowThread, before.Threads, after.Threads, (*k.Enc).Thread)
-	diffRows(&want, before.Rev, k.RowPart, before.Parts, after.Parts, (*k.Enc).Part)
-	diffRows(&want, before.Rev, k.RowDelivery, before.Deliveries, after.Deliveries, (*k.Enc).Delivery)
-	diffRows(&want, before.Rev, k.RowTurn, before.Turns, after.Turns, (*k.Enc).Turn)
-	diffRows(&want, before.Rev, k.RowProc, before.Procs, after.Procs, (*k.Enc).Proc)
-	diffRows(&want, before.Rev, k.RowClient, before.Clients, after.Clients, (*k.Enc).Client)
-	diffRows(&want, before.Rev, k.RowSpawn, before.Spawns, after.Spawns, (*k.Enc).Spawn)
-	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+k.Rev(len(want)) || after.Rev != b.Rev {
+func checkChanges(before, after *k.State, b model.Batch) error {
+	var want []model.Change
+	diffRows(&want, before.Rev, model.RowThread, before.Threads, after.Threads, (*model.Enc).Thread)
+	diffRows(&want, before.Rev, model.RowPart, before.Parts, after.Parts, (*model.Enc).Part)
+	diffRows(&want, before.Rev, model.RowDelivery, before.Deliveries, after.Deliveries, (*model.Enc).Delivery)
+	diffRows(&want, before.Rev, model.RowTurn, before.Turns, after.Turns, (*model.Enc).Turn)
+	diffRows(&want, before.Rev, model.RowProc, before.Procs, after.Procs, (*model.Enc).Proc)
+	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client)
+	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
+	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
 		return fmt.Errorf("changes %v (rev %d), but the rows that changed are %v", b.Changes, b.Rev, want)
 	}
 	return nil
 }
 
-func diffRows[T any](want *[]k.Change, rev k.Rev, row k.Row, before, after []T, enc func(*k.Enc, T)) {
+func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before, after []T, enc func(*model.Enc, T)) {
 	for i := range after {
-		var x, y k.Enc
+		var x, y model.Enc
 		enc(&y, after[i])
 		if i < len(before) {
 			enc(&x, before[i])
 		}
 		if i >= len(before) || !bytes.Equal(x.B, y.B) {
-			*want = append(*want, k.Change{Rev: rev + k.Rev(len(*want)+1), Row: row, Key: i})
+			*want = append(*want, model.Change{Rev: rev + model.Rev(len(*want)+1), Row: row, Key: i})
 		}
 	}
 }
@@ -759,20 +760,20 @@ func diffRows[T any](want *[]k.Change, rev k.Rev, row k.Row, before, after []T, 
 // pre is what notePerson needs from the state before a step.
 type pre struct {
 	deliveries int
-	running    k.TurnID         // IEvent: the session's running turn
-	queues     [][]k.DeliveryID // CStop: every thread's queued messages that aren't replies
+	running    model.TurnID         // IEvent: the session's running turn
+	queues     [][]model.DeliveryID // CStop: every thread's queued messages that aren't replies
 }
 
-func snapshot(s *k.State, in k.Input) pre {
+func snapshot(s *k.State, in model.Input) pre {
 	p := pre{deliveries: len(s.Deliveries)}
-	if in.Kind == k.IEvent {
+	if in.Kind == model.IEvent {
 		p.running = s.Parts[in.Part].Running
 	}
-	if in.Kind == k.ICommand && in.Cmd == k.CStop {
+	if in.Kind == model.ICommand && in.Cmd == model.CStop {
 		for _, th := range s.Threads {
-			var q []k.DeliveryID
+			var q []model.DeliveryID
 			for _, d := range th.Queue {
-				if dl := s.Deliveries[d]; dl.State == k.DQueued && dl.Kind != k.DReply {
+				if dl := s.Deliveries[d]; dl.State == model.DQueued && dl.Kind != model.DReply {
 					q = append(q, d)
 				}
 			}
@@ -784,25 +785,25 @@ func snapshot(s *k.State, in k.Input) pre {
 
 // noteCuts records, from the world's truth and the state before the kernel takes a process
 // loss or an open failure, what only the person can decide now.
-func (n *Node) noteCuts(c *Config, in k.Input) {
+func (n *Node) noteCuts(c *Config, in model.Input) {
 	s := &n.K
 	var lost []int
 	switch in.Kind {
-	case k.IProcExited:
+	case model.IProcExited:
 		if in.Gen == s.Procs[in.Slot].Gen {
 			lost = []int{in.Slot}
 		}
-	case k.IRecovered:
+	case model.IRecovered:
 		for slot := range s.Procs {
-			if s.Procs[slot].State != k.PDown {
+			if s.Procs[slot].State != model.PDown {
 				lost = append(lost, slot)
 			}
 		}
-	case k.IEvent:
+	case model.IEvent:
 		p := s.Procs[in.Slot]
-		if in.Ev == k.EvFailed && in.Gen == p.Gen && p.State == k.PUp {
+		if in.Ev == model.EvFailed && in.Gen == p.Gen && p.State == model.PUp {
 			for _, e := range s.Inflight {
-				if e.ID == in.Effect && e.Kind == k.EOpen {
+				if e.ID == in.Effect && e.Kind == model.EOpen {
 					n.PK.OpenFailed[e.Thread] = true
 					break
 				}
@@ -812,8 +813,8 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 	for _, slot := range lost {
 		p := s.Procs[slot]
 		lostGen := p.Gen
-		unexpected := in.Kind == k.IProcExited && p.KillGen != lostGen && p.StopGen != lostGen
-		for part := range k.ParticipantID(len(s.Parts)) {
+		unexpected := in.Kind == model.IProcExited && p.KillGen != lostGen && p.StopGen != lostGen
+		for part := range model.ParticipantID(len(s.Parts)) {
 			pt := s.Parts[part]
 			t := pt.Thread
 			th := s.Threads[t]
@@ -825,12 +826,12 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 			if forced || n.PK.Stop[t] {
 				continue
 			}
-			var d k.DeliveryID
-			head := k.DeliveryID(0)
+			var d model.DeliveryID
+			head := model.DeliveryID(0)
 			if len(th.Queue) > 0 && s.Deliveries[th.Queue[0]].To == part {
 				head = th.Queue[0]
 			}
-			if head != 0 && s.Deliveries[head].State == k.DDispatching {
+			if head != 0 && s.Deliveries[head].State == model.DDispatching {
 				d = head
 			}
 			// The world's truth: whether the agent's record has the message, and whether its
@@ -840,7 +841,7 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 			rec := n.WRec[part]
 			work := (running || d != 0 && !untaken) && rec.Turn != 0 && !rec.Done
 			switch {
-			case pt.Cut == k.CutTurn || pt.Cut == k.CutMessage: // the check's own process ended
+			case pt.Cut == model.CutTurn || pt.Cut == model.CutMessage: // the check's own process ended
 				n.PK.MustWait[t] = true
 			case d != 0 && (c.NoHistory || untaken), running && c.NoHistory:
 				n.PK.MustWait[t] = true
@@ -853,8 +854,8 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 			if work {
 				n.PK.CutWork[part] = true
 			}
-			waiting := head != 0 && th.Hold == k.HoldNone && !checking(s, t)
-			if unexpected && (pt.Session == k.SOpening || p.State == k.PStarting && waiting) {
+			waiting := head != 0 && th.Hold == model.HoldNone && !checking(s, t)
+			if unexpected && (pt.Session == model.SOpening || p.State == model.PStarting && waiting) {
 				n.PK.OpenFailed[t] = true
 			}
 		}
@@ -862,9 +863,9 @@ func (n *Node) noteCuts(c *Config, in k.Input) {
 }
 
 // checking reports whether one of t's sessions has cut work waiting for its check.
-func checking(s *k.State, t k.ThreadID) bool {
+func checking(s *k.State, t model.ThreadID) bool {
 	for _, p := range s.Threads[t].Parts {
-		if c := s.Parts[p].Cut; c == k.CutTurn || c == k.CutMessage {
+		if c := s.Parts[p].Cut; c == model.CutTurn || c == model.CutMessage {
 			return true
 		}
 	}
@@ -875,26 +876,26 @@ func checking(s *k.State, t k.ThreadID) bool {
 // did against the person's record and the world's: nothing sent that the person stopped or
 // must decide, and maiD's own Continue only once, only for unfinished work, never after a
 // Stop, and never for a cut older than ContinueWithin.
-func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
-	if in.Kind == k.ICommand {
+func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) error {
+	if in.Kind == model.ICommand {
 		for _, r := range b.Replies {
-			if r.Seq != in.Seq || r.Result != k.ROK {
+			if r.Seq != in.Seq || r.Result != model.ROK {
 				continue
 			}
 			switch in.Cmd {
-			case k.CSend:
+			case model.CSend:
 				t := n.K.Parts[in.Part].Thread
 				n.PK.proceed(&n.K, t)
 				n.personTakesOver(t)
-			case k.CArchive:
+			case model.CArchive:
 				n.PK.Archived[in.Thread] = in.Archive
-			case k.CSendNow:
+			case model.CSendNow:
 				t := n.K.Deliveries[in.Delivery].Thread
 				n.PK.proceed(&n.K, t)
 				n.personTakesOver(t)
 				*at(&n.PK.StopHeld, in.Delivery) = false
-			case k.CStop:
-				for u := range k.ThreadID(len(n.K.Threads)) {
+			case model.CStop:
+				for u := range model.ThreadID(len(n.K.Threads)) {
 					if stopped := u == in.Thread || in.Tree && n.K.Threads[u].Exists && inTree(&n.K, u, in.Thread); !stopped {
 						continue
 					}
@@ -903,7 +904,7 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 						*at(&n.PK.StopHeld, d) = true
 					}
 					for _, q := range n.K.Threads[u].Parts {
-						if p := n.K.Procs[c.slot(q)]; in.Force && p.State != k.PDown {
+						if p := n.K.Procs[c.slot(q)]; in.Force && p.State != model.PDown {
 							n.PK.ForcedGen[q] = p.Gen
 						}
 					}
@@ -915,24 +916,24 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 		dl := n.K.Deliveries[d]
 		hops := 0
 		switch dl.Kind {
-		case k.DBrief:
+		case model.DBrief:
 			for _, sp := range n.K.Spawns {
 				if sp.Child == dl.Thread {
 					hops = *at(&n.CallHops, sp.Key)
 				}
 			}
-		case k.DReply:
+		case model.DReply:
 			hops = n.WHops[dl.From] + 1
 			for _, sp := range n.K.Spawns {
 				if caller := spawnCaller(c, sp.Key); sp.Child == dl.From && dl.To != caller {
 					return fmt.Errorf("t%d's reply goes to p%d, not p%d, which spawned it", dl.From, dl.To, caller)
 				}
 			}
-		case k.DContinue:
+		case model.DContinue:
 			hops = n.WHops[dl.Thread]
 		}
 		*at(&n.PK.Hops, d) = hops
-		if dl.Kind != k.DContinue {
+		if dl.Kind != model.DContinue {
 			continue
 		}
 		t, p := dl.Thread, dl.To
@@ -952,12 +953,12 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 		}
 		n.PK.AutoPending[p], n.PK.CutWork[p] = true, false
 	}
-	if in.Kind == k.IEvent && in.Ev == k.EvTurnEnded && pre.running != 0 && pre.running == in.Turn {
+	if in.Kind == model.IEvent && in.Ev == model.EvTurnEnded && pre.running != 0 && pre.running == in.Turn {
 		n.PK.AutoPending[in.Part] = false
 	}
 	for _, e := range b.Effects {
 		switch e.Kind {
-		case k.EPrompt:
+		case model.EPrompt:
 			if !c.V1Stop && n.PK.Stop[e.Thread] {
 				return fmt.Errorf("prompt to t%d after its person stopped it", e.Thread)
 			}
@@ -970,11 +971,11 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 			if n.WSess[e.Part].Told {
 				return fmt.Errorf("prompt to p%d's session after it was rejected as changed outside maiD, without reopening it", e.Part)
 			}
-		case k.EInterrupt:
+		case model.EInterrupt:
 			if !c.V1Stop && !n.PK.Stop[e.Thread] {
 				return fmt.Errorf("interrupt to t%d, which its person didn't stop", e.Thread)
 			}
-		case k.EOpen:
+		case model.EOpen:
 			// An agent that died opening is tried again only when its person says so; else a
 			// provider that dies on every start would restart forever.
 			if n.PK.OpenFailed[e.Thread] {
@@ -985,18 +986,18 @@ func (n *Node) notePerson(c *Config, in k.Input, b k.Batch, pre pre) error {
 	return nil
 }
 
-func spawnCaller(c *Config, key int) k.ParticipantID {
+func spawnCaller(c *Config, key int) model.ParticipantID {
 	for _, sc := range c.Spawns {
 		if sc.Key == key {
 			return sc.Caller
 		}
 	}
-	return k.NoPart
+	return model.NoPart
 }
 
 // personTakesOver records a person's go-ahead on t: what agents queued there goes on as the
 // person's, so its hops start again, and a cut turn is theirs to leave unfinished.
-func (n *Node) personTakesOver(t k.ThreadID) {
+func (n *Node) personTakesOver(t model.ThreadID) {
 	for _, d := range n.K.Threads[t].Queue {
 		*at(&n.PK.Hops, d) = 0
 	}
@@ -1008,13 +1009,13 @@ func (n *Node) personTakesOver(t k.ThreadID) {
 }
 
 // overHops reports whether t's next message would start a turn past the hop limit.
-func overHops(c *Config, n *Node, t k.ThreadID) bool {
+func overHops(c *Config, n *Node, t model.ThreadID) bool {
 	q := n.D.Threads[t].Queue
-	return c.HopLimit > 0 && len(q) > 0 && n.D.Deliveries[q[0]].Kind != k.DPerson && *at(&n.PD.Hops, q[0]) > c.HopLimit
+	return c.HopLimit > 0 && len(q) > 0 && n.D.Deliveries[q[0]].Kind != model.DPerson && *at(&n.PD.Hops, q[0]) > c.HopLimit
 }
 
-func inTree(s *k.State, u, root k.ThreadID) bool {
-	for ; u != k.NoThread; u = s.Threads[u].Parent {
+func inTree(s *k.State, u, root model.ThreadID) bool {
+	for ; u != model.NoThread; u = s.Threads[u].Parent {
 		if u == root {
 			return true
 		}
@@ -1029,12 +1030,12 @@ func commit(m *Node) error {
 		m.ForcedGen[s] = max(m.ForcedGen[s], p.KillGen)
 	}
 	for d := range m.D.Deliveries {
-		*at(&m.MaxResends, k.DeliveryID(d)) = max(*at(&m.MaxResends, k.DeliveryID(d)), m.D.Deliveries[d].Resends)
+		*at(&m.MaxResends, model.DeliveryID(d)) = max(*at(&m.MaxResends, model.DeliveryID(d)), m.D.Deliveries[d].Resends)
 	}
 	for _, b := range m.Pending {
 		release(m, b)
 		for _, r := range b.Replies {
-			if r.Result == k.ROK {
+			if r.Result == model.ROK {
 				m.Acked[r.Seq]++
 				if m.Acked[r.Seq] > 1 {
 					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
@@ -1046,14 +1047,14 @@ func commit(m *Node) error {
 	return nil
 }
 
-func release(m *Node, b k.Batch) {
+func release(m *Node, b model.Batch) {
 	for _, e := range b.Effects {
 		m.ToWorld[e.Slot] = append(m.ToWorld[e.Slot], e)
 	}
 }
 
-func (n *Node) emit(slot int, in k.Input) {
-	if in.Kind != k.IEvent {
+func (n *Node) emit(slot int, in model.Input) {
+	if in.Kind != model.IEvent {
 		n.FromSup[slot] = append(n.FromSup[slot], in)
 		return
 	}
@@ -1064,24 +1065,24 @@ func (n *Node) emit(slot int, in k.Input) {
 func (n *Node) die(c *Config, slot int) {
 	n.WProcs[slot].Alive, n.WProcs[slot].Hung = false, false
 	for p := range n.WSess {
-		if c.slot(k.ParticipantID(p)) == slot {
+		if c.slot(model.ParticipantID(p)) == slot {
 			n.WSess[p] = wsess{}
 		}
 	}
 }
 
 // endTurn ends p's running turn in the world, by its own end or an interrupt, and records it.
-func (n *Node) endTurn(slot int, p k.ParticipantID) {
+func (n *Node) endTurn(slot int, p model.ParticipantID) {
 	ws := &n.WSess[p]
 	if n.WRec[p].Turn == ws.Turn {
 		n.WRec[p].Done = true
 	}
 	turn := ws.Turn
 	ws.Turn, ws.Self, ws.ByAgent = 0, false, false
-	n.emit(slot, k.Input{Kind: k.IEvent, Ev: k.EvTurnEnded, Part: p, Turn: turn})
+	n.emit(slot, model.Input{Kind: model.IEvent, Ev: model.EvTurnEnded, Part: p, Turn: turn})
 }
 
-func promptTakeable(n *Node, e k.Effect) bool {
+func promptTakeable(n *Node, e model.Effect) bool {
 	p := n.WProcs[e.Slot]
 	ws := n.WSess[e.Part]
 	if !p.Alive || p.Hung || p.Gen != e.Gen || !ws.Open {
@@ -1093,14 +1094,14 @@ func promptTakeable(n *Node, e k.Effect) bool {
 	return ws.Turn == 0 && !ws.Stale
 }
 
-func worldHandle(c *Config, n *Node, e k.Effect, dieAfterTaking bool) {
+func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 	p := n.WProcs[e.Slot]
 	switch e.Kind {
-	case k.EStart:
+	case model.EStart:
 		n.WProcs[e.Slot] = wproc{Gen: e.Gen, Alive: true}
-		n.emit(e.Slot, k.Input{Kind: k.IProcStarted, Slot: e.Slot, Gen: e.Gen})
+		n.emit(e.Slot, model.Input{Kind: model.IProcStarted, Slot: e.Slot, Gen: e.Gen})
 		return
-	case k.EKill:
+	case model.EKill:
 		if p.Alive && p.Gen == e.Gen {
 			// Only a Force stop ends a process, and only the generation it named, as
 			// committed before the kill left.
@@ -1109,39 +1110,39 @@ func worldHandle(c *Config, n *Node, e k.Effect, dieAfterTaking bool) {
 					fmt.Sprintf("kill of slot %d gen %d, which no committed Force stop named", e.Slot, e.Gen))
 			}
 			n.die(c, e.Slot)
-			n.emit(e.Slot, k.Input{Kind: k.IProcExited, Slot: e.Slot, Gen: e.Gen})
+			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 		}
 		return
-	case k.EStop:
+	case model.EStop:
 		if p.Alive && p.Gen == e.Gen {
 			n.die(c, e.Slot)
-			n.emit(e.Slot, k.Input{Kind: k.IProcExited, Slot: e.Slot, Gen: e.Gen})
+			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 		}
 		return
 	}
 	if !p.Alive || p.Gen != e.Gen || p.Hung {
-		if e.Kind == k.EOpen && !c.Shared && n.ReleasedGen[e.Slot] == e.Gen {
+		if e.Kind == model.EOpen && !c.Shared && n.ReleasedGen[e.Slot] == e.Gen {
 			n.Violations = append(n.Violations,
 				fmt.Sprintf("open sent to per-session slot %d gen %d after its release already ended it", e.Slot, e.Gen))
 		}
 		return // that process is gone (the kernel voids the effect when it learns so), or hung
 	}
 	ws := &n.WSess[e.Part]
-	ev := func(in k.Input) { in.Kind = k.IEvent; in.Effect = e.ID; in.Part = e.Part; n.emit(e.Slot, in) }
+	ev := func(in model.Input) { in.Kind = model.IEvent; in.Effect = e.ID; in.Part = e.Part; n.emit(e.Slot, in) }
 	switch e.Kind {
-	case k.EOpen:
+	case model.EOpen:
 		if c.DiesOnOpen {
 			n.die(c, e.Slot)
-			n.emit(e.Slot, k.Input{Kind: k.IProcExited, Slot: e.Slot, Gen: e.Gen})
+			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 			return
 		}
 		*ws = wsess{Open: true}
-		ev(k.Input{Ev: k.EvOpened})
-	case k.EPrompt:
+		ev(model.Input{Ev: model.EvOpened})
+	case model.EPrompt:
 		if !promptTakeable(n, e) {
 			// A steer whose turn has ended, or a session that ran turns outside maiD: the
 			// adapter compares the session file with what maiD recorded, before sending.
-			ev(k.Input{Ev: k.EvRejected, Stale: !e.Steer && ws.Open && ws.Turn == 0 && ws.Stale})
+			ev(model.Input{Ev: model.EvRejected, Stale: !e.Steer && ws.Open && ws.Turn == 0 && ws.Stale})
 			return
 		}
 		*at(&n.Taken, e.Delivery)++
@@ -1157,54 +1158,54 @@ func worldHandle(c *Config, n *Node, e k.Effect, dieAfterTaking bool) {
 			n.WRec[e.Part] = wrec{Turn: turn}
 			// Only a Prompt released before its commit (ActBeforeCommit) names a delivery the
 			// committed state doesn't have yet; that case has no agents.
-			kind, hops := k.DPerson, *at(&n.PD.Hops, e.Delivery)
+			kind, hops := model.DPerson, *at(&n.PD.Hops, e.Delivery)
 			if int(e.Delivery) < len(n.D.Deliveries) {
 				kind = n.D.Deliveries[e.Delivery].Kind
 			}
 			n.WHops[e.Thread] = hops
-			if c.HopLimit > 0 && kind != k.DPerson && hops > c.HopLimit {
+			if c.HopLimit > 0 && kind != model.DPerson && hops > c.HopLimit {
 				n.Violations = append(n.Violations, fmt.Sprintf("t%d started a turn %d hops from a person, past the limit %d",
 					e.Thread, hops, c.HopLimit))
 			}
-			ws.ByAgent = kind == k.DBrief || kind == k.DReply
+			ws.ByAgent = kind == model.DBrief || kind == model.DReply
 		}
 		if dieAfterTaking {
 			n.die(c, e.Slot)
-			n.emit(e.Slot, k.Input{Kind: k.IProcExited, Slot: e.Slot, Gen: e.Gen})
+			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 			return
 		}
 		ws.Turn = turn
-		ev(k.Input{Ev: k.EvAccepted, Delivery: e.Delivery, Turn: turn})
-	case k.EInterrupt:
+		ev(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: turn})
+	case model.EInterrupt:
 		if ws.Turn == e.Turn && !ws.Hung {
 			n.endTurn(e.Slot, e.Part)
 		}
-		ev(k.Input{Ev: k.EvDone})
-	case k.ERelease:
+		ev(model.Input{Ev: model.EvDone})
+	case model.ERelease:
 		// A session with work keeps it: Codex unloads only an idle thread, and Claude
 		// Code at stdin EOF finishes its work first. The kernel learns it by the failure.
 		if ws.Turn != 0 || ws.Tasks > 0 {
-			ev(k.Input{Ev: k.EvFailed})
+			ev(model.Input{Ev: model.EvFailed})
 			return
 		}
 		*ws = wsess{}
-		ev(k.Input{Ev: k.EvDone})
+		ev(model.Input{Ev: model.EvDone})
 		if !c.Shared {
 			// A per-session process (Claude Code) exits once its session ends.
 			n.ReleasedGen[e.Slot] = e.Gen
 			n.die(c, e.Slot)
-			n.emit(e.Slot, k.Input{Kind: k.IProcExited, Slot: e.Slot, Gen: e.Gen})
+			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 		}
-	case k.EProbe:
-		r := k.ProbeNotTaken
+	case model.EProbe:
+		r := model.ProbeNotTaken
 		if e.Delivery != 0 {
 			*at(&n.Probes, e.Delivery)++
 			if *at(&n.Taken, e.Delivery) > 0 {
-				r = k.ProbeTaken
+				r = model.ProbeTaken
 			}
 		}
 		rec := n.WRec[e.Part]
-		ev(k.Input{Ev: k.EvProbed, Probe: r, Finished: rec.Turn == 0 || rec.Done})
+		ev(model.Input{Ev: model.EvProbed, Probe: r, Finished: rec.Turn == 0 || rec.Done})
 	}
 }
 

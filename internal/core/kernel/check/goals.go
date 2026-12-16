@@ -3,7 +3,7 @@ package check
 import (
 	"fmt"
 
-	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // goals must hold in every terminal state (nothing enabled).
@@ -23,8 +23,8 @@ func goals(c *Config, n *Node) error {
 	quiet := func(p int) bool {
 		pt := n.D.Parts[p]
 		th := n.D.Threads[pt.Thread]
-		return th.Exists && pt.Session == k.SLive && th.Hold != k.HoldFrozen && pt.Running == 0 && len(th.Queue) == 0 &&
-			pt.Tasks == 0 && pt.Cut == k.CutNone
+		return th.Exists && pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && len(th.Queue) == 0 &&
+			pt.Tasks == 0 && pt.Cut == model.CutNone
 	}
 	warm := 0
 	for p, pt := range n.D.Parts {
@@ -36,7 +36,7 @@ func goals(c *Config, n *Node) error {
 		return fmt.Errorf("%d quiet sessions no client shows stay open, more than the warm set's %d", warm, c.WarmMax)
 	}
 	for i, pt := range n.D.Parts {
-		p := k.ParticipantID(i)
+		p := model.ParticipantID(i)
 		t := pt.Thread
 		if !n.D.Threads[t].Exists {
 			continue
@@ -54,7 +54,7 @@ func goals(c *Config, n *Node) error {
 		if n.PK.Archived[t] && quiet(i) {
 			return fmt.Errorf("archived t%d keeps p%d's quiet session open", t, p)
 		}
-		if pt.Cut != k.CutNone {
+		if pt.Cut != model.CutNone {
 			return fmt.Errorf("p%d: a cut was never checked (cut %d)", p, pt.Cut)
 		}
 		if !mayRepeat(n, p) && pt.Seen > 0 {
@@ -71,14 +71,14 @@ func goals(c *Config, n *Node) error {
 		}
 	}
 	for i, th := range n.D.Threads {
-		t := k.ThreadID(i)
+		t := model.ThreadID(i)
 		if !th.Exists || hung(c, n, t) {
 			continue
 		}
 		if th.Owes {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
 		}
-		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == k.DUncertain {
+		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == model.DUncertain {
 			return fmt.Errorf("thread %d: a cut message was never checked (queue %v)", t, th.Queue)
 		}
 		if !c.CheckProgress {
@@ -95,9 +95,9 @@ func goals(c *Config, n *Node) error {
 			// Every message reaches the provider unless the person stopped the thread, or
 			// something only they can decide waits for them.
 			return fmt.Errorf("thread %d: %v never delivered", t, th.Queue)
-		case th.Hold == k.HoldCut && !n.PK.MustWait[t] && !stale,
-			th.Hold == k.HoldOpenFailed && !n.PK.OpenFailed[t],
-			th.Hold == k.HoldHops && !overHops(c, n, t):
+		case th.Hold == model.HoldCut && !n.PK.MustWait[t] && !stale,
+			th.Hold == model.HoldOpenFailed && !n.PK.OpenFailed[t],
+			th.Hold == model.HoldHops && !overHops(c, n, t):
 			return fmt.Errorf("thread %d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
 		}
 	}
@@ -106,7 +106,7 @@ func goals(c *Config, n *Node) error {
 
 // hung reports whether one of t's agents hangs: a hung agent nobody stopped blocks the
 // thread's queue until someone does.
-func hung(c *Config, n *Node, t k.ThreadID) bool {
+func hung(c *Config, n *Node, t model.ThreadID) bool {
 	for _, p := range n.D.Threads[t].Parts {
 		ws, wp := n.WSess[p], n.WProcs[c.slot(p)]
 		if ws.Hung && ws.Turn != 0 || wp.Alive && wp.Hung {

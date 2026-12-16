@@ -8,6 +8,7 @@ import (
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/kernel/check"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // TestMain caps the heap as the checker's own tests do (check.MaxHeap).
@@ -21,8 +22,8 @@ func TestMain(m *testing.M) {
 func kernelChecks() Check {
 	acked := map[[2]int]int{}
 	before := -1
-	return func(s *k.State, in k.Input, b k.Batch) error {
-		if before < 0 || in.Kind == k.IRecovered {
+	return func(s *k.State, in model.Input, b model.Batch) error {
+		if before < 0 || in.Kind == model.IRecovered {
 			before = len(s.Deliveries)
 		}
 		if err := s.Asserts(before, b); err != nil {
@@ -30,7 +31,7 @@ func kernelChecks() Check {
 		}
 		before = len(s.Deliveries)
 		for _, r := range b.Replies {
-			if r.Result == k.ROK {
+			if r.Result == model.ROK {
 				acked[[2]int{r.Client, r.Seq}]++
 				if acked[[2]int{r.Client, r.Seq}] > 1 {
 					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
@@ -85,9 +86,9 @@ func TestJournalAcrossCrash(t *testing.T) {
 	for _, in := range last.Inputs {
 		s.Step(in)
 	}
-	var a, b k.Enc
-	a.State(&s)
-	b.State(&n.K)
+	var a, b model.Enc
+	s.Encode(&a)
+	n.K.Encode(&b)
 	if string(a.B) != string(b.B) {
 		t.Fatal("replaying the journal didn't reach the checker's state")
 	}

@@ -24,17 +24,18 @@ import (
 	"hash/fnv"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // Segment is one daemon run.
 type Segment struct {
 	Snapshot k.State
-	Inputs   []k.Input
+	Inputs   []model.Input
 }
 
 // Check is an assertion over one step: the state after it, the input and what it produced.
 // It may keep memory across steps (a closure), as an assertion about a sequence does.
-type Check func(s *k.State, in k.Input, b k.Batch) error
+type Check func(s *k.State, in model.Input, b model.Batch) error
 
 // Violation says where a replay first broke a check.
 type Violation struct {
@@ -61,7 +62,7 @@ func Replay(segs []Segment, check Check) (v *Violation) {
 	return nil
 }
 
-func step(s *k.State, in k.Input, check Check) (err error) {
+func step(s *k.State, in model.Input, check Check) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("kernel panic: %v", r)
@@ -81,11 +82,11 @@ func Fingerprints(segs []Segment) []uint64 {
 	for _, seg := range segs {
 		s := seg.Snapshot.Clone()
 		for _, in := range seg.Inputs {
-			if step(&s, in, func(*k.State, k.Input, k.Batch) error { return nil }) != nil {
+			if step(&s, in, func(*k.State, model.Input, model.Batch) error { return nil }) != nil {
 				return out
 			}
-			var e k.Enc
-			e.State(&s)
+			var e model.Enc
+			s.Encode(&e)
 			h := fnv.New64a()
 			h.Write(e.B)
 			out = append(out, h.Sum64())
@@ -100,17 +101,17 @@ func Fingerprints(segs []Segment) []uint64 {
 // they are kept. The result is 1-minimal: removing any one input makes the failure go away.
 func Minimize(segs []Segment, newCheck func() Check) []Segment {
 	last := len(segs) - 1
-	fails := func(in []k.Input) bool {
+	fails := func(in []model.Input) bool {
 		try := append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
 		return Replay(try, newCheck()) != nil
 	}
-	in := append([]k.Input(nil), segs[last].Inputs...)
+	in := append([]model.Input(nil), segs[last].Inputs...)
 	for n := 2; len(in) >= 2; {
 		chunk := (len(in) + n - 1) / n
 		reduced := false
 		for start := 0; start < len(in); start += chunk {
 			// Try the complement of one chunk.
-			rest := append(append([]k.Input(nil), in[:start]...), in[min(start+chunk, len(in)):]...)
+			rest := append(append([]model.Input(nil), in[:start]...), in[min(start+chunk, len(in)):]...)
 			if fails(rest) {
 				in, n, reduced = rest, max(n-1, 2), true
 				break
@@ -138,7 +139,7 @@ func Encode(segs []Segment) []byte {
 		snap, _ := json.Marshal(seg.Snapshot)
 		b.Write(snap)
 		b.WriteByte('\n')
-		var e k.Enc
+		var e model.Enc
 		e.I(len(seg.Inputs))
 		for _, in := range seg.Inputs {
 			e.Input(in)
@@ -209,21 +210,21 @@ func (d *decoder) u() uint8 {
 }
 
 // input reads the fields in kernel.Enc.Input's order.
-func (d *decoder) input() k.Input {
-	var in k.Input
-	in.Kind = k.IKind(d.u())
+func (d *decoder) input() model.Input {
+	var in model.Input
+	in.Kind = model.IKind(d.u())
 	in.Client = d.i()
 	in.Seq = d.i()
-	in.Cmd = k.CKind(d.u())
-	in.Thread = k.ThreadID(d.i())
-	in.Part = k.ParticipantID(d.i())
-	in.Delivery = k.DeliveryID(d.i())
+	in.Cmd = model.CKind(d.u())
+	in.Thread = model.ThreadID(d.i())
+	in.Part = model.ParticipantID(d.i())
+	in.Delivery = model.DeliveryID(d.i())
 	in.Slot = d.i()
-	in.Gen = k.Gen(d.i())
-	in.Ev = k.EvKind(d.u())
-	in.Effect = k.EffectID(d.i())
-	in.Turn = k.TurnID(d.i())
-	in.Probe = k.Probe(d.u())
+	in.Gen = model.Gen(d.i())
+	in.Ev = model.EvKind(d.u())
+	in.Effect = model.EffectID(d.i())
+	in.Turn = model.TurnID(d.i())
+	in.Probe = model.Probe(d.u())
 	in.Finished = d.u() != 0
 	in.Stale = d.u() != 0
 	in.Key = d.i()

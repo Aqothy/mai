@@ -1,20 +1,26 @@
 package check
 
-import k "github.com/Aqothy/maiD/internal/core/kernel"
+import (
+	"github.com/Aqothy/maiD/internal/core/model"
+)
 
-func send(t k.ThreadID, d k.DeliveryID) Cmd { return Cmd{Kind: k.CSend, Thread: t, Delivery: d} }
-func sendTo(t k.ThreadID, to k.ParticipantID, d k.DeliveryID) Cmd {
-	return Cmd{Kind: k.CSend, Thread: t, To: to, Delivery: d}
+func send(t model.ThreadID, d model.DeliveryID) Cmd {
+	return Cmd{Kind: model.CSend, Thread: t, Delivery: d}
 }
-func steer(t k.ThreadID, d k.DeliveryID) Cmd {
-	return Cmd{Kind: k.CSend, Thread: t, Delivery: d, Steer: true}
+func sendTo(t model.ThreadID, to model.ParticipantID, d model.DeliveryID) Cmd {
+	return Cmd{Kind: model.CSend, Thread: t, To: to, Delivery: d}
 }
-func sendNow(d k.DeliveryID) Cmd { return Cmd{Kind: k.CSendNow, Delivery: d} }
-func stop(t k.ThreadID) Cmd      { return Cmd{Kind: k.CStop, Thread: t} }
-func stopAll(t k.ThreadID) Cmd   { return Cmd{Kind: k.CStop, Thread: t, Tree: true} }
-func force(t k.ThreadID) Cmd     { return Cmd{Kind: k.CStop, Thread: t, Force: true} }
-func forceAll(t k.ThreadID) Cmd  { return Cmd{Kind: k.CStop, Thread: t, Tree: true, Force: true} }
-func archive(t k.ThreadID) Cmd   { return Cmd{Kind: k.CArchive, Thread: t, Archive: true} }
+func steer(t model.ThreadID, d model.DeliveryID) Cmd {
+	return Cmd{Kind: model.CSend, Thread: t, Delivery: d, Steer: true}
+}
+func sendNow(d model.DeliveryID) Cmd { return Cmd{Kind: model.CSendNow, Delivery: d} }
+func stop(t model.ThreadID) Cmd      { return Cmd{Kind: model.CStop, Thread: t} }
+func stopAll(t model.ThreadID) Cmd   { return Cmd{Kind: model.CStop, Thread: t, Tree: true} }
+func force(t model.ThreadID) Cmd     { return Cmd{Kind: model.CStop, Thread: t, Force: true} }
+func forceAll(t model.ThreadID) Cmd {
+	return Cmd{Kind: model.CStop, Thread: t, Tree: true, Force: true}
+}
+func archive(t model.ThreadID) Cmd { return Cmd{Kind: model.CArchive, Thread: t, Archive: true} }
 
 // Case is a scope the checker explores. It either must pass, or must produce a violation
 // containing Want.
@@ -121,7 +127,7 @@ var Cases = []Case{
 	{Config{Name: "orch-reply-steers", Threads: 2, Children: 1, Deliveries: 1, Steer: true, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// The thread's second agent spawns a child: the child's reply goes back to that agent.
-	{Config{Name: "orch-second-agent-spawns", Threads: 2, Children: 1, Extra: []k.ThreadID{0}, Deliveries: 1,
+	{Config{Name: "orch-second-agent-spawns", Threads: 2, Children: 1, Extra: []model.ThreadID{0}, Deliveries: 1,
 		Script: []Cmd{sendTo(0, 2, 1)}, Spawns: []SpawnCall{{2, 1}}, MaxPending: 1, NaturalEnd: true,
 		CheckProgress: true}, ""},
 	// Stop all and Force stop all reach the tree, even a child that ignores interrupt and
@@ -133,10 +139,10 @@ var Cases = []Case{
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// Two agents in one thread: one has the floor at a time, and each is handed the other's
 	// turns exactly once, in order, also when a crash cuts a message and the check finds it.
-	{Config{Name: "orch-handoff", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 3,
+	{Config{Name: "orch-handoff", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 3,
 		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1,
 		SelfTurns: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-handoff-crash", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 2,
+	{Config{Name: "orch-handoff-crash", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 2,
 		Script: []Cmd{send(0, 1), sendTo(0, 1, 2)}, MaxPending: 2, Crashes: 1, ProcDeaths: 1,
 		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// The tree's ceilings: a spawn past the depth is refused; agents' turns wait while the tree
@@ -150,7 +156,7 @@ var Cases = []Case{
 	// A retried spawn with room for a second child: the key must make it a no-op.
 	{Config{Name: "orch-spawn-retry", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Retries: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	{Config{Name: "orch-handoff-no-history", Threads: 1, Extra: []k.ThreadID{0}, Deliveries: 3,
+	{Config{Name: "orch-handoff-no-history", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 3,
 		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
 		NoHistory: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// A child answers its parent only after its own child's reply arrived and it took it in;

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 // Guards that keep a run from taking the machine. A seeded bug that loops without repeating a
@@ -197,7 +198,7 @@ func (r Result) String() string {
 	return b.String()
 }
 
-func findTurn(s *k.State, id k.TurnID) *k.Turn {
+func findTurn(s *k.State, id model.TurnID) *model.Turn {
 	for i := range s.Turns {
 		if s.Turns[i].ID == id {
 			return &s.Turns[i]
@@ -206,36 +207,36 @@ func findTurn(s *k.State, id k.TurnID) *k.Turn {
 	return nil
 }
 
-func cmdInput(c Cmd, seq int) k.Input {
+func cmdInput(c Cmd, seq int) model.Input {
 	to := c.To
 	if to == 0 {
-		to = k.ParticipantID(c.Thread)
+		to = model.ParticipantID(c.Thread)
 	}
-	return k.Input{Kind: k.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
+	return model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
 		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive}
 }
 
 func cmdName(c Cmd) string {
 	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn", "archive"}[c.Kind]
 	switch {
-	case c.Kind == k.CSend && c.Steer:
+	case c.Kind == model.CSend && c.Steer:
 		name = "steer"
-	case c.Kind == k.CStop && c.Tree && c.Force:
+	case c.Kind == model.CStop && c.Tree && c.Force:
 		name = "forceAll"
-	case c.Kind == k.CStop && c.Tree:
+	case c.Kind == model.CStop && c.Tree:
 		name = "stopAll"
-	case c.Kind == k.CStop && c.Force:
+	case c.Kind == model.CStop && c.Force:
 		name = "force"
 	}
-	if c.Kind == k.CSend {
+	if c.Kind == model.CSend {
 		return name + fmt.Sprintf("(t%d,p%d,d%d)", c.Thread, c.To, c.Delivery)
 	}
 	return name + fmt.Sprintf("(t%d,d%d)", c.Thread, c.Delivery)
 }
 
-func effectName(e k.Effect) string {
+func effectName(e model.Effect) string {
 	name := e.Kind.String()
-	if e.Kind == k.ERelease {
+	if e.Kind == model.ERelease {
 		name += [...]string{"", "(idle)", "(pressure)", "(stale)", "(warm)"}[e.Why]
 	}
 	if e.Steer {
@@ -244,34 +245,34 @@ func effectName(e k.Effect) string {
 	return fmt.Sprintf("%s#%d(slot %d gen %d p%d d%d turn %d)", name, e.ID, e.Slot, e.Gen, e.Part, e.Delivery, e.Turn)
 }
 
-func inputName(in k.Input) string {
+func inputName(in model.Input) string {
 	switch in.Kind {
-	case k.ICommand:
+	case model.ICommand:
 		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{in.Cmd, in.Thread, in.Part, in.Delivery, in.Steer, in.Tree, in.Force, in.Archive}))
-	case k.IEvent:
+	case model.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
 			"TaskStarted", "TaskEnded"}[in.Ev]
 		extra := ""
 		switch {
-		case in.Ev == k.EvProbed:
-			extra = fmt.Sprintf(" taken %v finished %v", in.Probe == k.ProbeTaken, in.Finished)
+		case in.Ev == model.EvProbed:
+			extra = fmt.Sprintf(" taken %v finished %v", in.Probe == model.ProbeTaken, in.Finished)
 		case in.Stale:
 			extra = " stale"
 		}
 		return fmt.Sprintf("%s(effect %d p%d d%d turn %d gen %d%s)", ev, in.Effect, in.Part, in.Delivery, in.Turn, in.Gen, extra)
-	case k.IProcStarted:
+	case model.IProcStarted:
 		return fmt.Sprintf("ProcStarted(slot %d gen %d)", in.Slot, in.Gen)
-	case k.IProcExited:
+	case model.IProcExited:
 		return fmt.Sprintf("ProcExited(slot %d gen %d)", in.Slot, in.Gen)
-	case k.IAgent:
+	case model.IAgent:
 		return fmt.Sprintf("Spawn(p%d key %d gen %d)", in.Part, in.Key, in.Gen)
-	case k.IRecovered:
+	case model.IRecovered:
 		return "Recovered"
-	case k.ITick:
+	case model.ITick:
 		return "Tick"
-	case k.IPressure:
+	case model.IPressure:
 		return "Pressure"
-	case k.IView:
+	case model.IView:
 		return fmt.Sprintf("View(t%d open %v)", in.Thread, in.Open)
 	}
 	return "?"

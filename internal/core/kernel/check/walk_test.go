@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
 )
 
 func TestWalkLarge(t *testing.T) {
@@ -49,24 +50,24 @@ func TestWalkLarge(t *testing.T) {
 
 // The kernel is a pure function: the same inputs give byte-identical states and batches.
 func TestDeterminism(t *testing.T) {
-	inputs := []k.Input{
-		{Kind: k.ICommand, Seq: 1, Cmd: k.CSend, Part: 0, Delivery: 1},
-		{Kind: k.IProcStarted, Slot: 0, Gen: 1},
-		{Kind: k.IEvent, Ev: k.EvOpened, Slot: 0, Gen: 1, Effect: 2},
-		{Kind: k.ICommand, Seq: 2, Cmd: k.CStop, Thread: 0},
-		{Kind: k.IEvent, Ev: k.EvAccepted, Slot: 0, Gen: 1, Effect: 3, Part: 0, Delivery: 1, Turn: 1},
-		{Kind: k.ICommand, Seq: 3, Cmd: k.CStop, Thread: 0, Force: true},
-		{Kind: k.ICommand, Seq: 4, Cmd: k.CSendNow, Delivery: 1},
-		{Kind: k.ITick},
-		{Kind: k.IPressure},
-		{Kind: k.IRecovered},
+	inputs := []model.Input{
+		{Kind: model.ICommand, Seq: 1, Cmd: model.CSend, Part: 0, Delivery: 1},
+		{Kind: model.IProcStarted, Slot: 0, Gen: 1},
+		{Kind: model.IEvent, Ev: model.EvOpened, Slot: 0, Gen: 1, Effect: 2},
+		{Kind: model.ICommand, Seq: 2, Cmd: model.CStop, Thread: 0},
+		{Kind: model.IEvent, Ev: model.EvAccepted, Slot: 0, Gen: 1, Effect: 3, Part: 0, Delivery: 1, Turn: 1},
+		{Kind: model.ICommand, Seq: 3, Cmd: model.CStop, Thread: 0, Force: true},
+		{Kind: model.ICommand, Seq: 4, Cmd: model.CSendNow, Delivery: 1},
+		{Kind: model.ITick},
+		{Kind: model.IPressure},
+		{Kind: model.IRecovered},
 	}
 	run := func() []byte {
 		s := k.New(2, 3, 1, true)
-		var e k.Enc
+		var e model.Enc
 		for _, in := range inputs {
 			e.Batch(s.Step(in))
-			e.State(&s)
+			s.Encode(&e)
 		}
 		return e.B
 	}

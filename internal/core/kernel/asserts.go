@@ -1,10 +1,14 @@
 package kernel
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
 
 // floorAsserts: a Prompt starts a turn in a thread only when no other participant's turn
 // runs there (one turn per thread).
-func (s *State) floorAsserts(e Effect) error {
+func (s *State) floorAsserts(e model.Effect) error {
 	for _, p := range s.Threads[e.Thread].Parts {
 		if p != e.Part && s.Parts[p].Running != 0 {
 			return fmt.Errorf("prompt to p%d while p%d's turn runs in t%d", e.Part, p, e.Thread)
@@ -17,33 +21,33 @@ func (s *State) floorAsserts(e Effect) error {
 // state after the step, and its state's invariants. before is the delivery count before the
 // step. The daemon runs them before every commit (Contained); the checker and a journal
 // replay run the same ones.
-func (s *State) Asserts(before int, b Batch) error {
+func (s *State) Asserts(before int, b model.Batch) error {
 	for _, e := range b.Effects {
 		killing := s.Procs[e.Slot].KillGen == e.Gen
 		stopping := s.Procs[e.Slot].StopGen == e.Gen
 		switch e.Kind {
-		case EKill:
+		case model.EKill:
 			if !killing {
 				return fmt.Errorf("kill issued on slot %d gen %d, which no Force stop named", e.Slot, e.Gen)
 			}
-		case EStop:
+		case model.EStop:
 			if !stopping {
 				return fmt.Errorf("stop issued on slot %d gen %d without StopGen", e.Slot, e.Gen)
 			}
 			for _, p := range s.onSlot(e.Slot) {
-				if o := s.Parts[p]; o.Session != SNone || o.Running != 0 {
+				if o := s.Parts[p]; o.Session != model.SNone || o.Running != 0 {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case EOpen, EPrompt, EProbe:
+		case model.EOpen, model.EPrompt, model.EProbe:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
 			}
-			if th.Hold == HoldFrozen {
+			if th.Hold == model.HoldFrozen {
 				return fmt.Errorf("%v sent for frozen t%d", e.Kind, e.Thread)
 			}
-			if e.Kind != EPrompt {
+			if e.Kind != model.EPrompt {
 				break
 			}
 			if !s.V1Stop && s.held(e.Thread) {
@@ -58,18 +62,18 @@ func (s *State) Asserts(before int, b Batch) error {
 			if err := s.floorAsserts(e); err != nil {
 				return err
 			}
-			if k := s.Deliveries[e.Delivery].Kind; !e.Steer && (k == DBrief || k == DReply) &&
+			if k := s.Deliveries[e.Delivery].Kind; !e.Steer && (k == model.DBrief || k == model.DReply) &&
 				s.MaxRunning > 0 && s.agentLoad(e.Thread) > s.MaxRunning {
 				return fmt.Errorf("prompt to t%d past its tree's MaxRunning", e.Thread)
 			}
 			if !e.Steer && s.overHops(e.Delivery) {
 				return fmt.Errorf("prompt to t%d past the hop limit", e.Thread)
 			}
-		case EInterrupt:
-			if h := s.Threads[e.Thread].Hold; !s.V1Stop && h != HoldStopped && h != HoldFrozen {
+		case model.EInterrupt:
+			if h := s.Threads[e.Thread].Hold; !s.V1Stop && h != model.HoldStopped && h != model.HoldFrozen {
 				return fmt.Errorf("interrupt issued on t%d, which isn't stopped", e.Thread)
 			}
-		case ERelease:
+		case model.ERelease:
 			if err := s.releaseAsserts(e); err != nil {
 				return err
 			}
@@ -78,25 +82,25 @@ func (s *State) Asserts(before int, b Batch) error {
 	for d := before; d < len(s.Deliveries); d++ {
 		dl := s.Deliveries[d]
 		switch dl.Kind {
-		case DReply:
+		case model.DReply:
 			// A reply carries the child's answer, so it may only appear once the child is quiet.
 			ch := s.Threads[dl.From]
-			if ch.Hold == HoldFrozen {
+			if ch.Hold == model.HoldFrozen {
 				break
 			}
 			busy := s.running(dl.From) != 0 || s.checking(dl.From)
 			for _, e := range s.Inflight {
-				busy = busy || (e.Thread == dl.From && (e.Kind == EPrompt || e.Kind == EProbe))
+				busy = busy || (e.Thread == dl.From && (e.Kind == model.EPrompt || e.Kind == model.EProbe))
 			}
 			if len(ch.Queue) > 0 {
 				st := s.Deliveries[ch.Queue[0]].State
-				busy = busy || st == DDispatching || st == DUncertain || ch.Hold == HoldNone
+				busy = busy || st == model.DDispatching || st == model.DUncertain || ch.Hold == model.HoldNone
 			}
 			if busy {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
-		case DContinue:
-			if th := s.Threads[dl.Thread]; th.Hold >= HoldStopped {
+		case model.DContinue:
+			if th := s.Threads[dl.Thread]; th.Hold >= model.HoldStopped {
 				return fmt.Errorf("Continue created on t%d, which is stopped or frozen", dl.Thread)
 			}
 		}
@@ -107,29 +111,29 @@ func (s *State) Asserts(before int, b Batch) error {
 // releaseAsserts checks an automatic release against the state after the step: the session
 // had nothing a release would cut or lose, an idle release only touched an unwatched thread
 // quiet for IdleAfter, and pressure took a watched one only when no unwatched one was idle.
-func (s *State) releaseAsserts(e Effect) error {
+func (s *State) releaseAsserts(e model.Effect) error {
 	pt, th := s.Parts[e.Part], s.Threads[e.Thread]
 	switch e.Why {
-	case WhyPerson:
+	case model.WhyPerson:
 		return nil
-	case WhyStale:
+	case model.WhyStale:
 		if pt.Running != 0 || pt.Tasks != 0 {
 			return fmt.Errorf("stale session of p%d released under a turn or task", e.Part)
 		}
 		return nil
 	}
-	quiet := func(p ParticipantID) bool {
+	quiet := func(p model.ParticipantID) bool {
 		pt := s.Parts[p]
-		return s.Resumable && pt.Running == 0 && len(s.Threads[pt.Thread].Queue) == 0 && pt.Tasks == 0 && pt.Cut == CutNone
+		return s.Resumable && pt.Running == 0 && len(s.Threads[pt.Thread].Queue) == 0 && pt.Tasks == 0 && pt.Cut == model.CutNone
 	}
 	// another reports whether a session the rule should have taken first is warm: open, quiet,
 	// unwatched, and matching better.
-	another := func(better func(o Thread) bool) (ParticipantID, bool) {
+	another := func(better func(o model.Thread) bool) (model.ParticipantID, bool) {
 		for p, o := range s.Parts {
 			ot := s.Threads[o.Thread]
-			if ParticipantID(p) != e.Part && ot.Exists && !ot.Open && o.Session == SLive && ot.Hold != HoldFrozen &&
-				quiet(ParticipantID(p)) && better(ot) {
-				return ParticipantID(p), true
+			if model.ParticipantID(p) != e.Part && ot.Exists && !ot.Open && o.Session == model.SLive && ot.Hold != model.HoldFrozen &&
+				quiet(model.ParticipantID(p)) && better(ot) {
+				return model.ParticipantID(p), true
 			}
 		}
 		return 0, false
@@ -139,19 +143,19 @@ func (s *State) releaseAsserts(e Effect) error {
 			e.Part, pt.Running, th.Queue, pt.Tasks, s.Resumable)
 	}
 	switch e.Why {
-	case WhyIdle:
+	case model.WhyIdle:
 		if th.Open || s.Now-th.LastActive < s.IdleAfter {
 			return fmt.Errorf("idle release of p%d, which a client shows or was active %d ticks ago", e.Part, s.Now-th.LastActive)
 		}
-	case WhyWarm:
+	case model.WhyWarm:
 		if th.Open {
 			return fmt.Errorf("warm set released p%d, which a client shows", e.Part)
 		}
-		if p, ok := another(func(o Thread) bool { return o.LastActive < th.LastActive }); ok {
+		if p, ok := another(func(o model.Thread) bool { return o.LastActive < th.LastActive }); ok {
 			return fmt.Errorf("warm set released p%d before the less recently active p%d", e.Part, p)
 		}
-	case WhyPressure:
-		if p, ok := another(func(Thread) bool { return true }); th.Open && ok {
+	case model.WhyPressure:
+		if p, ok := another(func(model.Thread) bool { return true }); th.Open && ok {
 			return fmt.Errorf("pressure released p%d, which a client shows, while unwatched p%d was idle", e.Part, p)
 		}
 	}
@@ -161,7 +165,7 @@ func (s *State) releaseAsserts(e Effect) error {
 // Invariants are the assertions the kernel can make about its own state, without the world.
 func (s *State) Invariants() error {
 	for i, pt := range s.Parts {
-		p := ParticipantID(i)
+		p := model.ParticipantID(i)
 		running := 0
 		for _, tu := range s.Turns {
 			if tu.Part == p && tu.Running {
@@ -178,22 +182,22 @@ func (s *State) Invariants() error {
 			return fmt.Errorf("p%d names turn %d, which is not running", p, pt.Running)
 		}
 		for _, st := range []struct {
-			s SState
-			e EKind
-		}{{SOpening, EOpen}, {SClosing, ERelease}} {
-			if pt.Session == st.s && !s.hasInflight(func(e Effect) bool { return e.Kind == st.e && e.Part == p }) {
+			s model.SState
+			e model.EKind
+		}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}} {
+			if pt.Session == st.s && !s.hasInflight(func(e model.Effect) bool { return e.Kind == st.e && e.Part == p }) {
 				return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
 			}
 		}
 		h := s.head(pt.Thread)
-		uncertain := h != 0 && s.Deliveries[h].State == DUncertain && s.Deliveries[h].To == p
-		if (pt.Cut == CutMessage || pt.Cut == CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != HoldFrozen {
+		uncertain := h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
+		if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != model.HoldFrozen {
 			return fmt.Errorf("p%d: cut %d with no message of its on its way in to check", p, pt.Cut)
 		}
 	}
 	for i, th := range s.Threads {
-		t := ThreadID(i)
-		seen := map[DeliveryID]bool{}
+		t := model.ThreadID(i)
+		seen := map[model.DeliveryID]bool{}
 		for i, d := range th.Queue {
 			dl := s.Deliveries[d]
 			if seen[d] || dl.Thread != t || s.Parts[dl.To].Thread != t {
@@ -201,8 +205,8 @@ func (s *State) Invariants() error {
 			}
 			seen[d] = true
 			switch dl.State {
-			case DQueued:
-			case DDispatching, DUncertain:
+			case model.DQueued:
+			case model.DDispatching, model.DUncertain:
 				if i != 0 {
 					return fmt.Errorf("thread %d: d%d is %d but not at the head", t, d, dl.State)
 				}
@@ -210,25 +214,25 @@ func (s *State) Invariants() error {
 				return fmt.Errorf("thread %d: d%d in queue with state %d", t, d, dl.State)
 			}
 		}
-		if h := s.head(t); h != 0 && th.Hold != HoldFrozen {
-			if dl := s.Deliveries[h]; dl.State == DUncertain && s.Parts[dl.To].Cut == CutNone {
+		if h := s.head(t); h != 0 && th.Hold != model.HoldFrozen {
+			if dl := s.Deliveries[h]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
 				return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, h)
 			}
 		}
 		for d := 1; d < len(s.Deliveries); d++ {
 			dl := s.Deliveries[d]
-			open := dl.State == DQueued || dl.State == DDispatching || dl.State == DUncertain
-			if dl.Thread == t && open && !seen[DeliveryID(d)] {
+			open := dl.State == model.DQueued || dl.State == model.DDispatching || dl.State == model.DUncertain
+			if dl.Thread == t && open && !seen[model.DeliveryID(d)] {
 				return fmt.Errorf("thread %d: open d%d missing from queue", t, d)
 			}
 		}
 	}
 	for d := 1; d < len(s.Deliveries); d++ {
 		dl := s.Deliveries[d]
-		if (dl.State == DHeld) != (dl.Held != HeldNo) {
+		if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
 			return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)
 		}
-		if dl.State == DAccepted && dl.Turn != 0 {
+		if dl.State == model.DAccepted && dl.Turn != 0 {
 			found := false
 			for _, tu := range s.Turns {
 				found = found || (tu.ID == dl.Turn && tu.Part == dl.To)
@@ -239,7 +243,7 @@ func (s *State) Invariants() error {
 		}
 		dispatching := 0
 		for _, e := range s.Inflight {
-			if e.Kind == EPrompt && e.Delivery == DeliveryID(d) {
+			if e.Kind == model.EPrompt && e.Delivery == model.DeliveryID(d) {
 				dispatching++
 			}
 		}
@@ -247,16 +251,16 @@ func (s *State) Invariants() error {
 			return fmt.Errorf("d%d has %d prompts in flight", d, dispatching)
 		}
 	}
-	keys, children := map[int]bool{}, map[ThreadID]bool{}
+	keys, children := map[int]bool{}, map[model.ThreadID]bool{}
 	for _, sp := range s.Spawns {
 		if keys[sp.Key] || children[sp.Child] {
 			return fmt.Errorf("spawn key %d: more than one child, or a child spawned twice (%v)", sp.Key, s.Spawns)
 		}
 		keys[sp.Key], children[sp.Child] = true, true
 	}
-	replies := map[ThreadID]int{}
+	replies := map[model.ThreadID]int{}
 	for _, dl := range s.Deliveries {
-		if dl.Kind == DReply {
+		if dl.Kind == model.DReply {
 			replies[dl.From]++
 			if replies[dl.From] > 1 {
 				return fmt.Errorf("t%d replied %d times", dl.From, replies[dl.From])
