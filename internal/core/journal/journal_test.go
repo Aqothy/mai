@@ -1,9 +1,11 @@
 package journal
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"runtime/debug"
+	"slices"
 	"testing"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
@@ -21,15 +23,10 @@ func TestMain(m *testing.M) {
 // self-checks, and that no command is acknowledged as applied twice. None needs the world.
 func kernelChecks() Check {
 	acked := map[[2]int]int{}
-	before := -1
 	return func(s *k.State, in model.Input, b model.Batch) error {
-		if before < 0 || in.Kind == model.IRecovered {
-			before = len(s.Deliveries)
-		}
-		if err := s.Asserts(before, b); err != nil {
+		if err := s.Asserts(b); err != nil {
 			return err
 		}
-		before = len(s.Deliveries)
 		for _, r := range b.Replies {
 			if r.Result == model.ROK {
 				acked[[2]int{r.Client, r.Seq}]++
@@ -94,4 +91,42 @@ func TestJournalAcrossCrash(t *testing.T) {
 	}
 	t.Logf("two runs, %d + %d inputs, %d bytes; the replay reaches the same state",
 		len(segs[0].Inputs), len(segs[1].Inputs), len(Encode(segs)))
+}
+
+// TestRedacted checks that a journal file holds no content, and that its replay makes the same
+// decisions as the run it records: the same effects, and texts that match where the run's did.
+func TestRedacted(t *testing.T) {
+	s := k.New(1, 1, 1, false)
+	ins := []model.Input{
+		{Kind: model.ICommand, Seq: 1, Cmd: model.CConfig, Part: 0, Text: "secret-model"},
+		{Kind: model.ICommand, Seq: 2, Cmd: model.CSend, Part: 0, Delivery: 1},
+		{Kind: model.IProcStarted, Slot: 0, Gen: 1},
+		{Kind: model.IEvent, Ev: model.EvOpened, Slot: 0, Gen: 1, Part: 0, Effect: 2, Text: "secret-model"},
+		{Kind: model.IEvent, Ev: model.EvItem, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret-fields"},
+		{Kind: model.IEvent, Ev: model.EvAppend, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret answer"},
+	}
+	segs := []Segment{{Snapshot: s.Clone(), Inputs: ins}}
+	file := Encode(segs)
+	if bytes.Contains(file, []byte("secret")) {
+		t.Fatalf("the journal file holds content: %q", file)
+	}
+	got, err := Decode(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var effects [2][]model.EKind
+	for i, seg := range [][]model.Input{ins, got[0].Inputs} {
+		r := s.Clone()
+		for _, in := range seg {
+			for _, e := range r.Step(in).Effects {
+				effects[i] = append(effects[i], e.Kind)
+			}
+		}
+		if pt := r.Parts[0]; pt.Configuring || pt.Config != pt.Applied || r.Items[1].Len != len("secret answer") {
+			t.Fatalf("replay %d: participant %+v, item length %d", i, pt, r.Items[1].Len)
+		}
+	}
+	if !slices.Equal(effects[0], effects[1]) {
+		t.Fatalf("effects %v, replayed %v", effects[0], effects[1])
+	}
 }

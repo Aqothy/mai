@@ -13,10 +13,10 @@ import (
 // everything else carries on. A failure that changed no thread is returned with an empty
 // batch: the daemon then stops, and its restart is the cure (a process-level step doesn't
 // recur after one).
-func (s *State) Contained(in model.Input, check func(s *State, before int, b model.Batch) error) (model.Batch, error) {
+func (s *State) Contained(in model.Input, check func(s *State, b model.Batch) error) (model.Batch, error) {
 	b, changed, err := s.try(in)
 	if err == nil {
-		err = check(s, s.undo.deliveries.n, b)
+		err = check(s, b)
 	}
 	if err == nil {
 		return b, nil

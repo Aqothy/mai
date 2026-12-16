@@ -12,7 +12,7 @@ func do(t *testing.T, s *State, in model.Input) model.Result {
 	t.Helper()
 	in.Kind, in.Seq = model.ICommand, s.Clients[0].LastSeq+1
 	b := s.Step(in)
-	if err := s.Asserts(s.undo.deliveries.n, b); err != nil {
+	if err := s.Asserts(b); err != nil {
 		t.Fatal(err)
 	}
 	return b.Replies[0].Result

@@ -13,7 +13,7 @@ import (
 func busy(tb testing.TB, n int) State {
 	s := New(n, n+1, 1, true)
 	check := func(b model.Batch) model.Batch {
-		if err := s.Asserts(s.undo.deliveries.n, b); err != nil {
+		if err := s.Asserts(b); err != nil {
 			tb.Fatal(err)
 		}
 		return b
@@ -50,7 +50,7 @@ func delta() model.Input {
 }
 
 func contained(s *State, in model.Input) error {
-	_, err := s.Contained(in, func(s *State, before int, b model.Batch) error { return s.Asserts(before, b) })
+	_, err := s.Contained(in, (*State).Asserts)
 	return err
 }
 

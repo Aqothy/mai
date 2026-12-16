@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
+	"strings"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -132,10 +134,11 @@ func Minimize(segs []Segment, newCheck func() Check) []Segment {
 // takes the snapshot from its store: the rows the run recovered, referenced, not copied.
 const magic = "maid-journal 1\n"
 
+// Encode writes the segments redacted.
 func Encode(segs []Segment) []byte {
 	var b bytes.Buffer
 	b.WriteString(magic)
-	for _, seg := range segs {
+	for _, seg := range Redact(segs) {
 		snap, _ := json.Marshal(seg.Snapshot)
 		b.Write(snap)
 		b.WriteByte('\n')
@@ -258,4 +261,100 @@ func (d *decoder) input() model.Input {
 	in.Request = model.RequestID(d.i())
 	in.ReqKind = model.ReqKind(d.u())
 	return in
+}
+
+// Redact replaces the segments' content with stand-ins that keep what the kernel reads of it:
+// whether a text is empty, which texts are equal, and how long an appended text is. So a
+// redacted journal replays to the same decisions, and holds nothing a person typed or an agent
+// wrote.
+func Redact(segs []Segment) []Segment {
+	out := make([]Segment, len(segs))
+	for i, seg := range segs {
+		s := seg.Snapshot.Clone()
+		for t := range s.Threads {
+			standIn(&s.Threads[t].Title)
+		}
+		for p := range s.Parts {
+			standIn(&s.Parts[p].Config)
+			standIn(&s.Parts[p].Applied)
+		}
+		for j := range s.Items {
+			it := &s.Items[j]
+			standIn(&it.Fields)
+			it.Segs = []string{strings.Repeat(".", it.Len)}
+		}
+		for r := range s.Requests {
+			standIn(&s.Requests[r].Answer)
+		}
+		for o := range s.Ops {
+			standIn(&s.Ops[o].Key)
+		}
+		for j := range s.Projects {
+			standIn(&s.Projects[j].Name)
+			standIn(&s.Projects[j].Path)
+		}
+		for j := range s.Instances {
+			standIn(&s.Instances[j].Settings)
+		}
+		ins := slices.Clone(seg.Inputs)
+		for j := range ins {
+			if in := &ins[j]; in.Kind == model.IEvent && in.Ev == model.EvAppend {
+				in.Text = strings.Repeat(".", len(in.Text))
+			} else {
+				standIn(&in.Text)
+				standIn(&in.Path)
+			}
+		}
+		out[i] = Segment{s, ins}
+	}
+	return out
+}
+
+func standIn(s *string) {
+	if *s != "" {
+		h := fnv.New64a()
+		h.Write([]byte(*s))
+		*s = fmt.Sprintf("#%016x", h.Sum64())
+	}
+}
+
+// Report is the bug report file a freeze writes: the run's journal up to and including the
+// input whose step failed, the check it failed and the threads it froze. Replaying the journal
+// with the kernel's self-checks fails at its last input.
+type Report struct {
+	Check   string
+	Frozen  []model.ThreadID
+	Journal []Segment
+}
+
+const reportMagic = "maid-bug 1\n"
+
+// Encode writes the report with its journal redacted. The check's message names rows by ID and
+// state only, so it holds no content either.
+func (r Report) Encode() []byte {
+	head, _ := json.Marshal(struct {
+		Check  string
+		Frozen []model.ThreadID
+	}{r.Check, r.Frozen})
+	b := append([]byte(reportMagic), head...)
+	b = append(b, '\n')
+	return append(b, Encode(r.Journal)...)
+}
+
+func DecodeReport(data []byte) (Report, error) {
+	var r Report
+	if !bytes.HasPrefix(data, []byte(reportMagic)) {
+		return r, errors.New("not a bug report")
+	}
+	data = data[len(reportMagic):]
+	nl := bytes.IndexByte(data, '\n')
+	if nl < 0 {
+		return r, errors.New("truncated bug report")
+	}
+	if err := json.Unmarshal(data[:nl], &r); err != nil {
+		return r, err
+	}
+	var err error
+	r.Journal, err = Decode(data[nl+1:])
+	return r, err
 }

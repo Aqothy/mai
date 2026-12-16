@@ -5,6 +5,7 @@ package journal
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ import (
 func TestReproduceSeededBugs(t *testing.T) {
 	defer func() { k.Mutation = "" }()
 	var rows []string
-	caught := 0
+	caught, reports := 0, 0
 	for _, m := range check.Mutants {
 		cfg := check.CaseByName(m.Config)
 		cfg.Journal = true
@@ -32,7 +33,7 @@ func TestReproduceSeededBugs(t *testing.T) {
 		recorded := fromChecker(res.Journal)
 		file := Encode(recorded)
 		segs, err := Decode(file)
-		if err != nil || !reflect.DeepEqual(segs, recorded) {
+		if err != nil || !reflect.DeepEqual(segs, Redact(recorded)) {
 			t.Fatalf("%s: the journal didn't survive its file format: %v", m.Mutation, err)
 		}
 		if !reflect.DeepEqual(Fingerprints(segs), Fingerprints(segs)) {
@@ -52,6 +53,9 @@ func TestReproduceSeededBugs(t *testing.T) {
 			continue
 		}
 		caught++
+		if how == "" && reported(t, m.Mutation, segs) {
+			reports++
+		}
 		min := Minimize(segs, newCheck)
 		if Replay(min, newCheck()) == nil {
 			t.Fatalf("%s: the minimized journal no longer fails", m.Mutation)
@@ -64,8 +68,11 @@ func TestReproduceSeededBugs(t *testing.T) {
 			m.Mutation, inputs(segs), len(file), v, how, inputs(min)))
 	}
 	k.Mutation = ""
-	t.Logf("replayed from the journal: %d of %d seeded bugs\n| bug | inputs | file | replay |\n|---|---|---|---|\n%s",
-		caught, len(check.Mutants), strings.Join(rows, "\n"))
+	if reports == 0 {
+		t.Fatal("no seeded bug wrote a bug report")
+	}
+	t.Logf("replayed from the journal: %d of %d seeded bugs, %d from the bug report a freeze writes\n| bug | inputs | file | replay |\n|---|---|---|---|\n%s",
+		caught, len(check.Mutants), reports, strings.Join(rows, "\n"))
 }
 
 // symptom is what a maintainer writes from a bug report ("my message reached the agent
@@ -93,4 +100,34 @@ func inputs(segs []Segment) int {
 		n += len(s.Inputs)
 	}
 	return n
+}
+
+// reported runs the journal as the daemon does, each step contained by its self-checks, and
+// checks that the bug report the first failure writes replays to that failure, at its last
+// input. It reports whether a step failed.
+func reported(t *testing.T, bug string, segs []Segment) bool {
+	t.Helper()
+	for si, seg := range segs {
+		s := seg.Snapshot.Clone()
+		for i, in := range seg.Inputs {
+			fb, err := s.Contained(in, (*k.State).Asserts)
+			if err == nil {
+				continue
+			}
+			r := Report{Check: err.Error(), Journal: append(slices.Clone(segs[:si]), Segment{seg.Snapshot, seg.Inputs[:i+1]})}
+			for _, c := range fb.Changes {
+				if c.Row == model.RowThread && s.Threads[c.Key].Hold == model.HoldFrozen {
+					r.Frozen = append(r.Frozen, model.ThreadID(c.Key))
+				}
+			}
+			got, derr := DecodeReport(r.Encode())
+			v := Replay(got.Journal, func(s *k.State, _ model.Input, b model.Batch) error { return s.Asserts(b) })
+			last := got.Journal[len(got.Journal)-1]
+			if derr != nil || got.Check != r.Check || v == nil || v.Segment != len(got.Journal)-1 || v.Step != len(last.Inputs)-1 {
+				t.Fatalf("%s: the bug report (%v) doesn't replay to its failure %q at its last input: %v", bug, derr, r.Check, v)
+			}
+			return true
+		}
+	}
+	return false
 }

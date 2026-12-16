@@ -820,7 +820,7 @@ func step(c *Config, m *Node, in model.Input) (err error) {
 	if err := checkChanges(&u, &m.K, b); err != nil {
 		return fmt.Errorf("after %s: %v", inputName(in), err)
 	}
-	if err := m.K.Asserts(pre.deliveries, b); err != nil {
+	if err := m.K.Asserts(b); err != nil {
 		return err
 	}
 	if err := m.K.Invariants(); err != nil {

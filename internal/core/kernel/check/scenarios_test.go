@@ -216,7 +216,7 @@ func TestContainedFreezesOnlyTouchedThreads(t *testing.T) {
 	s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
 	s.Step(model.Input{Kind: model.IProcStarted, Slot: 1, Gen: 1})
 	before := s.Clone()
-	failOn1 := func(s *k.State, _ int, _ model.Batch) error {
+	failOn1 := func(s *k.State, _ model.Batch) error {
 		if len(s.Threads[1].Queue) > 1 {
 			return errors.New("seeded self-check failure")
 		}

@@ -19,10 +19,9 @@ func (s *State) floorAsserts(e model.Effect) error {
 }
 
 // Asserts are the kernel's self-checks on one step: what it issued and created, given the
-// state after the step, and its state's invariants. before is the delivery count before the
-// step. The daemon runs them before every commit (Contained); the checker and a journal
+// state after the step, and its state's invariants. The daemon runs them before every commit (Contained); the checker and a journal
 // replay run the same ones.
-func (s *State) Asserts(before int, b model.Batch) error {
+func (s *State) Asserts(b model.Batch) error {
 	for _, e := range b.Effects {
 		killing := s.Procs[e.Slot].KillGen == e.Gen
 		stopping := s.Procs[e.Slot].StopGen == e.Gen
@@ -50,7 +49,7 @@ func (s *State) Asserts(before int, b model.Batch) error {
 			}
 			if e.Kind == model.ERespond {
 				if rq := s.Requests[e.Request]; rq.State != model.ReqAnswering || rq.Answer == "" {
-					return fmt.Errorf("request %d answered in state %d with answer %q", e.Request, rq.State, rq.Answer)
+					return fmt.Errorf("request %d answered in state %d, empty answer %v", e.Request, rq.State, rq.Answer == "")
 				}
 			}
 			if e.Kind != model.EPrompt {
@@ -85,7 +84,7 @@ func (s *State) Asserts(before int, b model.Batch) error {
 			}
 		}
 	}
-	for d := before; d < len(s.Deliveries); d++ {
+	for d := s.undo.deliveries.n; d < len(s.Deliveries); d++ {
 		dl := s.Deliveries[d]
 		switch dl.Kind {
 		case model.DReply:
