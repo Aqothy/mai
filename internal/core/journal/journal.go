@@ -1,0 +1,234 @@
+// Package journal is the repro journal. The kernel is
+// deterministic, so its inputs are a complete record of what it did. A run of the daemon is a
+// segment, with two parts:
+//
+//   - The state the run started from: the recovered state.
+//   - Every input the kernel stepped, in order.
+//
+// Replaying a segment reproduces every state and every effect exactly, on any machine. That
+// includes assertions written after the bug was reported: the replay finds the first step
+// that breaks them, and Minimize shrinks the inputs to a small case that still does.
+//
+// Inputs carry IDs, kinds and offsets, never content: no prompt text and no tool output. The
+// real daemon's inputs refer to content by its row and hash in the store. So the journal can
+// be on by default and stay local without holding anything a person typed. Exporting it for a
+// bug report is an explicit act, and the person sees the file.
+package journal
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+
+	k "github.com/Aqothy/maiD/internal/core/kernel"
+)
+
+// Segment is one daemon run.
+type Segment struct {
+	Snapshot k.State
+	Inputs   []k.Input
+}
+
+// Check is an assertion over one step: the state after it, the input and what it produced.
+// It may keep memory across steps (a closure), as an assertion about a sequence does.
+type Check func(s *k.State, in k.Input, b k.Batch) error
+
+// Violation says where a replay first broke a check.
+type Violation struct {
+	Segment, Step int
+	Err           error
+}
+
+func (v *Violation) Error() string {
+	return fmt.Sprintf("segment %d, step %d: %v", v.Segment, v.Step, v.Err)
+}
+
+// Replay steps every segment from its snapshot and returns the first violation, or nil. A
+// kernel panic is a violation too: it is the kernel's own fail-stop assertion.
+func Replay(segs []Segment, check Check) (v *Violation) {
+	for si, seg := range segs {
+		s := seg.Snapshot.Clone()
+		for i, in := range seg.Inputs {
+			err := step(&s, in, check)
+			if err != nil {
+				return &Violation{si, i, err}
+			}
+		}
+	}
+	return nil
+}
+
+func step(s *k.State, in k.Input, check Check) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("kernel panic: %v", r)
+		}
+	}()
+	b := s.Step(in)
+	return check(s, in, b)
+}
+
+// Fingerprints replays the segments and hashes the canonical state after every step. Two
+// replays must agree, or the kernel isn't deterministic: it read a clock, a random number or
+// a map's iteration order. The daemon writes a fingerprint at each segment's end, so a replay
+// on another machine can show it reached the same state.
+// A kernel panic ends the list, so replays that both stop at the same failed assertion agree.
+func Fingerprints(segs []Segment) []uint64 {
+	var out []uint64
+	for _, seg := range segs {
+		s := seg.Snapshot.Clone()
+		for _, in := range seg.Inputs {
+			if step(&s, in, func(*k.State, k.Input, k.Batch) error { return nil }) != nil {
+				return out
+			}
+			var e k.Enc
+			e.State(&s)
+			h := fnv.New64a()
+			h.Write(e.B)
+			out = append(out, h.Sum64())
+		}
+	}
+	return out
+}
+
+// Minimize shrinks the last segment's inputs to a subsequence that still breaks the check,
+// by delta debugging (Zeller and Hildebrandt, "Simplifying and Isolating Failure-Inducing
+// Input", IEEE TSE 2002). Earlier segments only build the state the last one starts from, so
+// they are kept. The result is 1-minimal: removing any one input makes the failure go away.
+func Minimize(segs []Segment, newCheck func() Check) []Segment {
+	last := len(segs) - 1
+	fails := func(in []k.Input) bool {
+		try := append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
+		return Replay(try, newCheck()) != nil
+	}
+	in := append([]k.Input(nil), segs[last].Inputs...)
+	for n := 2; len(in) >= 2; {
+		chunk := (len(in) + n - 1) / n
+		reduced := false
+		for start := 0; start < len(in); start += chunk {
+			// Try the complement of one chunk.
+			rest := append(append([]k.Input(nil), in[:start]...), in[min(start+chunk, len(in)):]...)
+			if fails(rest) {
+				in, n, reduced = rest, max(n-1, 2), true
+				break
+			}
+		}
+		if !reduced {
+			if n >= len(in) {
+				break
+			}
+			n = min(n*2, len(in))
+		}
+	}
+	return append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
+}
+
+// The file format: a magic line, then per segment the snapshot as one JSON line, the input
+// count and the inputs as varints, in the order kernel.Enc.Input writes them. A real daemon
+// takes the snapshot from its store: the rows the run recovered, referenced, not copied.
+const magic = "maid-journal 1\n"
+
+func Encode(segs []Segment) []byte {
+	var b bytes.Buffer
+	b.WriteString(magic)
+	for _, seg := range segs {
+		snap, _ := json.Marshal(seg.Snapshot)
+		b.Write(snap)
+		b.WriteByte('\n')
+		var e k.Enc
+		e.I(len(seg.Inputs))
+		for _, in := range seg.Inputs {
+			e.Input(in)
+		}
+		b.Write(binary.AppendUvarint(nil, uint64(len(e.B))))
+		b.Write(e.B)
+	}
+	return b.Bytes()
+}
+
+func Decode(data []byte) ([]Segment, error) {
+	if !bytes.HasPrefix(data, []byte(magic)) {
+		return nil, errors.New("not a journal")
+	}
+	data = data[len(magic):]
+	var segs []Segment
+	for len(data) > 0 {
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			return nil, errors.New("truncated snapshot")
+		}
+		var seg Segment
+		if err := json.Unmarshal(data[:nl], &seg.Snapshot); err != nil {
+			return nil, err
+		}
+		data = data[nl+1:]
+		size, n := binary.Uvarint(data)
+		if n <= 0 || uint64(len(data)-n) < size {
+			return nil, errors.New("truncated inputs")
+		}
+		d := decoder{b: data[n : n+int(size)]}
+		data = data[n+int(size):]
+		count := d.i()
+		for range count {
+			seg.Inputs = append(seg.Inputs, d.input())
+		}
+		if d.err != nil {
+			return nil, d.err
+		}
+		segs = append(segs, seg)
+	}
+	return segs, nil
+}
+
+type decoder struct {
+	b   []byte
+	err error
+}
+
+func (d *decoder) i() int {
+	v, n := binary.Varint(d.b)
+	if n <= 0 {
+		d.err = errors.New("bad varint")
+		return 0
+	}
+	d.b = d.b[n:]
+	return int(v)
+}
+
+func (d *decoder) u() uint8 {
+	if len(d.b) == 0 {
+		d.err = errors.New("short input")
+		return 0
+	}
+	v := d.b[0]
+	d.b = d.b[1:]
+	return v
+}
+
+// input reads the fields in kernel.Enc.Input's order.
+func (d *decoder) input() k.Input {
+	var in k.Input
+	in.Kind = k.IKind(d.u())
+	in.Client = d.i()
+	in.Seq = d.i()
+	in.Cmd = k.CKind(d.u())
+	in.Thread = k.ThreadID(d.i())
+	in.Delivery = k.DeliveryID(d.i())
+	in.Slot = d.i()
+	in.Gen = k.Gen(d.i())
+	in.Ev = k.EvKind(d.u())
+	in.Effect = k.EffectID(d.i())
+	in.Turn = k.TurnID(d.i())
+	in.Probe = k.Probe(d.u())
+	in.Finished = d.u() != 0
+	in.Stale = d.u() != 0
+	in.Key = d.i()
+	in.Open = d.u() != 0
+	in.Steer = d.u() != 0
+	in.Tree = d.u() != 0
+	in.Force = d.u() != 0
+	return in
+}

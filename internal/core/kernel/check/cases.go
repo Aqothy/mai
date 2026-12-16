@@ -1,0 +1,230 @@
+package check
+
+import k "github.com/Aqothy/maiD/internal/core/kernel"
+
+func send(t k.ThreadID, d k.DeliveryID) Cmd { return Cmd{Kind: k.CSend, Thread: t, Delivery: d} }
+func steer(t k.ThreadID, d k.DeliveryID) Cmd {
+	return Cmd{Kind: k.CSend, Thread: t, Delivery: d, Steer: true}
+}
+func sendNow(d k.DeliveryID) Cmd { return Cmd{Kind: k.CSendNow, Delivery: d} }
+func stop(t k.ThreadID) Cmd      { return Cmd{Kind: k.CStop, Thread: t} }
+func stopAll(t k.ThreadID) Cmd   { return Cmd{Kind: k.CStop, Thread: t, Tree: true} }
+func force(t k.ThreadID) Cmd     { return Cmd{Kind: k.CStop, Thread: t, Force: true} }
+func forceAll(t k.ThreadID) Cmd  { return Cmd{Kind: k.CStop, Thread: t, Tree: true, Force: true} }
+
+// Case is a scope the checker explores. It either must pass, or must produce a violation
+// containing Want.
+type Case struct {
+	Cfg  Config
+	Want string
+}
+
+// Cases are the checker's scopes, shared with the journal replay's tests.
+var Cases = []Case{
+	// Today's Stop rule, same world: the checker finds the lost Stop.
+	{Config{Name: "v1-lost-stop", V1Stop: true, Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
+		MaxPending: 1}, "stopped but a turn still runs"},
+	{Config{Name: "v2-stop", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
+		MaxPending: 2}, ""},
+	// An agent that ignores interrupt and nobody presses Force stop: Stop waits for the
+	// provider, so the stopped turn keeps running. This is the design, not a bug.
+	{Config{Name: "v2-stop-hung-no-force (Stop waits for the agent)", Threads: 1, Deliveries: 1,
+		Script: []Cmd{send(0, 1), stop(0)}, MaxPending: 2, Hangs: 1}, "stopped but a turn still runs"},
+	// An agent that ignores interrupt: Force stop kills its own process.
+	{Config{Name: "v2-stop-hung-agent", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), stop(0), force(0)},
+		MaxPending: 2, Hangs: 1, SelfTurns: 1}, ""},
+	// Stop holds what was queued: a message sent after it goes at once, and the held one only
+	// when the person sends it now.
+	{Config{Name: "v2-stop-holds-queue", Threads: 1, Deliveries: 3, Script: []Cmd{send(0, 1), send(0, 2), stop(0), send(0, 3)},
+		MaxPending: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A person's message after a Stop continues the thread.
+	{Config{Name: "v2-send-continues", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), stop(0), send(0, 2)},
+		MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Shared process: the kill happens at once; the other thread's work is cut, and maiD
+	// continues it by itself.
+	{Config{Name: "v2-shared-stop-hung", Threads: 2, Deliveries: 2, Shared: true,
+		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0)}, MaxPending: 1, Hangs: 1, NaturalEnd: true}, ""},
+	// Shared process and two hung agents, only one stopped: Force stop on it ends the
+	// process, so both turns end.
+	{Config{Name: "v2-shared-force-covers-process", Threads: 2, Deliveries: 2, Shared: true,
+		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0)}, MaxPending: 1, Hangs: 2, NaturalEnd: true}, ""},
+	// The crash rule: a process that dies under a turn is checked against the agent's record;
+	// unfinished work is continued once by maiD, and then the queue goes on.
+	{Config{Name: "v2-crash-auto-continue", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2)},
+		MaxPending: 1, ProcDeaths: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Cut again before the continued work finished: the thread waits for its person.
+	{Config{Name: "v2-crash-cut-twice", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 1, ProcDeaths: 2, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Crashes, process deaths, retried commands, group commit: exactly once, and progress.
+	{Config{Name: "v2-crash-exactly-once", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2)},
+		MaxPending: 2, Crashes: 1, ProcDeaths: 1, Retries: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "v2-crash-twice", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 2, Crashes: 2, ProcDeaths: 1, Retries: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// The check is cut by a second death: the kernel stops trying and holds the message as
+	// "may not have arrived", instead of starting the agent again and again.
+	{Config{Name: "v2-check-cut", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 1, ProcDeaths: 2, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A stopped thread whose process dies: nothing is continued.
+	{Config{Name: "v2-stop-then-crash", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
+		MaxPending: 1, ProcDeaths: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A cut older than ContinueWithin waits for the person.
+	{Config{Name: "v2-continue-stale", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 1, ProcDeaths: 1, Ticks: 1, ContinueWithin: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// An agent that can't show its history: a cut can't be checked, so the person decides,
+	// and a resend happens only when they send the message again.
+	{Config{Name: "v2-no-history", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2)},
+		MaxPending: 2, Crashes: 1, ProcDeaths: 1, Persons: 2, NoHistory: true, NaturalEnd: true, CheckProgress: true}, ""},
+	// Everything at once on a shared process.
+	{Config{Name: "v2-shared-everything", Threads: 2, Deliveries: 2, Shared: true,
+		Script: []Cmd{send(0, 1), send(1, 2), stop(1)}, MaxPending: 1, Crashes: 1, ProcDeaths: 1, SelfTurns: 1,
+		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "v2-shared-retries-hang", Threads: 2, Deliveries: 2, Shared: true,
+		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0)}, MaxPending: 2, Crashes: 1, Hangs: 1, Retries: 1,
+		NaturalEnd: true}, ""},
+	// A provider that starts turns by itself and dies: late events of the dead process
+	// must not touch the new one.
+	{Config{Name: "v2-selfturn-death", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 2, ProcDeaths: 1, SelfTurns: 2, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Steering: a message joins the running turn, or starts the next one if that turn ended
+	// first; a cut while it is on its way in is checked like any message.
+	{Config{Name: "v2-steer", Threads: 1, Deliveries: 2, Steer: true, Script: []Cmd{send(0, 1), steer(0, 2)},
+		MaxPending: 1, ProcDeaths: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A message typed right after Stop never joins the turn being stopped.
+	{Config{Name: "v2-steer-stopping", Threads: 1, Deliveries: 2, Steer: true, Script: []Cmd{send(0, 1), stop(0), steer(0, 2)},
+		MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Send now turns a queued message into a steer.
+	{Config{Name: "v2-send-now-queued", Threads: 1, Deliveries: 2, Steer: true, Script: []Cmd{send(0, 1), send(0, 2), sendNow(2)},
+		MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A turn runs on the open session outside maiD: the next send reopens it first.
+	{Config{Name: "v2-stale-session", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2)},
+		MaxPending: 1, Outside: 1, Tasks: 1, NaturalEnd: true, CheckProgress: true, MaxStates: 2_000_000}, ""},
+	// A provider whose process exits whenever a session opens: one attempt, then the person.
+	{Config{Name: "v2-open-dies", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 1, DiesOnOpen: true, Persons: 1, NaturalEnd: true, CheckProgress: true, MaxStates: 100_000}, ""},
+	// Orchestration. An agent spawns a child (retrying the call); the child replies once it
+	// settles; a daemon crash, or a process death, anywhere. Both at once with the retry is
+	// over 20M states since the crash rule continues cut work; each pair is checked here.
+	{Config{Name: "orch-spawn-reply", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, Crashes: 1, Retries: 1, Persons: 1,
+		NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-spawn-reply-death", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, ProcDeaths: 1, Retries: 1, Persons: 1,
+		NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-spawn-reply-crash-death", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 2, Crashes: 1, ProcDeaths: 1, Persons: 1,
+		NaturalEnd: true, CheckProgress: true}, ""},
+	// A child's reply joins its parent's running turn where the agent can steer.
+	{Config{Name: "orch-reply-steers", Threads: 2, Children: 1, Deliveries: 1, Steer: true, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Stop all and Force stop all reach the tree, even a child that ignores interrupt and
+	// release.
+	{Config{Name: "orch-tree-stop-hung", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stopAll(0), forceAll(0)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Hangs: 1}, ""},
+	// Stop on the parent leaves the child running; its reply waits for the parent's person.
+	{Config{Name: "orch-stop-parent-only", Threads: 2, Children: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Two agents in one chat: one has the floor at a time, and each is handed the other's
+	// turns exactly once, in order, also when a crash cuts a message and the check finds it.
+	{Config{Name: "orch-handoff", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 3,
+		Script: []Cmd{send(0, 1), send(1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1,
+		SelfTurns: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-handoff-crash", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 2,
+		Script: []Cmd{send(0, 1), send(1, 2)}, MaxPending: 2, Crashes: 1, ProcDeaths: 1,
+		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A retried spawn with room for a second child: the key must make it a no-op.
+	{Config{Name: "orch-spawn-retry", Threads: 3, Children: 2, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Retries: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	{Config{Name: "orch-handoff-no-history", Threads: 2, ChatOf: []int{0, 0}, Deliveries: 3,
+		Script: []Cmd{send(0, 1), send(1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
+		NoHistory: true, NaturalEnd: true, CheckProgress: true}, ""},
+	// Stop, Force stop, then a new message while the kill is pending: the kill still ends the
+	// hung process, the message goes to the next one, and nothing is continued.
+	{Config{Name: "v2-stop-force-send", Threads: 1, Deliveries: 2,
+		Script:     []Cmd{send(0, 1), stop(0), force(0), send(0, 2)},
+		MaxPending: 2, Hangs: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A process that hangs before it answers anything (starting, opening, taking the Prompt):
+	// no turn runs, and Force stop still ends it.
+	{Config{Name: "v2-force-hung-before-accept", Threads: 1, Deliveries: 1,
+		Script: []Cmd{send(0, 1), stop(0), force(0)}, MaxPending: 1, ProcHangs: 1}, ""},
+	// A shared process hangs while another thread's message is on its way in: Force stop
+	// ends it at once; that message is checked once on the next process.
+	{Config{Name: "v2-shared-force-sibling-dispatching", Threads: 2, Deliveries: 2, Shared: true,
+		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0)}, MaxPending: 1, ProcHangs: 1,
+		Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A stopped child whose brief was cut on its way in: the brief is checked, and the
+	// child replies.
+	{Config{Name: "orch-child-uncertain-stopped", Threads: 2, Children: 1, Deliveries: 1,
+		Script: []Cmd{send(0, 1), stopAll(0)}, Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, ProcDeaths: 1,
+		NaturalEnd: true}, ""},
+	// Idle release: only an unwatched session with no turn, message or background task, and
+	// a later message reopens it.
+	{Config{Name: "idle-release", Threads: 2, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(1, 3)},
+		Open: []bool{true, false}, Resumable: true, IdleAfter: 1, Ticks: 2, Tasks: 1, MaxPending: 1,
+		NaturalEnd: true, CheckProgress: true}, ""},
+	// A provider that can't reopen a session never has one released for it.
+	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NaturalEnd: true}, ""},
+	// Memory pressure takes an unwatched session before a watched one.
+	{Config{Name: "pressure-release", Threads: 2, Deliveries: 2, Script: []Cmd{send(0, 1), send(1, 2)},
+		Open: []bool{true, false}, Resumable: true, Ticks: 1, Pressures: 2, MaxPending: 1,
+		NaturalEnd: true}, ""},
+	// Open returning Failed resets the session and holds the thread until the person acts,
+	// neither wedging in SOpening nor spinning in a retry loop.
+	{Config{Name: "v2-open-failed", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		OpenFails: 1, Persons: 1, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Releasing effects before their commit: a crash then sends a message twice.
+	{Config{Name: "act-before-commit (counterfactual)", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
+		MaxPending: 2, Crashes: 1, NaturalEnd: true, ActBeforeCommit: true}, "exactly-once"},
+}
+
+// Mutants pair each seeded bug (kernel.Mutation, in builds with the mutants tag) with the
+// case that must catch it.
+var Mutants = []struct{ Mutation, Config string }{
+	{"recover-requeues", "v2-crash-exactly-once"},
+	{"cut-always-holds", "v2-crash-auto-continue"},
+	{"continue-finished", "v2-crash-auto-continue"},
+	{"continue-twice", "v2-crash-cut-twice"},
+	{"continue-when-stopped", "v2-stop-then-crash"},
+	{"continue-stale", "v2-continue-stale"},
+	{"send-now-keeps-hold", "v2-check-cut"},
+	{"send-keeps-stop", "v2-send-continues"},
+	{"stop-keeps-queue", "v2-stop-holds-queue"},
+	{"check-again", "v2-check-cut"},
+	{"no-seq-dedupe", "v2-shared-retries-hang"},
+	{"no-fence", "v2-selfturn-death"},
+	{"accept-without-turn", "v2-stop"},
+	{"force-ignored", "v2-stop-hung-agent"},
+	{"stop-all-own-only", "orch-tree-stop-hung"},
+	{"stop-cascades", "orch-stop-parent-only"},
+	{"force-waits-for-turn", "v2-force-hung-before-accept"},
+	{"send-cancels-kill", "v2-stop-force-send"},
+	{"force-crashes-self", "v2-stop-force-send"},
+	{"dispatch-while-draining", "v2-shared-force-sibling-dispatching"},
+	{"open-fail-wedges", "v2-open-failed"},
+	{"open-fail-loops", "v2-open-failed"},
+	{"open-death-restarts", "v2-open-dies"},
+	{"open-on-released-proc", "idle-release"},
+	{"release-ignores-tasks", "idle-release"},
+	{"release-open-thread", "idle-release"},
+	{"release-not-resumable", "idle-not-resumable"},
+	{"pressure-ignores-open", "pressure-release"},
+	{"dispatch-while-stopped", "orch-stop-parent-only"},
+	{"no-dispatching-state", "v2-stop"},
+	{"steer-into-stopping", "v2-steer-stopping"},
+	{"stale-keeps-session", "v2-stale-session"},
+	{"spawn-no-key", "orch-spawn-retry"},
+	{"reply-early", "orch-spawn-reply"},
+	{"seen-at-dispatch", "orch-handoff"},
+	{"seen-ignores-probe", "orch-handoff"},
+	{"no-floor", "orch-handoff"},
+}
+
+// CaseByName returns a case's config.
+func CaseByName(name string) Config {
+	for _, c := range Cases {
+		if c.Cfg.Name == name {
+			return c.Cfg
+		}
+	}
+	panic("no case " + name)
+}
