@@ -190,6 +190,7 @@ const (
 	WhyIdle                // unwatched and idle for IdleAfter
 	WhyPressure            // the OS reports memory pressure
 	WhyStale               // turns ran outside maiD on the open session: reopen it fresh
+	WhyWarm                // more quiet sessions nobody shows than WarmMax: the least recently active
 )
 
 // Effect is a command to the world. Every effect carries the generation it targets.
@@ -231,6 +232,7 @@ type State struct {
 	NoHistory  bool // the agent can't show its history (ACP v1): a cut can't be checked
 	Steer      bool // the agent takes a message into its running turn (Claude Code, Codex)
 	IdleAfter  int  // release an unwatched idle session after this many ticks; 0 = never
+	WarmMax    int  // quiet sessions no client shows kept open at most; 0 = no bound
 	// ContinueWithin: a cut older than this many ticks isn't continued by itself (Claude's
 	// app uses 24 hours); 0 = no limit.
 	ContinueWithin int

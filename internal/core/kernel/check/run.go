@@ -229,7 +229,7 @@ func cmdName(c Cmd) string {
 func effectName(e k.Effect) string {
 	name := e.Kind.String()
 	if e.Kind == k.ERelease {
-		name += [...]string{"", "(idle)", "(pressure)", "(stale)"}[e.Why]
+		name += [...]string{"", "(idle)", "(pressure)", "(stale)", "(warm)"}[e.Why]
 	}
 	if e.Steer {
 		name += "(steer)"

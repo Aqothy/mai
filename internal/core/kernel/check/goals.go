@@ -19,6 +19,16 @@ func goals(c *Config, n *Node) error {
 			return fmt.Errorf("terminal state with effects never answered: %v", n.K.Inflight)
 		}
 	}
+	warm := 0
+	for _, th := range n.D.Threads {
+		if th.Exists && !th.Open && th.Session == k.SLive && th.Hold != k.HoldFrozen && c.Resumable &&
+			th.Running == 0 && len(th.Queue) == 0 && th.Tasks == 0 && th.Cut == k.CutNone {
+			warm++
+		}
+	}
+	if c.WarmMax > 0 && warm > c.WarmMax {
+		return fmt.Errorf("%d quiet sessions no client shows stay open, more than the warm set's %d", warm, c.WarmMax)
+	}
 	for i, th := range n.D.Threads {
 		t := k.ThreadID(i)
 		if !th.Exists {

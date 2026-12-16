@@ -142,6 +142,7 @@ func (e *Enc) State(s *State) {
 	e.Bool(s.NoHistory)
 	e.Bool(s.Steer)
 	e.I(s.IdleAfter)
+	e.I(s.WarmMax)
 	e.I(s.ContinueWithin)
 	e.I(s.Now)
 }

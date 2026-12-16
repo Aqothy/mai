@@ -1,5 +1,10 @@
 package kernel
 
+import (
+	"cmp"
+	"slices"
+)
+
 func (s *State) reconcileThread(t ThreadID, b *Batch) bool {
 	th := &s.Threads[t]
 	if !th.Exists {
@@ -142,6 +147,32 @@ func (s *State) pressure(b *Batch) {
 	if victim != NoThread {
 		s.release(b, victim, WhyPressure)
 	}
+}
+
+// trimWarm releases the least recently active quiet sessions no client shows, past WarmMax.
+func (s *State) trimWarm(b *Batch) bool {
+	if s.WarmMax == 0 {
+		return false
+	}
+	var warm []ThreadID
+	for t := range ThreadID(len(s.Threads)) {
+		if th := s.Threads[t]; th.Exists && !th.Open && th.Hold != HoldFrozen && s.idle(t) {
+			warm = append(warm, t)
+		}
+	}
+	if len(warm) <= s.WarmMax {
+		return false
+	}
+	slices.SortStableFunc(warm, func(x, y ThreadID) int {
+		if mut("warm-releases-newest") {
+			x, y = y, x
+		}
+		return cmp.Compare(s.Threads[x].LastActive, s.Threads[y].LastActive)
+	})
+	for _, t := range warm[:len(warm)-s.WarmMax] {
+		s.release(b, t, WhyWarm)
+	}
+	return true
 }
 
 func (s *State) lessUsed(a, b ThreadID) bool {

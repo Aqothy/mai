@@ -61,6 +61,7 @@ type Config struct {
 	NoHistory      bool
 	Resumable      bool   // the provider reopens released sessions
 	IdleAfter      int    // kernel's idle release, in ticks; 0 = off
+	WarmMax        int    // kernel's warm set: quiet unshown sessions kept open; 0 = no bound
 	ContinueWithin int    // kernel's age limit for continuing a cut by itself, in ticks; 0 = none
 	Open           []bool // threads a client shows
 	CheckProgress  bool   // every message the person didn't stop reaches a final state
@@ -325,6 +326,7 @@ func (c *Config) slot(t k.ThreadID) int {
 func Initial(c *Config) *Node {
 	s := k.New(c.Threads, c.Deliveries+c.Persons, 1, c.Shared)
 	s.V1Stop, s.Resumable, s.IdleAfter, s.NoHistory = c.V1Stop, c.Resumable, c.IdleAfter, c.NoHistory
+	s.WarmMax = c.WarmMax
 	s.Steer, s.ContinueWithin = c.Steer, c.ContinueWithin
 	for t, open := range c.Open {
 		s.Threads[t].Open = open

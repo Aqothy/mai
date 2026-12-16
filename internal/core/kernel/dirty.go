@@ -11,6 +11,7 @@ type dirty struct {
 	all         bool  // StepAll: every thread and slot, every round
 	changed     []int // threads the step changed, ascending
 	procPhase   bool
+	warm        bool // a thread changed since the warm set was last trimmed
 	cur         int
 	threads     []int // this round's, ascending
 	procs       []int
@@ -48,6 +49,7 @@ func (s *State) touch(t ThreadID) {
 	if s.dirty.all {
 		return
 	}
+	s.dirty.warm = true
 	s.dirty.thread(int(t))
 	s.dirty.proc(s.slot(t))
 	for p := s.Threads[t].Parent; p != NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
@@ -77,7 +79,8 @@ func (s *State) touchProc(slot int) {
 	}
 }
 
-// reconcile runs the rules of the dirty threads and slots until nothing changes.
+// reconcile runs the rules of the dirty threads and slots, then the warm set's, until
+// nothing changes.
 func (s *State) reconcile(b *Batch) {
 	d := &s.dirty
 	for round := 0; ; round++ {
@@ -108,6 +111,13 @@ func (s *State) reconcile(b *Batch) {
 			if s.reconcileProc(d.cur, b) {
 				changed = true
 				s.touchProc(d.cur)
+			}
+		}
+		// The warm set is one rule over every thread, so it runs once a round, after the rest.
+		if d.all || d.warm {
+			d.warm = false
+			if s.trimWarm(b) {
+				changed = true
 			}
 		}
 		if !changed {

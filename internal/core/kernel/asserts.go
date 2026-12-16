@@ -132,6 +132,16 @@ func (s *State) releaseAsserts(e Effect) error {
 	if e.Why == WhyIdle && (th.Open || s.Now-th.LastActive < s.IdleAfter) {
 		return fmt.Errorf("idle release of t%d, which a client shows or was active %d ticks ago", e.Thread, s.Now-th.LastActive)
 	}
+	if e.Why == WhyWarm {
+		if th.Open {
+			return fmt.Errorf("warm set released t%d, which a client shows", e.Thread)
+		}
+		for u, o := range s.Threads {
+			if o.Exists && !o.Open && o.Session == SLive && o.Hold != HoldFrozen && quiet(u) && o.LastActive < th.LastActive {
+				return fmt.Errorf("warm set released t%d before the less recently active t%d", e.Thread, u)
+			}
+		}
+	}
 	if e.Why == WhyPressure && th.Open {
 		for u, o := range s.Threads {
 			if ThreadID(u) != e.Thread && o.Exists && !o.Open && o.Session == SLive && o.Hold != HoldFrozen && quiet(u) {

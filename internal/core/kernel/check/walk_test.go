@@ -18,7 +18,7 @@ func TestWalkLarge(t *testing.T) {
 		{Name: "per-session-3x6", Threads: 3, Deliveries: 6,
 			Script:     []Cmd{send(0, 1), send(0, 2), send(1, 3), stop(0), force(0), sendNow(2), send(1, 4), send(2, 5), send(0, 6)},
 			MaxPending: 4, Crashes: 3, ProcDeaths: 4, SelfTurns: 2, Hangs: 2, Retries: 3, ProcHangs: 1, Persons: 4,
-			Tasks: 2, Ticks: 4, Pressures: 2, Resumable: true, IdleAfter: 1,
+			Tasks: 2, Ticks: 4, Pressures: 2, Resumable: true, IdleAfter: 1, WarmMax: 1,
 			NaturalEnd: true, CheckProgress: true},
 		{Name: "per-session-3x6-no-history", Threads: 3, Deliveries: 6,
 			Script:     []Cmd{send(0, 1), send(0, 2), send(1, 3), stop(0), force(0), send(1, 4), send(2, 5), send(2, 6)},

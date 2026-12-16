@@ -166,6 +166,11 @@ var Cases = []Case{
 	{Config{Name: "idle-release", Threads: 2, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(1, 3)},
 		Open: []bool{true, false}, Resumable: true, IdleAfter: 1, Ticks: 2, Tasks: 1, MaxPending: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
+	// More quiet sessions nobody shows than the warm set holds: the least recently active go,
+	// never a shown or busy one.
+	{Config{Name: "warm-set", Threads: 3, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(2, 3)},
+		Open: []bool{false, true, false}, Resumable: true, WarmMax: 1, Ticks: 1, MaxPending: 1,
+		NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NaturalEnd: true}, ""},
@@ -213,6 +218,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"release-open-thread", "idle-release"},
 	{"release-not-resumable", "idle-not-resumable"},
 	{"pressure-ignores-open", "pressure-release"},
+	{"warm-releases-newest", "warm-set"},
 	{"dispatch-while-stopped", "orch-stop-parent-only"},
 	{"no-dispatching-state", "v2-stop"},
 	{"steer-into-stopping", "v2-steer-stopping"},
