@@ -79,8 +79,10 @@ func TestDeterminism(t *testing.T) {
 // FuzzKernel lets the fuzzer choose the interleaving: each byte picks the next action.
 func FuzzKernel(f *testing.F) {
 	c := Config{Threads: 2, Deliveries: 3, Shared: true,
-		Script:     []Cmd{send(0, 1), send(1, 2), stop(0), send(0, 3), sendNow(1)},
-		MaxPending: 3, Crashes: 2, ProcDeaths: 2, SelfTurns: 2, Hangs: 1, Retries: 2, Persons: 1,
+		Script:     []Cmd{send(0, 1), send(1, 2), stop(0), send(0, 3), sendNow(1), {Kind: model.CFork, Thread: 3}},
+		Spawns:     []SpawnCall{{0, 1}},
+		MaxPending: 3, Crashes: 2, ProcDeaths: 2, SelfTurns: 2, Hangs: 1, Retries: 2, Persons: 2,
+		Items: 2, Requests: 1, Configs: 2, Tasks: 1, OpenFails: 1,
 		NoHistory: true, Steer: true, NaturalEnd: true}
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
 	f.Fuzz(func(t *testing.T, choices []byte) {

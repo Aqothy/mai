@@ -84,7 +84,7 @@ func goals(c *Config, n *Node) error {
 		if th.Op != 0 && n.D.Ops[th.Op].State == model.OpRunning {
 			return fmt.Errorf("t%d's operation %d never finished", t, th.Op)
 		}
-		if th.Owes {
+		if th.Owes && !asking(n, t) {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
 		}
 		if len(th.Queue) > 0 && n.D.Deliveries[th.Queue[0]].State == model.DUncertain {
