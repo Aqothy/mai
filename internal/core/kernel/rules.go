@@ -21,8 +21,8 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) bool {
 	if th.Owes && s.settled(t) {
 		th.Owes = false
 		par, to := th.Parent, th.By
-		if mut("reply-to-first-agent") {
-			to = s.Threads[par].Parts[0]
+		if mut("reply-to-first-agent") || s.Parts[to].Removed {
+			to = s.Threads[par].Address
 		}
 		s.Deliveries = append(s.Deliveries, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t,
 			Steer: true, Hops: th.Hops + 1})
@@ -70,9 +70,10 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		}
 	}
 
-	// An archived thread's sessions go once quiet, resumable or not: its person is done
-	// with it. Else the idle release: a session nobody watches and nothing uses for IdleAfter.
-	if th.Archived && !mut("archive-keeps-session") && s.quiet(p) {
+	// An archived thread's sessions, or a removed participant's, go once quiet, resumable or
+	// not: its person is done with it. Else the idle release: a session nobody watches and
+	// nothing uses for IdleAfter.
+	if (th.Archived && !mut("archive-keeps-session") || pt.Removed) && s.quiet(p) {
 		s.release(b, p, model.WhyPerson)
 		changed = true
 	} else if s.IdleAfter > 0 && (!th.Open || mut("release-open-thread")) &&
@@ -180,9 +181,16 @@ func (s *State) idle(p model.ParticipantID) bool {
 // or effect in motion on it.
 func (s *State) quiet(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	return pt.Session == model.SLive && pt.Running == 0 && len(s.Threads[pt.Thread].Queue) == 0 && pt.Cut == model.CutNone &&
+	return pt.Session == model.SLive && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
 		(pt.Tasks == 0 || mut("release-ignores-tasks")) && !s.draining(s.slot(p)) &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Part == p && e.Kind != model.EStart && e.Kind != model.EKill })
+}
+
+// waiting reports whether a message for p is in its thread's queue.
+func (s *State) waiting(p model.ParticipantID) bool {
+	return slices.ContainsFunc(s.Threads[s.Parts[p].Thread].Queue, func(d model.DeliveryID) bool {
+		return s.Deliveries[d].To == p
+	})
 }
 
 // releasable reports whether p's session may go for idleness or memory.

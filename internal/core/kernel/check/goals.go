@@ -2,6 +2,7 @@ package check
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -23,7 +24,8 @@ func goals(c *Config, n *Node) error {
 	quiet := func(p int) bool {
 		pt := n.D.Parts[p]
 		th := n.D.Threads[pt.Thread]
-		return th.Exists && pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && len(th.Queue) == 0 &&
+		waiting := slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return n.D.Deliveries[d].To == model.ParticipantID(p) })
+		return th.Exists && pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && !waiting &&
 			pt.Tasks == 0 && pt.Cut == model.CutNone
 	}
 	warm := 0

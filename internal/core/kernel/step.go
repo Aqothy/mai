@@ -76,114 +76,6 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 	return b, changed
 }
 
-func (s *State) command(in model.Input, b *model.Batch) {
-	c := s.client(in.Client)
-	reply := func(r model.Result) { b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: r}) }
-	switch {
-	case mut("no-seq-dedupe"):
-	case in.Seq <= c.LastSeq:
-		reply(model.RDuplicate)
-		return
-	case in.Seq > c.LastSeq+1:
-		reply(model.ROutOfOrder)
-		return
-	}
-	// Applying the command and recording its sequence commit together.
-	c.LastSeq = in.Seq
-	t := in.Thread
-	switch in.Cmd {
-	case model.CSend:
-		t = s.Parts[in.Part].Thread
-	case model.CSendNow, model.CCancel:
-		t = s.Deliveries[in.Delivery].Thread
-	}
-	if s.Threads[t].Hold == model.HoldFrozen && in.Cmd != model.CRebuild {
-		reply(model.RFrozen)
-		return
-	}
-	s.touch(t)
-	th := s.thread(t)
-	switch in.Cmd {
-	case model.CSend:
-		d := s.delivery(in.Delivery)
-		if d.State != model.DNone {
-			reply(model.RInvalid)
-			return
-		}
-		*d = model.Delivery{Thread: t, To: in.Part, State: model.DQueued, Kind: model.DPerson, Steer: in.Steer}
-		s.enqueue(t, in.Delivery, in.Steer)
-		th.LastActive = s.Now
-		if !mut("send-keeps-stop") {
-			s.proceed(t) // a person's message continues a held thread
-		}
-		if mut("send-cancels-kill") {
-			s.proc(s.slot(in.Part)).KillGen = 0
-		}
-	case model.CStop:
-		for u := range model.ThreadID(len(s.Threads)) {
-			tree := in.Tree && !mut("stop-all-own-only") || mut("stop-cascades")
-			if u == t || tree && s.Threads[u].Exists && s.inTree(u, t) {
-				s.stop(u, in.Force, b)
-			}
-		}
-	case model.CSendNow:
-		d := s.delivery(in.Delivery)
-		switch d.State {
-		case model.DHeld:
-			if d.Held != model.HeldStopped {
-				d.Resends++ // it may have been taken before: the person chose to send it again
-			}
-			d.State, d.Held = model.DQueued, model.HeldNo
-		case model.DQueued:
-			s.unqueue(t, in.Delivery)
-		default:
-			reply(model.RInvalid)
-			return
-		}
-		d.Steer = true
-		s.enqueue(t, in.Delivery, true)
-		th.LastActive = s.Now
-		if !mut("send-now-keeps-hold") {
-			s.proceed(t)
-		}
-	case model.CCancel:
-		d := s.delivery(in.Delivery)
-		switch d.State {
-		case model.DHeld:
-		case model.DQueued:
-			s.unqueue(t, in.Delivery)
-		default:
-			reply(model.RInvalid)
-			return
-		}
-		d.State, d.Held = model.DCanceled, model.HeldNo
-	case model.CArchive:
-		th.Archived = in.Archive
-	case model.CRebuild:
-		if th.Hold != model.HoldFrozen {
-			reply(model.RInvalid)
-			return
-		}
-		// The daemon re-imports the thread from the agent's own history; here, the thread
-		// starts again from its session's next open. A message that was on its way in when it
-		// froze can't be vouched for.
-		th.Hold = model.HoldNone
-		if h := s.head(t); h != 0 && s.Deliveries[h].State != model.DQueued {
-			d := s.delivery(h)
-			d.State, d.Held = model.DHeld, model.HeldMaybe
-			s.popHead(t, h)
-		}
-		for _, p := range th.Parts {
-			pt := s.part(p)
-			pt.Cut, pt.AutoContinued = model.CutNone, false
-			if pt.Session == model.SLive {
-				s.release(b, p, model.WhyPerson)
-			}
-		}
-	}
-	reply(model.ROK)
-}
-
 // stop applies a person's Stop to one thread: its queue waits, and the messages queued in it
 // as instructions (a person's, a brief, a Continue) are held until the person sends them
 // now, as Codex and Claude Code put queued messages back in the input box on Esc. Replies
@@ -342,7 +234,7 @@ func (s *State) event(in model.Input) {
 				s.endTurn(e.Part)
 			}
 			ept.Session, ept.Stale = model.SNone, false
-			if !s.Shared && !mut("open-on-released-proc") {
+			if s.perSession(e.Part) && !mut("open-on-released-proc") {
 				// A per-session process (Claude Code) is exiting on stdin EOF; mark it
 				// draining so nothing opens on it before IProcExited arrives.
 				if p := s.proc(e.Slot); p.State != model.PDown {

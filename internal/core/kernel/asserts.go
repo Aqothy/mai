@@ -124,7 +124,7 @@ func (s *State) releaseAsserts(e model.Effect) error {
 	}
 	quiet := func(p model.ParticipantID) bool {
 		pt := s.Parts[p]
-		return s.Resumable && pt.Running == 0 && len(s.Threads[pt.Thread].Queue) == 0 && pt.Tasks == 0 && pt.Cut == model.CutNone
+		return s.Resumable && pt.Running == 0 && !s.waiting(p) && pt.Tasks == 0 && pt.Cut == model.CutNone
 	}
 	// another reports whether a session the rule should have taken first is warm: open, quiet,
 	// unwatched, and matching better.

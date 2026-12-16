@@ -13,6 +13,8 @@ import (
 // appended to, so a shallow copy is its pre-image.
 type undo struct {
 	on         bool
+	instances  saved[model.Instance]
+	projects   saved[model.Project]
 	threads    saved[model.Thread]
 	parts      saved[model.Participant]
 	deliveries saved[model.Delivery]
@@ -53,6 +55,8 @@ func (l *saved[T]) restore(rows *[]T) {
 func (s *State) begin() {
 	u := &s.undo
 	u.on = true
+	u.instances.begin(len(s.Instances))
+	u.projects.begin(len(s.Projects))
 	u.threads.begin(len(s.Threads))
 	u.parts.begin(len(s.Parts))
 	u.deliveries.begin(len(s.Deliveries))
@@ -64,6 +68,8 @@ func (s *State) begin() {
 
 // rollback undoes the step u recorded.
 func (s *State) rollback(u *undo) {
+	u.instances.restore(&s.Instances)
+	u.projects.restore(&s.Projects)
 	u.threads.restore(&s.Threads)
 	u.parts.restore(&s.Parts)
 	u.deliveries.restore(&s.Deliveries)
@@ -81,20 +87,26 @@ func (s *State) changes(b *model.Batch) {
 		for _, k := range keys {
 			s.Rev++
 			*rev(k) = s.Rev
-			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: row, Key: k})
+			op := model.OpPut
+			if row == model.RowThread && s.Threads[k].Deleted {
+				op = model.OpDelete
+			}
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: row, Key: k, Op: op})
 		}
 	}
 	emit(model.RowThread, changed(&u.threads, s.Threads, sameThread), func(i int) *model.Rev { return &s.Threads[i].Rev })
 	emit(model.RowPart, changed(&u.parts, s.Parts, same), func(i int) *model.Rev { return &s.Parts[i].Rev })
 	emit(model.RowDelivery, changed(&u.deliveries, s.Deliveries, same), func(i int) *model.Rev { return &s.Deliveries[i].Rev })
 	emit(model.RowTurn, changed(&u.turns, s.Turns, same), func(i int) *model.Rev { return &s.Turns[i].Rev })
-	emit(model.RowProc, changed(&u.procs, s.Procs, same), func(i int) *model.Rev { return &s.Procs[i].Rev })
+	emit(model.RowProc, changed(&u.procs, s.Procs, sameProc), func(i int) *model.Rev { return &s.Procs[i].Rev })
 	emit(model.RowClient, changed(&u.clients, s.Clients, same), func(i int) *model.Rev { return &s.Clients[i].Rev })
 	var spawns []int
 	for i := u.spawns; i < len(s.Spawns); i++ {
 		spawns = append(spawns, i)
 	}
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
+	emit(model.RowInstance, changed(&u.instances, s.Instances, same), func(i int) *model.Rev { return &s.Instances[i].Rev })
+	emit(model.RowProject, changed(&u.projects, s.Projects, same), func(i int) *model.Rev { return &s.Projects[i].Rev })
 	b.Rev = s.Rev
 }
 
@@ -115,6 +127,15 @@ func changed[T any](l *saved[T], rows []T, same func(a, b *T) bool) []int {
 }
 
 func same[T comparable](a, b *T) bool { return *a == *b }
+
+func sameProc(a, b *model.Proc) bool {
+	x, y := *a, *b
+	if !slices.Equal(x.Parts, y.Parts) {
+		return false
+	}
+	x.Parts, y.Parts = nil, nil
+	return reflect.DeepEqual(x, y)
+}
 
 // sameThread compares two versions of a thread; a nil slice equals an empty one.
 func sameThread(a, b *model.Thread) bool {
@@ -163,6 +184,20 @@ func (s *State) proc(slot int) *model.Proc {
 		s.undo.procs.save(s.Procs, slot)
 	}
 	return &s.Procs[slot]
+}
+
+func (s *State) instance(i model.InstanceID) *model.Instance {
+	if s.undo.on {
+		s.undo.instances.save(s.Instances, int(i))
+	}
+	return &s.Instances[i]
+}
+
+func (s *State) project(p model.ProjectID) *model.Project {
+	if s.undo.on {
+		s.undo.projects.save(s.Projects, int(p))
+	}
+	return &s.Projects[p]
 }
 
 func (s *State) client(c int) *model.Client {

@@ -26,7 +26,7 @@ type Cmd struct {
 	Steer    bool // CSend's mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
-	Archive  bool // CArchive
+	Archive  bool // CUpdate's archive
 }
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
@@ -374,7 +374,7 @@ func Initial(c *Config) *Node {
 		s.Threads[t].Exists = false
 	}
 	for _, t := range c.Extra {
-		s.AddPart(t)
+		s.AddPart(t, 0)
 	}
 	slots := len(s.Procs)
 	left := make([]int, len(c.Spawns))
@@ -732,12 +732,19 @@ func step(c *Config, m *Node, in model.Input) (err error) {
 func checkChanges(before, after *k.State, b model.Batch) error {
 	var want []model.Change
 	diffRows(&want, before.Rev, model.RowThread, before.Threads, after.Threads, (*model.Enc).Thread)
+	for i, c := range want {
+		if after.Threads[c.Key].Deleted {
+			want[i].Op = model.OpDelete
+		}
+	}
 	diffRows(&want, before.Rev, model.RowPart, before.Parts, after.Parts, (*model.Enc).Part)
 	diffRows(&want, before.Rev, model.RowDelivery, before.Deliveries, after.Deliveries, (*model.Enc).Delivery)
 	diffRows(&want, before.Rev, model.RowTurn, before.Turns, after.Turns, (*model.Enc).Turn)
 	diffRows(&want, before.Rev, model.RowProc, before.Procs, after.Procs, (*model.Enc).Proc)
 	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client)
 	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
+	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
+	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
 		return fmt.Errorf("changes %v (rev %d), but the rows that changed are %v", b.Changes, b.Rev, want)
 	}
@@ -769,7 +776,7 @@ func snapshot(s *k.State, in model.Input) pre {
 	if in.Kind == model.IEvent {
 		p.running = s.Parts[in.Part].Running
 	}
-	if in.Kind == model.ICommand && in.Cmd == model.CStop {
+	if in.Kind == model.ICommand && (in.Cmd == model.CStop || in.Cmd == model.CDelete) {
 		for _, th := range s.Threads {
 			var q []model.DeliveryID
 			for _, d := range th.Queue {
@@ -887,8 +894,18 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				t := n.K.Parts[in.Part].Thread
 				n.PK.proceed(&n.K, t)
 				n.personTakesOver(t)
-			case model.CArchive:
+			case model.CUpdate:
 				n.PK.Archived[in.Thread] = in.Archive
+			case model.CDelete:
+				// Delete is a Stop that also releases the thread's sessions and cancels its messages.
+				for u := range model.ThreadID(len(n.K.Threads)) {
+					if u == in.Thread || n.K.Threads[u].Exists && inTree(&n.K, u, in.Thread) {
+						n.PK.Stop[u], n.PK.Archived[u] = true, true
+						for _, d := range pre.queues[u] {
+							*at(&n.PK.StopHeld, d) = true
+						}
+					}
+				}
 			case model.CSendNow:
 				t := n.K.Deliveries[in.Delivery].Thread
 				n.PK.proceed(&n.K, t)

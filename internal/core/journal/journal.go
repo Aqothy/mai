@@ -209,6 +209,17 @@ func (d *decoder) u() uint8 {
 	return v
 }
 
+func (d *decoder) s() string {
+	n := d.i()
+	if n < 0 || n > len(d.b) {
+		d.err = errors.New("short input")
+		return ""
+	}
+	v := string(d.b[:n])
+	d.b = d.b[n:]
+	return v
+}
+
 // input reads the fields in kernel.Enc.Input's order.
 func (d *decoder) input() model.Input {
 	var in model.Input
@@ -233,5 +244,13 @@ func (d *decoder) input() model.Input {
 	in.Tree = d.u() != 0
 	in.Force = d.u() != 0
 	in.Archive = d.u() != 0
+	in.Pin = d.u() != 0
+	in.Fields = model.Fields(d.u())
+	in.Text = d.s()
+	in.Path = d.s()
+	in.Index = d.i()
+	in.Instance = model.InstanceID(d.i())
+	in.Project = model.ProjectID(d.i())
+	in.Scope = model.Scope(d.u())
 	return in
 }

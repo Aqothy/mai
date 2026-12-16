@@ -77,7 +77,7 @@ func (s *State) freeze(t model.ThreadID, b *model.Batch) {
 			e.Turn = pt.Running
 			s.issue(b, e)
 		}
-		if !s.Shared && proc.State != model.PDown {
+		if s.perSession(p) && proc.State != model.PDown {
 			proc.KillGen, pt.ForceGen = proc.Gen, proc.Gen
 		}
 	}

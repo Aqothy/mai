@@ -20,7 +20,8 @@ func force(t model.ThreadID) Cmd     { return Cmd{Kind: model.CStop, Thread: t, 
 func forceAll(t model.ThreadID) Cmd {
 	return Cmd{Kind: model.CStop, Thread: t, Tree: true, Force: true}
 }
-func archive(t model.ThreadID) Cmd { return Cmd{Kind: model.CArchive, Thread: t, Archive: true} }
+func archive(t model.ThreadID) Cmd { return Cmd{Kind: model.CUpdate, Thread: t, Archive: true} }
+func remove(t model.ThreadID) Cmd  { return Cmd{Kind: model.CDelete, Thread: t} }
 
 // Case is a scope the checker explores. It either must pass, or must produce a violation
 // containing Want.
@@ -197,6 +198,9 @@ var Cases = []Case{
 	// left to its person, not continued.
 	{Config{Name: "archive-cut", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), archive(0)},
 		MaxPending: 1, ProcDeaths: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
+	{Config{Name: "delete-tree", Threads: 2, Children: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NaturalEnd: true}, ""},
@@ -265,6 +269,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"dirty-skips-slots", "v2-stop"},
 	{"undo-skips-threads", "v2-stop"},
 	{"changes-miss-added", "v2-stop"},
+	{"delete-not-stopped", "delete-tree"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

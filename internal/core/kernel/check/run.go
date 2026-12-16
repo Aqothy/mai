@@ -213,11 +213,11 @@ func cmdInput(c Cmd, seq int) model.Input {
 		to = model.ParticipantID(c.Thread)
 	}
 	return model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
-		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive}
+		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive, Fields: model.FieldArchive}
 }
 
 func cmdName(c Cmd) string {
-	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn", "archive"}[c.Kind]
+	name := [...]string{"send", "stop", "sendNow", "cancel", "rebuild", "spawn", "archive", "create", "delete"}[c.Kind]
 	switch {
 	case c.Kind == model.CSend && c.Steer:
 		name = "steer"

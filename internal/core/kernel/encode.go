@@ -4,6 +4,8 @@ import "github.com/Aqothy/maiD/internal/core/model"
 
 // Encode writes the state canonically: equal states encode to equal bytes.
 func (s *State) Encode(e *model.Enc) {
+	encodeAll(e, s.Instances, e.Instance)
+	encodeAll(e, s.Projects, e.Project)
 	encodeAll(e, s.Threads, e.Thread)
 	encodeAll(e, s.Parts, e.Part)
 	encodeAll(e, s.Deliveries, e.Delivery)
@@ -13,7 +15,6 @@ func (s *State) Encode(e *model.Enc) {
 	encodeAll(e, s.Clients, e.Client)
 	encodeAll(e, s.Spawns, e.Spawn)
 	e.I(int(s.NextEffect))
-	e.Bool(s.Shared)
 	e.Bool(s.V1Stop)
 	e.Bool(s.Resumable)
 	e.Bool(s.NoHistory)

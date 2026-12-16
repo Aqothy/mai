@@ -18,6 +18,11 @@ func (e *Enc) Rev(r Rev) {
 
 func (e *Enc) I(v int)   { e.B = binary.AppendVarint(e.B, int64(v)) }
 func (e *Enc) U(v uint8) { e.B = append(e.B, v) }
+func (e *Enc) S(v string) {
+	e.I(len(v))
+	e.B = append(e.B, v...)
+}
+
 func (e *Enc) Bool(v bool) {
 	if v {
 		e.B = append(e.B, 1)
@@ -64,6 +69,14 @@ func (e *Enc) Input(in Input) {
 	e.Bool(in.Tree)
 	e.Bool(in.Force)
 	e.Bool(in.Archive)
+	e.Bool(in.Pin)
+	e.U(uint8(in.Fields))
+	e.S(in.Text)
+	e.S(in.Path)
+	e.I(in.Index)
+	e.I(int(in.Instance))
+	e.I(int(in.Project))
+	e.U(uint8(in.Scope))
 }
 
 func (e *Enc) Batch(b Batch) {
@@ -73,6 +86,7 @@ func (e *Enc) Batch(b Batch) {
 		e.Rev(c.Rev)
 		e.U(uint8(c.Row))
 		e.I(c.Key)
+		e.U(uint8(c.Op))
 	}
 	e.I(len(b.Effects))
 	for _, x := range b.Effects {
@@ -88,6 +102,11 @@ func (e *Enc) Batch(b Batch) {
 
 func (e *Enc) Thread(th Thread) {
 	e.Bool(th.Exists)
+	e.Bool(th.Deleted)
+	e.S(th.Title)
+	e.Bool(th.Pinned)
+	e.I(int(th.Project))
+	e.I(int(th.Address))
 	e.I(len(th.Parts))
 	for _, p := range th.Parts {
 		e.I(int(p))
@@ -114,6 +133,9 @@ func (e *Enc) Thread(th Thread) {
 
 func (e *Enc) Part(p Participant) {
 	e.I(int(p.Thread))
+	e.I(int(p.Instance))
+	e.I(p.Slot)
+	e.Bool(p.Removed)
 	e.U(uint8(p.Session))
 	e.I(int(p.Running))
 	e.I(p.Seen)
@@ -154,6 +176,10 @@ func (e *Enc) Turn(t Turn) {
 }
 
 func (e *Enc) Proc(p Proc) {
+	e.I(len(p.Parts))
+	for _, q := range p.Parts {
+		e.I(int(q))
+	}
 	e.U(uint8(p.State))
 	e.I(int(p.Gen))
 	e.I(int(p.KillGen))
@@ -170,4 +196,19 @@ func (e *Enc) Spawn(sp Spawn) {
 	e.I(sp.Key)
 	e.I(int(sp.Child))
 	e.Rev(sp.Rev)
+}
+
+func (e *Enc) Instance(in Instance) {
+	e.Bool(in.Exists)
+	e.U(uint8(in.Scope))
+	e.I(in.Slot)
+	e.S(in.Settings)
+	e.Rev(in.Rev)
+}
+
+func (e *Enc) Project(p Project) {
+	e.Bool(p.Exists)
+	e.S(p.Name)
+	e.S(p.Path)
+	e.Rev(p.Rev)
 }

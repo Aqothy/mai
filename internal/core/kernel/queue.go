@@ -102,24 +102,10 @@ func (s *State) inTree(u, t model.ThreadID) bool {
 	return false
 }
 
-func (s *State) slot(p model.ParticipantID) int {
-	if s.Shared {
-		return 0
-	}
-	return int(p)
-}
+func (s *State) slot(p model.ParticipantID) int { return s.Parts[p].Slot }
 
 // onSlot lists the participants whose sessions run on slot.
-func (s *State) onSlot(slot int) []model.ParticipantID {
-	if !s.Shared {
-		return []model.ParticipantID{model.ParticipantID(slot)}
-	}
-	ps := make([]model.ParticipantID, len(s.Parts))
-	for i := range ps {
-		ps[i] = model.ParticipantID(i)
-	}
-	return ps
-}
+func (s *State) onSlot(slot int) []model.ParticipantID { return s.Procs[slot].Parts }
 
 // effect makes an effect for p's session, on its process's current generation.
 func (s *State) effect(kind model.EKind, p model.ParticipantID) model.Effect {
@@ -214,4 +200,9 @@ func (s *State) endTurn(p model.ParticipantID) {
 	if id != 0 {
 		th.Log = append(th.Log, id)
 	}
+}
+
+// perSession reports whether p's session has a process of its own.
+func (s *State) perSession(p model.ParticipantID) bool {
+	return s.Instances[s.Parts[p].Instance].Scope == model.ScopeSession
 }

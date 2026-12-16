@@ -7,6 +7,8 @@ package model
 type (
 	ThreadID      int
 	ParticipantID int
+	InstanceID    int
+	ProjectID     int
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -15,8 +17,9 @@ type (
 )
 
 const (
-	NoThread ThreadID      = -1
-	NoPart   ParticipantID = -1
+	NoThread  ThreadID      = -1
+	NoPart    ParticipantID = -1
+	NoProject ProjectID     = -1
 )
 
 // DState is a delivery's state.
@@ -124,8 +127,13 @@ const (
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
 type Thread struct {
-	Exists bool            // roots exist from the start; a child once spawned
-	Parts  []ParticipantID // its agents, each with its own session
+	Exists  bool            // created, or spawned
+	Deleted bool            // a tombstone: its sessions are released, and nothing new happens in it
+	Title   string
+	Pinned  bool
+	Project ProjectID
+	Parts   []ParticipantID // its agents, each with its own session
+	Address ParticipantID   // the participant a message goes to unless it names one
 	Queue  []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
 	Hold   Hold
 	Force  bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
@@ -146,7 +154,10 @@ type Thread struct {
 
 // Participant is one agent of a thread, with its own native session.
 type Participant struct {
-	Thread  ThreadID
+	Thread   ThreadID
+	Instance InstanceID
+	Slot     int  // the process slot its session runs on
+	Removed  bool // taken out of its thread: its session is released once quiet
 	Session SState
 	Running TurnID
 	Seen    int // the thread's turns (Thread.Log) its provider has been given or made itself
@@ -178,6 +189,7 @@ const (
 // Proc is one process slot. The kernel owns generations: it picks the next one when it
 // asks for a start, so events of an older process are recognizably stale.
 type Proc struct {
+	Parts []ParticipantID // the sessions it hosts; only appended to
 	State PState
 	Gen   Gen
 	// KillGen is a Force stop's intent: end generation KillGen. It names a generation, not
@@ -246,9 +258,34 @@ type Client struct {
 	Rev     Rev
 }
 
-// Row names a collection of rows. Threads are in the global scope; participants, deliveries
-// and turns in their thread's; processes, clients and spawns are the kernel's own, never sent
-// to a client.
+// Scope says how an instance's provider hosts sessions in processes.
+type Scope uint8
+
+const (
+	ScopeSession  Scope = iota // a process per session (Claude Code)
+	ScopeInstance              // one process for every session of the instance (Codex's app-server)
+)
+
+// Instance is a provider and its launch settings.
+type Instance struct {
+	Exists   bool
+	Scope    Scope
+	Slot     int // ScopeInstance: its process slot
+	Settings string
+	Rev      Rev
+}
+
+// Project is a folder threads work in.
+type Project struct {
+	Exists bool
+	Name   string
+	Path   string
+	Rev    Rev
+}
+
+// Row names a collection of rows. Threads, instances and projects are in the global scope;
+// participants, deliveries and turns in their thread's; processes, clients and spawns are the
+// kernel's own, never sent to a client.
 type Row uint8
 
 const (
@@ -259,6 +296,15 @@ const (
 	RowProc
 	RowClient
 	RowSpawn
+	RowInstance
+	RowProject
+)
+
+type Op uint8
+
+const (
+	OpPut    Op = iota
+	OpDelete    // a tombstone: a deleted thread's, which ends its scope
 )
 
 // Change says a row has a new value, at revision Rev: the store persists it and the hub sends
@@ -267,6 +313,7 @@ type Change struct {
 	Rev Rev
 	Row Row
 	Key int // the row's index in its collection
+	Op  Op
 }
 
 // Inputs.
@@ -294,7 +341,29 @@ const (
 	CCancel               // delivery.cancel: a person deletes a held or queued message
 	CRebuild              // a frozen thread is rebuilt from the agent's own history
 	CSpawn                // IAgent: participant Part spawns a child; Key is the call's natural key
-	CArchive              // thread.update's archive: Archive says whether it is archived
+	CUpdate               // thread.update: the Fields given, of Text (title), Pin and Archive
+	CCreate               // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
+	CDelete               // thread.delete: Thread and every thread under it
+	CHandoff              // thread.handoff: messages to Thread go to Part unless they name one
+	CMove                 // delivery.move: Delivery moves to Index among the queued messages
+	CPartAdd              // participant.add: an agent of Instance joins Thread
+	CPartRemove           // participant.remove: Part leaves its thread
+	CPartRelease          // participant.release: Part's session ends now
+	CProjectAdd           // project.add: Project, named Text, at Path
+	CProjectUpdate        // project.update: Project's name (Text) and Path
+	CProjectRemove        // project.remove
+	CInstanceAdd          // instance.add: Instance, hosting sessions by Scope, with Settings in Text
+	CInstanceUpdate       // instance.update: Instance's settings (Text)
+	CInstanceRemove       // instance.remove: refused while a participant uses it
+)
+
+// Fields says which fields a thread.update sets.
+type Fields uint8
+
+const (
+	FieldTitle Fields = 1 << iota
+	FieldPin
+	FieldArchive
 )
 
 type EvKind uint8
@@ -341,7 +410,15 @@ type Input struct {
 	Steer    bool // CSend: the mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
-	Archive  bool // CArchive
+	Archive  bool // CUpdate
+	Pin      bool // CUpdate
+	Fields   Fields
+	Text     string
+	Path     string
+	Index    int
+	Instance InstanceID
+	Project  ProjectID
+	Scope    Scope
 }
 
 type Result uint8
