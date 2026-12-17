@@ -77,42 +77,6 @@ nonisolated extension RowContentLayout {
         }
     }
 
-    /// The text offset closest to `point` (row coordinates).
-    func textOffset(closestTo point: CGPoint) -> Int? {
-        let segments = textSegments
-        guard !segments.isEmpty else { return nil }
-        let segment =
-            segments.first { $0.hitRect?.contains(point) == true }
-            ?? segments.min { distance(point, $0) < distance(point, $1) }
-        guard let segment else { return nil }
-        let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
-        return segment.start + segment.layout.offset(closestTo: local)
-    }
-
-    /// Strict text hit-test (returns nil on empty margins/whitespace).
-    func strictTextOffset(at point: CGPoint) -> Int? {
-        guard
-            let segment = textSegments.first(where: { segment in
-                (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(point)
-            })
-        else { return nil }
-        let segmentLocal = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
-        if segment.hitRect == nil {
-            guard let lineIdx = segment.layout.lineIndex(nearestY: segmentLocal.y) else { return nil }
-            let line = segment.layout.lines[lineIdx]
-            guard segmentLocal.y >= line.top, segmentLocal.y <= line.bottom,
-                segmentLocal.x >= line.x, segmentLocal.x <= line.x + line.width
-            else { return nil }
-        }
-        return segment.start + segment.layout.offset(closestTo: segmentLocal)
-    }
-
-    func containsSelectablePoint(_ point: CGPoint) -> Bool {
-        textSegments.contains { segment in
-            (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(point)
-        }
-    }
-
     func caretRect(for utf16Offset: Int) -> CGRect? {
         for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
             let local = utf16Offset - segment.start
@@ -152,14 +116,5 @@ nonisolated extension RowContentLayout {
             if let url = segment.layout.link(at: local) { return url }
         }
         return nil
-    }
-
-    private func distance(_ point: CGPoint, _ segment: TextSegment) -> CGFloat {
-        let box =
-            segment.hitRect
-            ?? CGRect(origin: segment.origin, size: segment.layout.size)
-        let dx = max(box.minX - point.x, 0, point.x - box.maxX)
-        let dy = max(box.minY - point.y, 0, point.y - box.maxY)
-        return dy * 1_000 + dx
     }
 }

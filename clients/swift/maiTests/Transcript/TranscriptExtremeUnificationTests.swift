@@ -333,7 +333,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
                     let midOffset = len / 2
                     if let caret = layout.content.caretRect(for: midOffset) {
                         #expect(caret.width > 0 && caret.height > 0)
-                        let hit = layout.content.textOffset(closestTo: CGPoint(x: caret.minX, y: caret.midY))
+                        let hit = layout.textOffset(closestTo: CGPoint(x: caret.minX, y: caret.midY))
                         #expect(hit != nil)
                     }
                 }

@@ -132,16 +132,6 @@ final class ChatAnnotationModel {
     }
 }
 
-struct ChatAnnotationContext {
-    let messageID: String
-    let role: String
-    let model: ChatAnnotationModel
-}
-
-extension EnvironmentValues {
-    @Entry var chatAnnotationContext: ChatAnnotationContext?
-}
-
 struct ChatAnnotationEditor: View {
     @Bindable var model: ChatAnnotationModel
     @FocusState private var isNoteFocused: Bool

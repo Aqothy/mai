@@ -166,52 +166,6 @@ enum ChatMarkdownFixtures {
         return paragraphs.joined(separator: "\n\n")
     }
 
-    /// Message sources whose lengths follow a deterministic, deliberately
-    /// uneven pattern, with occasional lists and code blocks.
-    static func variableHeightStressTexts(count: Int) -> [String] {
-        let messageCount = max(0, count)
-        let paragraphCounts = [1, 2, 4, 8, 3, 12, 5, 16, 6, 10]
-
-        return (0..<messageCount).map { offset in
-            let index = offset + 1
-            let paragraphCount = paragraphCounts[offset % paragraphCounts.count]
-            var sections = [
-                "**Variable-height message \(index)** — \(paragraphCount) paragraph workload."
-            ]
-            sections.reserveCapacity(paragraphCount + 2)
-
-            for paragraphIndex in 1...paragraphCount {
-                sections.append(
-                    "Paragraph \(paragraphIndex) for row \(index) has deterministic wrapping "
-                        + "content, `inline-code-\(index)-\(paragraphIndex)`, and enough words "
-                        + "to produce a useful range of measured row heights at compact and "
-                        + "regular widths."
-                )
-            }
-
-            if index.isMultiple(of: 11) {
-                sections.append(
-                    "- Stable identity: `\(index)`\n"
-                        + "- Paragraphs: `\(paragraphCount)`\n"
-                        + "- Renderer: transcript"
-                )
-            }
-
-            if index.isMultiple(of: 29) {
-                sections.append(
-                    "```swift\n"
-                        + "struct StressRow\(index) {\n"
-                        + "    let index = \(index)\n"
-                        + "    let paragraphCount = \(paragraphCount)\n"
-                        + "}\n"
-                        + "```"
-                )
-            }
-
-            return sections.joined(separator: "\n\n")
-        }
-    }
-
     private static let prose = """
         # Prose and paragraphs
 

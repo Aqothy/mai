@@ -223,7 +223,6 @@ extension EntryView {
 
 extension DeliveryView {
     nonisolated var deliveryState: MaidDeliveryState? { MaidDeliveryState(rawValue: state) }
-    nonisolated var deliveryKind: MaidDeliveryKind? { MaidDeliveryKind(rawValue: kind) }
 }
 
 extension ThreadSummary {

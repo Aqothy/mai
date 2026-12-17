@@ -758,11 +758,6 @@ final class ThreadStore {
         try await command(CommandParams(interrupt: Interrupt(thread: threadID)))
     }
 
-    /// Stops the chat and every chat it started, and holds their queues.
-    func stopThread(threadID: String) async throws {
-        try await command(CommandParams(stop: Stop(thread: threadID)))
-    }
-
     /// Lets a held chat's queue go on.
     func continueThread(threadID: String) async throws {
         try await command(CommandParams(commandParamsContinue: Continue(thread: threadID)))

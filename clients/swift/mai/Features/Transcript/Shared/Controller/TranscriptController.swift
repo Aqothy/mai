@@ -167,9 +167,6 @@ final class TranscriptController {
     func viewportDidChange() { canvas.viewportDidChange() }
     func jumpToEnd(animated: Bool) { canvas.jumpToEnd(animated: animated) }
     func noteExpansion() { canvas.noteExpansion() }
-    func setPalette(_ palette: TranscriptPalette) {
-        canvas.setAppearance(canvas.appearance.with(colors: palette))
-    }
     func setSelection(_ newSelection: DisplaySelection?) { canvas.setSelection(newSelection) }
     func selectAll() { canvas.selectAll() }
     func selectCurrentMessage() { canvas.selectCurrentGroup() }
@@ -224,15 +221,6 @@ final class TranscriptController {
         else { return false }
         toggleExpansion(turnID: header.turnID)
         return true
-    }
-
-    func expandableTurn(atDocumentPoint point: CGPoint) -> String? {
-        guard let hit = canvas.itemID(atDocumentPoint: point),
-            let index = canvas.index(forItemID: hit.id),
-            let row = row(at: index),
-            case .turnHeader(let header) = row.kind, !header.isRunning
-        else { return nil }
-        return header.turnID
     }
 
     func replyMarkdown(forTurnID turnID: String) -> String {

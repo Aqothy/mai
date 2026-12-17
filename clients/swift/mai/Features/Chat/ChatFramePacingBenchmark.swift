@@ -1158,10 +1158,8 @@ nonisolated enum ChatBenchmarkAutoRun {
         return turns > 0 ? turns : nil
     }
 
-    /// `-ChatDevExtremeThreads YES` seeds the sidebar with lazy-loaded extreme
-    /// and edge-case mock chats (20 MB mega-chat, blanking stress repro, 5 MB
-    /// session, 1,000 turns, and all 7 giant single-block threads) without
-    /// requiring a daemon.
+    /// `-ChatDevExtremeThreads YES` seeds the sidebar with lazy-loaded mock chats
+    /// (`ChatSyntheticBenchmarkThread.devExtremeThreads`) without requiring a daemon.
     static var usesDevExtremeThreads: Bool {
         UserDefaults.standard.bool(forKey: "ChatDevExtremeThreads")
     }
@@ -1173,13 +1171,6 @@ nonisolated enum ChatBenchmarkAutoRun {
     @MainActor static var isTranscriptWarm = false
     @MainActor static var isNativeGeometryWarm = false
     @MainActor static var isInitialAlignmentComplete = false
-
-    /// A window resize while priming restarts the warm at the new width;
-    /// the benchmark must keep waiting for the latest pass.
-    @MainActor static func noteTranscriptWarmStarted() {
-        isTranscriptWarm = false
-        trace("transcript warm started")
-    }
 
     @MainActor static func noteTranscriptWarm() {
         isTranscriptWarm = true

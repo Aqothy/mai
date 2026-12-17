@@ -1,9 +1,6 @@
 import Foundation
 
 enum ChatTimelineText {
-    static func humanized(_ value: String) -> String {
-        value.replacing("_", with: " ").replacing("-", with: " ").capitalized
-    }
 
     static func encoded(_ value: Any) -> String {
         if let string = value as? String { return string }

@@ -172,11 +172,6 @@ final class ChatPromptModel {
         await perform { try await store.continueThread(threadID: threadID) }
     }
 
-    /// Stops this chat and every chat it started.
-    func stopTree() async {
-        await perform { try await store.stopThread(threadID: threadID) }
-    }
-
     func send(_ mode: PromptSendMode) async {
         let submittedDraft = text
         let submittedText = text.trimmingCharacters(in: .whitespacesAndNewlines)

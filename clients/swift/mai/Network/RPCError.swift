@@ -16,10 +16,6 @@ struct RPCError: LocalizedError {
         return message
     }
 
-    /// Why maiD refused a command: its error's `data.code`.
-    @MainActor var commandErrorCode: MaidCommandErrorCode? {
-        ((data?.value as? [String: Any])?["code"] as? String).flatMap(MaidCommandErrorCode.init(rawValue:))
-    }
 }
 
 extension RPCError {

@@ -11,7 +11,3 @@ struct ChatForkAction {
         perform(point, agentID, prompt)
     }
 }
-
-extension EnvironmentValues {
-    @Entry var chatFork: ChatForkAction?
-}
