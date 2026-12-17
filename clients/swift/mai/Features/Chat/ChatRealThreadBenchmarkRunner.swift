@@ -89,6 +89,8 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
             await runExtremeMegaSuite()
         case "torture":
             await runInteractiveTortureSuite()
+        case "images":
+            await runImageTortureSuite()
         case "bare-resize":
             await runBareResizeIsolation(threadID: entry.id)
         default:
@@ -277,6 +279,33 @@ struct ChatRealThreadBenchmarkRunner: ViewModifier {
                 _ = await benchmark.runResizeBenchmark(
                     in: window, minimumWidth: 600, seconds: 2, label: "resize-extreme-20mb")
             }
+        #endif
+        emitMemoryCheckpoint(label: "memory-final")
+    }
+
+    /// Benchmarks opening, scrolling, flinging, resizing, and memory footprint
+    /// on the 500+ image feed torture chat (`-ChatAutoBenchmark images`).
+    private func runImageTortureSuite() async {
+        let buildStarted = ContinuousClock.now
+        let detail = ChatSyntheticBenchmarkThread.imageTortureThread()
+        store.insertSyntheticBenchmarkThread(detail)
+        let buildMs = Self.milliseconds(buildStarted.duration(to: .now))
+        guard await measureOpenCheckpoint(threadID: detail.id, label: "open-images-500", buildMs: buildMs) else {
+            return
+        }
+
+        try? await Task.sleep(for: .milliseconds(32))
+        _ = await benchmark.runScrollBenchmark(
+            pointsPerSecond: 3_000, maximumSweepSeconds: 3, label: "scroll-images-500")
+        _ = await benchmark.runScrollBenchmark(
+            pointsPerSecond: 8_000, maximumSweepSeconds: 2, label: "fling-images-500")
+        #if os(macOS)
+            if let window = ChatBenchmarkModel.appWindow() {
+                _ = await benchmark.runResizeBenchmark(
+                    in: window, minimumWidth: 460, seconds: 2, label: "resize-images-500")
+            }
+        #else
+            _ = await benchmark.runIOSWidthSweepBenchmark(seconds: 2, label: "resize-ios-images-500")
         #endif
         emitMemoryCheckpoint(label: "memory-final")
     }

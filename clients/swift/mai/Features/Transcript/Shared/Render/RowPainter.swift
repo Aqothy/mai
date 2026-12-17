@@ -54,7 +54,7 @@ nonisolated enum RowPainter {
         case .tableBody(let layout):
             drawGrid(
                 layout, origin: .zero, width: layout.gridSize.width, clip: clip, palette: palette, in: context)
-        case .actions, .empty:
+        case .actions, .imageAttachments, .empty:
             break
         }
     }

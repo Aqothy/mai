@@ -29,6 +29,7 @@ struct TranscriptChatView: View {
                 ]
             },
             overlayProvider: provider,
+            imageProvider: controller.imageProvider,
             onTapItem: { itemID, _ in controller.handleTap(itemID: itemID) },
             accessibilityLabel: "Transcript"
         )

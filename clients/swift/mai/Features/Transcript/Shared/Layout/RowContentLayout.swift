@@ -20,6 +20,8 @@ nonisolated enum RowContentLayout: Sendable {
     /// The actions under a finished turn, from `origin`: copy the reply's
     /// Markdown (resolved lazily on click when `hasReply` is true) and fork.
     case actions(turnID: String, hasReply: Bool, origin: CGPoint)
+    /// GPU-composited image attachment slots (zero `IOSurface` raster bands).
+    case imageAttachments([DisplayImageSlot])
     case empty
 }
 
@@ -35,7 +37,7 @@ nonisolated extension RowContentLayout {
             code.retainedBytes
         case .table(let table, _), .tableBody(let table):
             table.cells.reduce(0) { $0 + $1.layout.retainedBytes }
-        case .actions, .empty:
+        case .actions, .imageAttachments, .empty:
             0
         }
     }
@@ -94,7 +96,7 @@ nonisolated extension RowContentLayout {
             return clamp(rect)
         }
         switch self {
-        case .actions, .empty:
+        case .actions, .imageAttachments, .empty:
             return .zero
         case .text(let layout, let origin, let decorations):
             return textRect(layout, at: origin, hasParagraphDecorations: !decorations.isEmpty)
@@ -149,5 +151,10 @@ nonisolated extension RowContentLayout {
         default:
             return nil
         }
+    }
+
+    var imageSlots: [DisplayImageSlot] {
+        if case .imageAttachments(let slots) = self { return slots }
+        return []
     }
 }

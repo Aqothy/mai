@@ -71,7 +71,7 @@ nonisolated struct TranscriptBuilder {
             case .userMessage:
                 blocks.append(Block(item: .user(entry), isFoldable: false))
             case .assistantMessage:
-                guard !entry.text.isEmpty else { continue }
+                guard !entry.text.isEmpty || !entry.imageAttachments.isEmpty else { continue }
                 blocks.append(Block(item: .message(entry), isFoldable: true))
             case .reasoning:
                 guard entry.text.contains(where: { !$0.isWhitespace }) || hasStreamedBlocks("\(turn.id)|\(entry.ref)")
@@ -166,10 +166,28 @@ nonisolated struct TranscriptBuilder {
     private func append(_ item: Item, turnID: String, to rows: inout [TranscriptRow]) {
         switch item {
         case .user(let entry):
-            appendMessage(TranscriptMessage(kind: .user, turnID: turnID, ref: entry.ref), source: entry.text, to: &rows)
+            if !entry.text.isEmpty || entry.imageAttachments.isEmpty {
+                appendMessage(TranscriptMessage(kind: .user, turnID: turnID, ref: entry.ref), source: entry.text, to: &rows)
+            }
+            if !entry.imageAttachments.isEmpty {
+                rows.append(
+                    TranscriptRow(
+                        id: "images|\(turnID)|\(entry.ref)",
+                        kind: .imageAttachments(entry.imageAttachments, isUser: true),
+                        turnID: turnID))
+            }
         case .message(let entry):
-            appendMessage(
-                TranscriptMessage(kind: .assistant, turnID: turnID, ref: entry.ref), source: entry.text, to: &rows)
+            if !entry.text.isEmpty {
+                appendMessage(
+                    TranscriptMessage(kind: .assistant, turnID: turnID, ref: entry.ref), source: entry.text, to: &rows)
+            }
+            if !entry.imageAttachments.isEmpty {
+                rows.append(
+                    TranscriptRow(
+                        id: "images|\(turnID)|\(entry.ref)",
+                        kind: .imageAttachments(entry.imageAttachments, isUser: false),
+                        turnID: turnID))
+            }
         case .thought(let entry):
             appendMessage(
                 TranscriptMessage(kind: .thought, turnID: turnID, ref: entry.ref), source: entry.text, to: &rows)

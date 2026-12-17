@@ -51,6 +51,7 @@ struct TranscriptBuilderTests {
         case .turnActions: "actions"
         case .working: "working"
         case .notice: "notice"
+        case .imageAttachments: "images"
         }
     }
 

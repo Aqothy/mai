@@ -225,10 +225,12 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
     @MainActor @Test func devExtremeThreadsCatalogBuildsUltimateTortureThread() {
         let catalog = ChatSyntheticBenchmarkThread.devExtremeThreads()
-        #expect(catalog.count == 2)
+        #expect(catalog.count == 3)
         let torture = catalog.first(where: { $0.summary.id == ChatSyntheticBenchmarkThread.ultimateTortureID })?.build()
         #expect(torture != nil)
         #expect((torture?.turns.count ?? 0) == 100)
+        let images = catalog.first(where: { $0.summary.id == ChatSyntheticBenchmarkThread.imageTortureID })?.build()
+        #expect((images?.turns.count ?? 0) == 120)
     }
 
     #if os(iOS)

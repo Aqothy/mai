@@ -23,6 +23,8 @@ nonisolated enum TranscriptRowKind: Hashable, Sendable {
     case working(phrase: String)
     /// Warnings, errors, notices, plans, handoffs, and envelopes.
     case notice(title: String, text: String?)
+    /// One or more image attachments attached to a user or assistant message.
+    case imageAttachments([TranscriptImageAttachment], isUser: Bool)
 }
 
 nonisolated extension TranscriptRowKind {
@@ -32,7 +34,7 @@ nonisolated extension TranscriptRowKind {
     var isSelectable: Bool {
         switch self {
         case .userMessage, .markdownBlock, .pendingMessage, .thought, .notice: true
-        case .activity, .turnHeader, .turnActions, .working: false
+        case .activity, .turnHeader, .turnActions, .working, .imageAttachments: false
         }
     }
 }

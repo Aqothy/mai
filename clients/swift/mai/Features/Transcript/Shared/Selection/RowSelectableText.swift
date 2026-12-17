@@ -20,7 +20,7 @@ nonisolated enum RowSelectableText {
         case .notice(let title, let text):
             guard let text, !text.isEmpty else { return title }
             return title + "\n" + text
-        case .activity, .turnHeader, .turnActions, .working:
+        case .activity, .turnHeader, .turnActions, .working, .imageAttachments:
             return nil
         }
     }
@@ -58,7 +58,7 @@ nonisolated enum RowSelectableText {
         case .notice(let title, let text):
             guard let text, !text.isEmpty else { return title.utf16.count }
             return title.utf16.count + 1 + text.utf16.count
-        case .activity, .turnHeader, .turnActions, .working:
+        case .activity, .turnHeader, .turnActions, .working, .imageAttachments:
             return nil
         }
     }
@@ -155,7 +155,7 @@ nonisolated enum RowSelectableText {
         switch kind {
         case .markdownBlock(let block, _): trailingBreak(of: [block])
         case .userMessage(let blocks), .thought(let blocks): trailingBreak(of: blocks)
-        case .pendingMessage, .notice, .activity, .turnHeader, .turnActions, .working: .line
+        case .pendingMessage, .notice, .activity, .turnHeader, .turnActions, .working, .imageAttachments: .line
         }
     }
 
@@ -188,7 +188,7 @@ nonisolated enum RowSelectableText {
             }
         case .userMessage(let blocks), .thought(let blocks):
             blocksBlankLines(blocks)
-        case .pendingMessage, .notice, .activity, .turnHeader, .turnActions, .working:
+        case .pendingMessage, .notice, .activity, .turnHeader, .turnActions, .working, .imageAttachments:
             []
         }
     }

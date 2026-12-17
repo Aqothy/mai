@@ -16,6 +16,10 @@ extension TranscriptController {
         guard self.store == nil else { return }
         self.store = store
         self.threadID = threadID
+        imageProvider.setAttachmentFetcher { [weak store] attachmentID in
+            guard let store else { return nil }
+            return try await store.attachmentData(attachmentID: attachmentID)
+        }
         if let saved = store.savedTranscriptPlace(for: threadID) {
             restoreSavedPlace(saved)
         }
@@ -97,6 +101,21 @@ extension TranscriptController {
             metrics: { [self] messageID in streams[messageID]?.metrics ?? parsedMessages[messageID]?.metrics },
             hasStreamedBlocks: { [self] messageID in streams[messageID]?.blocks.isEmpty == false },
             expandedTurnIDs: expandedTurnIDs, workingPhrase: workingPhrase, plan: plan)
+        if firstChangedTurn <= 0 {
+            var allPayloads: [DisplayImageKey: String] = [:]
+            for turn in turns {
+                for entry in turn.entries where !entry.inlineImagePayloads.isEmpty {
+                    allPayloads.merge(entry.inlineImagePayloads) { _, newer in newer }
+                }
+            }
+            imageProvider.replaceInlinePayloads(allPayloads)
+        } else {
+            for turn in turns[min(firstChangedTurn, turns.count)...] {
+                for entry in turn.entries where !entry.inlineImagePayloads.isEmpty {
+                    imageProvider.registerInlinePayloads(entry.inlineImagePayloads)
+                }
+            }
+        }
         let existingCount = canvas.items.count
         guard existingCount > 0 else {
             setRows(builder.rows(for: turns))

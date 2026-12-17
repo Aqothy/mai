@@ -19,6 +19,7 @@ final class TranscriptController {
     }
 
     let canvas: DisplayController
+    let imageProvider = TranscriptImageProvider()
 
     // Content state used by TranscriptController+Rows.
     var store: ThreadStore?

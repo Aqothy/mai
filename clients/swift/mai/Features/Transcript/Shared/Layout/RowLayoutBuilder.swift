@@ -182,6 +182,23 @@ nonisolated enum RowLayoutBuilder {
             }
             let frame = CGRect(x: 0, y: 6, width: width, height: layout.size.height + 24)
             return (frame.height + 12, .notice(layout, frame: frame, textOrigin: CGPoint(x: 12, y: 18)))
+        case .imageAttachments(let attachments, let isUser):
+            let layout = TranscriptImageAttachment.layoutFrames(
+                count: attachments.count, isUser: isUser, width: width)
+            let contentMode: DisplayImageContentMode = attachments.count == 1 ? .aspectFit : .aspectFill
+            let slots = zip(attachments, layout.frames).map { attachment, frame in
+                DisplayImageSlot(
+                    id: attachment.id,
+                    frame: frame,
+                    source: .key(attachment.imageKey),
+                    contentMode: contentMode,
+                    placeholderColor: .surfaceBackground,
+                    cornerRadius: 12,
+                    borderWidth: 1,
+                    borderColor: .surfaceBorder,
+                    dynamicRange: .constrainedHigh)
+            }
+            return (layout.height, .imageAttachments(slots))
         }
     }
 

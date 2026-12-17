@@ -6,7 +6,9 @@ import Foundation
 
 /// Prepared chat row conforming to `AquaDisplay`'s item-rendering, selection,
 /// scrollable-region, and overlay protocols.
-nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegionPreparedItem, OverlayPreparedItem {
+nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegionPreparedItem, OverlayPreparedItem,
+    ImagePreparedItem
+{
     let size: CGSize
     let kind: TranscriptRowKind?
     let styleVersion: Int
@@ -74,6 +76,8 @@ nonisolated struct TranscriptPreparedRow: SelectablePreparedItem, ScrollableRegi
     var scrollableRegion: DisplayScrollableRegion? { content.scrollableRegion }
 
     func overlaySlots() -> [DisplayOverlaySlot] { content.overlaySlots() }
+
+    func imageSlots() -> [DisplayImageSlot] { content.imageSlots }
 }
 
 nonisolated private func transcriptStyle(from context: DisplayContext) -> TranscriptStyle {
@@ -137,6 +141,12 @@ nonisolated extension TranscriptRow: DisplayItem, SelectableDisplayItem, Accessi
             return DisplayAccessibilityDescriptor(label: summary, role: .staticText)
         case .working:
             return DisplayAccessibilityDescriptor(label: "Agent working", role: .staticText)
+        case .imageAttachments(let attachments, _):
+            let label =
+                attachments.count == 1
+                ? attachments[0].name
+                : "\(attachments.count) attached images: " + attachments.map(\.name).joined(separator: ", ")
+            return DisplayAccessibilityDescriptor(label: label, role: .image)
         default:
             guard let text = selectableText(context: context), !text.isEmpty else { return nil }
             let speaker: String

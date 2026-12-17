@@ -1,5 +1,8 @@
 #if DEBUG
+    import CoreGraphics
     import Foundation
+    import ImageIO
+    import UniformTypeIdentifiers
 
     /// A deterministic, daemon-free transcript for benchmarking the production
     /// chat timeline (`ChatView` → `ChatTimeline`).
@@ -287,10 +290,18 @@
                     }
                     answer = unique(built, tag: "\(identity)-\(turn)")
                 }
+                var userEntry = ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt)
+                var assistantEntry = ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer)
+                if turn.isMultiple(of: 4) || turn == 79 {
+                    userEntry.attachments = syntheticImageAttachments(
+                        count: turn == 79 ? 4 : (turn % 3) + 1, seed: turn * 7)
+                    assistantEntry.attachments = syntheticImageAttachments(
+                        count: turn == 79 ? 6 : ((turn / 4) % 4) + 1, seed: turn * 7 + 3)
+                }
                 let entries = [
-                    ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt),
+                    userEntry,
                     ThreadFixtures.entry(ref: "\(turnID)-thought", kind: .reasoning, text: thought),
-                    ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer),
+                    assistantEntry,
                 ]
                 turns.append(
                     ThreadFixtures.turn(
@@ -416,10 +427,18 @@
                     }
                     answer = unique(built, tag: "\(identity)-\(turn)")
                 }
+                var userEntry = ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt)
+                var assistantEntry = ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer)
+                if turn.isMultiple(of: 4) || turn == 79 {
+                    userEntry.attachments = syntheticImageAttachments(
+                        count: turn == 79 ? 4 : (turn % 3) + 1, seed: turn * 7)
+                    assistantEntry.attachments = syntheticImageAttachments(
+                        count: turn == 79 ? 6 : ((turn / 4) % 4) + 1, seed: turn * 7 + 3)
+                }
                 let entries = [
-                    ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt),
+                    userEntry,
                     ThreadFixtures.entry(ref: "\(turnID)-thought", kind: .reasoning, text: thought),
-                    ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer),
+                    assistantEntry,
                 ]
                 turns.append(
                     ThreadFixtures.turn(
@@ -431,6 +450,7 @@
 
         static let ultimateTortureID = "synthetic-benchmark-torture"
         static let ultimateTortureStreamingID = "synthetic-benchmark-torture-stream"
+        static let imageTortureID = "synthetic-benchmark-images"
 
         /// Single kitchen-sink worst-case chat combining every limit into one thread:
         /// - 1 MB single paragraph with BOM U+FEFF + 256 KB unspaced token
@@ -614,14 +634,22 @@
                     }
                 }
 
+                var userEntry = ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt)
+                var assistantEntry = ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer)
+                if turn.isMultiple(of: 4) || turn == 99 {
+                    userEntry.attachments = syntheticImageAttachments(
+                        count: turn == 99 ? 4 : (turn % 3) + 1, seed: turn * 11)
+                    assistantEntry.attachments = syntheticImageAttachments(
+                        count: turn == 99 ? 6 : ((turn / 4) % 5) + 1, seed: turn * 11 + 5)
+                }
                 var entries = [
-                    ThreadFixtures.entry(ref: "\(turnID)-user", kind: .userMessage, text: prompt),
+                    userEntry,
                     ThreadFixtures.entry(ref: "\(turnID)-thought", kind: .reasoning, text: thought),
                 ]
                 if includeTools {
                     for step in 0..<3 { entries.append(toolEntry(turnID: turnID, turn: turn, step: step)) }
                 }
-                entries.append(ThreadFixtures.entry(ref: "\(turnID)-assistant", kind: .assistantMessage, text: answer))
+                entries.append(assistantEntry)
                 turns.append(
                     ThreadFixtures.turn(
                         id: turnID, participant: summary.participants[0].id,
@@ -630,9 +658,47 @@
             return ThreadFixtures.detail(summary: summary, turns: turns)
         }
 
+        /// Dedicated image-heavy torture chat with 500+ varied-aspect-ratio, EXIF-rotated,
+        /// and transparent PNG attachments across 120 turns (single photos + 2–6 image grids).
+        static func imageTortureThread(
+            identity: String = imageTortureID,
+            title: String = "Image Feed Torture (500+ Images)"
+        ) -> ThreadDetail {
+            let base = Date(timeIntervalSince1970: 1_800_000_000)
+            let summary = ThreadFixtures.summary(
+                id: identity, title: title, cwd: "/Users/example/Project",
+                agent: ("synthetic", "Synthetic"), createdAt: base, updatedAt: base)
+            let gridCounts = [1, 2, 3, 4, 6]
+            var turns: [TurnView] = []
+            turns.reserveCapacity(120)
+            for turn in 0..<120 {
+                let turnID = "\(identity)-turn-\(turn)"
+                let startedAt = base.addingTimeInterval(Double(turn) * 60)
+                let userCount = gridCounts[turn % gridCounts.count]
+                let assistantCount = gridCounts[(turn + 2) % gridCounts.count]
+                var userEntry = ThreadFixtures.entry(
+                    ref: "\(turnID)-user", kind: .userMessage,
+                    text: turn.isMultiple(of: 5)
+                        ? ""
+                        : "Turn \(turn + 1): compare these \(userCount) reference image(s).")
+                userEntry.attachments = syntheticImageAttachments(count: userCount, seed: turn * 13)
+                var assistantEntry = ThreadFixtures.entry(
+                    ref: "\(turnID)-assistant", kind: .assistantMessage,
+                    text: "Rendered \(assistantCount) output preview(s) for turn \(turn + 1) (JPEG, EXIF-rotated, and alpha PNG).")
+                assistantEntry.attachments = syntheticImageAttachments(
+                    count: assistantCount, seed: turn * 13 + 7)
+                turns.append(
+                    ThreadFixtures.turn(
+                        id: turnID, participant: summary.participants[0].id,
+                        startedAt: startedAt, settledAt: startedAt.addingTimeInterval(15),
+                        entries: [userEntry, assistantEntry]))
+            }
+            return ThreadFixtures.detail(summary: summary, turns: turns)
+        }
+
         /// Lazy sidebar catalog for `-ChatDevExtremeThreads YES`: one unified
-        /// kitchen-sink torture chat (plus a live-streaming variant for streaming
-        /// contention and warm thread-switch testing).
+        /// kitchen-sink torture chat (plus a live-streaming variant and a dedicated
+        /// 500+ image feed torture chat).
         static func devExtremeThreads() -> [(summary: ThreadSummary, build: () -> ThreadDetail)] {
             let base = Date(timeIntervalSince1970: 1_800_000_000)
             func summary(id: String, title: String, offset: TimeInterval) -> ThreadSummary {
@@ -658,7 +724,93 @@
                             title: "Ultimate Torture + Live Streaming")
                     }
                 ),
+                (
+                    summary(id: imageTortureID, title: "Image Feed Torture (500+ Images)", offset: 800),
+                    { imageTortureThread() }
+                ),
             ]
+        }
+
+        // MARK: Synthetic Image Pool
+
+        private struct SyntheticImageAsset: Sendable {
+            let base64: String
+            let mimeType: String
+            let ext: String
+        }
+
+        private static let syntheticImagePool: [SyntheticImageAsset] = {
+            let specs: [(w: Int, h: Int, isPNG: Bool, orientation: Int?)] = [
+                (1200, 900, false, nil),
+                (900, 1200, false, nil),
+                (1000, 1000, false, nil),
+                (1600, 500, false, nil),
+                (1200, 800, false, 6),  // EXIF 90-degree rotation
+                (800, 800, true, nil),  // Transparent PNG
+            ]
+            return (0..<48).map { index in
+                let spec = specs[index % specs.count]
+                let data = makeProceduralImageData(
+                    width: spec.w, height: spec.h, seed: UInt64(index + 1),
+                    isPNG: spec.isPNG, orientation: spec.orientation)
+                return SyntheticImageAsset(
+                    base64: data.base64EncodedString(),
+                    mimeType: spec.isPNG ? "image/png" : "image/jpeg",
+                    ext: spec.isPNG ? "png" : "jpg")
+            }
+        }()
+
+        private static func syntheticImageAttachments(count: Int, seed: Int) -> [Attachment] {
+            let pool = syntheticImagePool
+            return (0..<count).map { offset in
+                let asset = pool[(seed + offset) % pool.count]
+                return Attachment(
+                    data: asset.base64,
+                    kind: "image",
+                    mimeType: asset.mimeType,
+                    name: "mock-\(seed + offset).\(asset.ext)",
+                    uri: nil)
+            }
+        }
+
+        private static func makeProceduralImageData(
+            width: Int, height: Int, seed: UInt64, isPNG: Bool, orientation: Int?
+        ) -> Data {
+            let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            let alpha: CGImageAlphaInfo = isPNG ? .premultipliedFirst : .noneSkipFirst
+            guard
+                let ctx = CGContext(
+                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: cs, bitmapInfo: alpha.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return Data() }
+            var rng = seed == 0 ? 1 : seed &* 0x9E37_79B9_7F4A_7C15
+            func next() -> CGFloat {
+                rng = rng &* 6364136223846793005 &+ 1
+                return CGFloat((rng >> 32) & 0xFFFF) / 65535.0
+            }
+            if !isPNG {
+                ctx.setFillColor(red: 0.12 + next() * 0.65, green: 0.12 + next() * 0.65, blue: 0.18 + next() * 0.65, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            for _ in 0..<24 {
+                ctx.setFillColor(
+                    red: next(), green: next(), blue: next(),
+                    alpha: isPNG ? (0.45 + next() * 0.5) : (0.5 + next() * 0.5))
+                let rw = CGFloat(width) * (0.12 + next() * 0.35)
+                let rh = CGFloat(height) * (0.12 + next() * 0.35)
+                ctx.fillEllipse(in: CGRect(x: next() * CGFloat(width) - rw * 0.3, y: next() * CGFloat(height) - rh * 0.3, width: rw, height: rh))
+            }
+            guard let image = ctx.makeImage() else { return Data() }
+            let out = NSMutableData()
+            let utType: UTType = isPNG ? .png : .jpeg
+            guard let dest = CGImageDestinationCreateWithData(out, utType.identifier as CFString, 1, nil) else {
+                return Data()
+            }
+            var props: [CFString: Any] = isPNG ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.72]
+            if let orientation { props[kCGImagePropertyOrientation] = orientation }
+            CGImageDestinationAddImage(dest, image, props as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { return Data() }
+            return out as Data
         }
 
         // MARK: Content

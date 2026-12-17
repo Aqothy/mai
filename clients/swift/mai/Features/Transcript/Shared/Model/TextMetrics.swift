@@ -27,7 +27,7 @@ nonisolated struct TextMetrics: Hashable, Sendable {
         case .notice(let title, let text):
             bytes = title.utf8.count + (text?.utf8.count ?? 0)
             selectableUTF16 = RowSelectableText.utf16Length(for: kind)
-        case .activity, .turnHeader, .turnActions, .working:
+        case .activity, .turnHeader, .turnActions, .working, .imageAttachments:
             break
         }
     }

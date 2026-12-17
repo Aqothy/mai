@@ -53,6 +53,10 @@ nonisolated enum HeightEstimator {
             height = 17 + style.font(.callout).lineHeight
         case .turnActions:
             height = TranscriptAccessoryKind.defaultSize + 6
+        case .imageAttachments(let attachments, let isUser):
+            height = TranscriptImageAttachment.layoutFrames(
+                count: attachments.count, isUser: isUser, width: width
+            ).height
         }
         return max(1, ceil(height))
     }

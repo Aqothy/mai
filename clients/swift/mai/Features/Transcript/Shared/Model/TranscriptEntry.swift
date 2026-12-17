@@ -1,3 +1,4 @@
+import AquaDisplay
 import Foundation
 
 /// What the transcript needs of one entry, copied out of `EntryView` so the
@@ -15,6 +16,8 @@ nonisolated struct TranscriptEntry: Sendable {
     let activityPhrase: TranscriptActivityPhrase
     let isRunningInBackground: Bool
     let hasRequestRecord: Bool
+    let imageAttachments: [TranscriptImageAttachment]
+    let inlineImagePayloads: [DisplayImageKey: String]
 
     init(_ entry: EntryView) {
         ref = entry.ref
@@ -27,5 +30,8 @@ nonisolated struct TranscriptEntry: Sendable {
         activityPhrase = TranscriptActivityPhrase(entry)
         isRunningInBackground = entry.itemStatus == .inProgress && entry.tool?.background == true
         hasRequestRecord = entry.request != nil
+        let extracted = TranscriptImageAttachment.extract(from: entry.attachments)
+        imageAttachments = extracted.items
+        inlineImagePayloads = extracted.inlinePayloads
     }
 }

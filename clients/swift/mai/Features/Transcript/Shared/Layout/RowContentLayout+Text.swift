@@ -33,7 +33,7 @@ nonisolated extension RowContentLayout {
             return Self.cellSegments(table, gridOrigin: CGPoint(x: frame.minX, y: frame.minY + table.toolbarHeight))
         case .tableBody(let table):
             return Self.cellSegments(table, gridOrigin: .zero)
-        case .header, .actions, .empty:
+        case .header, .actions, .imageAttachments, .empty:
             return []
         }
     }
