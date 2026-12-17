@@ -965,7 +965,7 @@ func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before,
 // pre is what notePerson needs from the state before a step.
 type pre struct {
 	deliveries int
-	answers    bool                 // IEvent: it answers an open or a settings change in flight
+	answers    bool                 // IEvent: it answers a settings change, or opens a session, in flight
 	sent       []model.Setting      // the settings that effect carried
 	running    model.TurnID         // IEvent: the session's running turn
 	queues     [][]model.DeliveryID // CStop: every thread's queued messages that aren't replies
@@ -976,7 +976,8 @@ func snapshot(s *k.State, in model.Input) pre {
 	if in.Kind == model.IEvent {
 		p.running = s.Parts[in.Part].Running
 		if i := slices.IndexFunc(s.Inflight, func(e model.Effect) bool {
-			return e.ID == in.Effect && (e.Kind == model.EOpen || e.Kind == model.EConfigure)
+			// A failed open answers nothing: its settings go with the next one.
+			return e.ID == in.Effect && (e.Kind == model.EOpen && in.Ev == model.EvOpened || e.Kind == model.EConfigure)
 		}); i >= 0 {
 			p.answers, p.sent = true, s.Inflight[i].Settings
 		}
