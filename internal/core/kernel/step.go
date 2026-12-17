@@ -340,10 +340,7 @@ func (s *State) itemEvent(in model.Input) {
 		s.upsert(in.Part, in.Item, in.Turn, in.ItemKind, in.Status, in.Text)
 		return
 	}
-	if int(in.Item) >= len(s.Items) || !s.Items[in.Item].Exists || s.Items[in.Item].Part != in.Part {
-		return // the adapter upserts an item before it appends to it
-	}
-	it := s.item(in.Item)
+	it := s.item(in.Item) // the adapter upserts an item before it appends to it
 	it.Segs = append(it.Segs, in.Text)
 	it.Len += len(in.Text)
 }
