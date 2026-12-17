@@ -171,8 +171,8 @@ type Participant struct {
 	// Lost: its session ended on an agent that can't reopen one (ACP without session/load
 	// or session/resume), so the provider has none of the thread. The next message goes to
 	// a new session with every turn, its own included.
-	Lost bool
-	Tasks    int // background tasks the provider reports running in this session
+	Lost  bool
+	Tasks int // background tasks the provider reports running in this session
 	// Stale: turns ran on the open session outside maiD (the adapter found the session file
 	// changed when maiD sent). The session is reopened, which imports them, before anything
 	// is sent; it waits for a running turn or background task to end first.
@@ -242,7 +242,8 @@ const (
 	EProbe           // the one check after a cut, against the agent's own record
 	EStopTask        // end one background task (Item) without ending the session
 	ERespond         // answer Request with its row's Answer
-	EConfigure       // set the session's settings to Text
+	EConfigure       // set the session's settings to Settings
+	ETitle           // the person renamed the thread to Text (Codex thread/name/set, ACP session/set_title)
 )
 
 func (k EKind) String() string {
@@ -278,6 +279,7 @@ type Effect struct {
 	Origin   Origin    // EOpen: how a new thread's session opens
 	Settings []Setting // EOpen: all the session should have; EConfigure: the person's changes
 	Why      Why       // ERelease
+	Text     string    // ETitle
 }
 
 // Spawn records an agent's spawn by its natural key (the tool call's key): MCP has no
@@ -543,6 +545,7 @@ const (
 	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
 	EvRequestClosed // RequestClosed: the agent withdrew Request, or its turn ended
 	EvConfig        // ConfigChanged: the agent itself changed some of its session's Settings
+	EvTitle         // the agent named its session Text; the latest name, its or the person's, is the title
 )
 
 type Probe uint8

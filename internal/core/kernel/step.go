@@ -307,6 +307,8 @@ func (s *State) event(in model.Input) {
 		grow(&s.Requests, int(in.Request))
 		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
 		s.Asking = append(s.Asking, in.Request)
+	case model.EvTitle:
+		s.thread(pt.Thread).Title = in.Text
 	case model.EvConfig:
 		// The person's pending change to the same setting reaches the agent after this one,
 		// so it still wins.

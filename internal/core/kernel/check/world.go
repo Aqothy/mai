@@ -1419,6 +1419,8 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 			ws.Settings = setSetting(ws.Settings, st)
 		}
 		ev(model.Input{Ev: model.EvOpened, Settings: ws.Settings})
+	case model.ETitle:
+		ev(model.Input{Ev: model.EvDone})
 	case model.EConfigure:
 		// A refusal changes nothing, as Codex refuses a settings update whole.
 		result := model.EvDone

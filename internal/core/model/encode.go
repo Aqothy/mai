@@ -45,6 +45,7 @@ func (e *Enc) Effect(x Effect) {
 	e.I(x.Hi)
 	e.Bool(x.All)
 	e.U(uint8(x.Why))
+	e.S(x.Text)
 	e.I(int(x.Item))
 	e.I(int(x.Request))
 	e.Origin(x.Origin)

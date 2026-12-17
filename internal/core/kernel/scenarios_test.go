@@ -338,3 +338,18 @@ func TestLostSessionHandsOverAll(t *testing.T) {
 		t.Fatalf("after it is taken: seen %d, lost %v", pt.Seen, pt.Lost)
 	}
 }
+
+// The thread's title is the latest name, the agent's or the person's; a rename reaches the
+// agent's session.
+func TestTitleLatestWins(t *testing.T) {
+	s := New(1, 1, 1, false)
+	running(&s, model.Caps{})
+	s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 1, Part: 0, Ev: model.EvTitle, Text: "agent's"})
+	if s.Threads[0].Title != "agent's" {
+		t.Fatalf("title %q after the agent named it", s.Threads[0].Title)
+	}
+	b := s.Step(model.Input{Kind: model.ICommand, Seq: 2, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "mine"})
+	if e := first(b, model.ETitle); s.Threads[0].Title != "mine" || e.Text != "mine" || e.Part != 0 {
+		t.Fatalf("title %q, rename sent %+v", s.Threads[0].Title, e)
+	}
+}

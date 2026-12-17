@@ -117,6 +117,13 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 	case model.CUpdate:
 		if in.Fields&model.FieldTitle != 0 {
 			th.Title = in.Text
+			for _, p := range th.Parts {
+				if s.Parts[p].Session == model.SLive {
+					e := s.effect(model.ETitle, p)
+					e.Text = in.Text
+					s.issue(b, e)
+				}
+			}
 		}
 		if in.Fields&model.FieldPin != 0 {
 			th.Pinned = in.Pin
