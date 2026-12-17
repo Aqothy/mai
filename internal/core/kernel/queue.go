@@ -126,6 +126,11 @@ func (s *State) hasInflight(match func(model.Effect) bool) bool {
 	return slices.ContainsFunc(s.Inflight, match)
 }
 
+// inFlight reports whether an effect of kind for p's session awaits its answer.
+func (s *State) inFlight(kind model.EKind, p model.ParticipantID) bool {
+	return s.hasInflight(func(e model.Effect) bool { return e.Kind == kind && e.Part == p })
+}
+
 // anyEffect makes takeInflight match an effect of any kind.
 const anyEffect model.EKind = 255
 

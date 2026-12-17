@@ -355,7 +355,7 @@ func (s *State) partOK(p model.ParticipantID) error {
 		s model.SState
 		e model.EKind
 	}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}} {
-		if pt.Session == st.s && !s.hasInflight(func(e model.Effect) bool { return e.Kind == st.e && e.Part == p }) {
+		if pt.Session == st.s && !s.inFlight(st.e, p) {
 			return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
 		}
 	}

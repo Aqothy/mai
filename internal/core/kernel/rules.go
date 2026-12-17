@@ -85,7 +85,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 	// An import opens at once, so its history shows before anyone sends, and a draft a client
 	// shows does, so its options are live; a fork, like any thread, opens with its first message.
 	if (s.importing(p) || s.drafting(p)) && proc.State == model.PUp && !draining &&
-		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
+		!s.inFlight(model.EOpen, p) {
 		s.open(b, p)
 		changed = true
 	}
@@ -111,7 +111,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 	}
 
 	if len(pt.Pending) > 0 && pt.Session == model.SLive && proc.State == model.PUp && !draining &&
-		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EConfigure && e.Part == p }) {
+		!s.inFlight(model.EConfigure, p) {
 		e := s.effect(model.EConfigure, p)
 		e.Settings = pt.Pending
 		s.issue(b, e)
@@ -122,7 +122,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 	// sends nothing, so it runs on a held thread too, and nothing the agent might start by
 	// itself can come of it.
 	if pt.Cut != model.CutNone && proc.State == model.PUp && !draining &&
-		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EProbe && e.Part == p }) {
+		!s.inFlight(model.EProbe, p) {
 		e := s.effect(model.EProbe, p)
 		if h := s.head(pt.Thread); h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p {
 			e.Delivery = h
@@ -165,7 +165,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 		}
 		return false
 	}
-	if pt.Session == model.SNone && !s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
+	if pt.Session == model.SNone && !s.inFlight(model.EOpen, p) {
 		s.open(b, p)
 		return true
 	}
