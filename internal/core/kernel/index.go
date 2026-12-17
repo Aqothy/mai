@@ -61,7 +61,7 @@ func (s *State) index() *index {
 // and no Force stop naming it. Nothing a process does concerns a dormant participant.
 func (s *State) dormant(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	if pt.Session != model.SNone || pt.Running != 0 || pt.Cut != model.CutNone || pt.ForceGen != 0 || s.opening(p) || s.drafting(p) {
+	if pt.Session != model.SNone || pt.Running != 0 || pt.Cut != model.CutNone || pt.ForceGen != 0 || s.opening(p) || s.eager(p) {
 		return false
 	}
 	h := s.head(pt.Thread)

@@ -84,7 +84,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 
 	// An import opens at once, so its history shows before anyone sends, and a draft a client
 	// shows does, so its options are live; a fork, like any thread, opens with its first message.
-	if (s.importing(p) || s.drafting(p)) && proc.State == model.PUp && !draining &&
+	if s.eager(p) && proc.State == model.PUp && !draining &&
 		!s.inFlight(model.EOpen, p) {
 		s.open(b, p)
 		changed = true
@@ -339,7 +339,8 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 		s.issue(b, s.procEffect(model.EKill, slot))
 		return true
 	}
-	// A process is wanted for a session with a message to dispatch, or a cut to check.
+	// A process is wanted for a session with a message to dispatch, a cut to check, or an
+	// import or shown draft to open.
 	wanted := false
 	hasSession := false
 	for _, q := range s.active(slot) {
@@ -353,7 +354,7 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 		}
 		h := s.head(pt.Thread)
 		if th.Hold != model.HoldFrozen && (pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == q && !s.held(pt.Thread) ||
-			(s.importing(q) || s.drafting(q)) && !mut("op-not-wanted")) {
+			s.eager(q) && !mut("op-not-wanted")) {
 			wanted = true
 		}
 	}
@@ -426,16 +427,15 @@ func (s *State) opening(p model.ParticipantID) bool {
 		th.Address == p && s.Parts[p].Session == model.SNone
 }
 
-// drafting reports whether p's session should open for its draft: a client shows the draft
-// and nothing holds it.
-func (s *State) drafting(p model.ParticipantID) bool {
+// eager reports whether p's session opens before any message: an import's, so its history
+// shows, or that of a draft a client shows, so its options are live.
+func (s *State) eager(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
+	if s.opening(p) {
+		return th.Origin.Kind == model.OriginImport
+	}
 	return th.Draft && th.Exists && th.Open && th.Hold == model.HoldNone && th.Address == p &&
 		s.Parts[p].Session == model.SNone && !mut("draft-not-opened")
-}
-
-func (s *State) importing(p model.ParticipantID) bool {
-	return s.opening(p) && s.Threads[s.Parts[p].Thread].Origin.Kind == model.OriginImport
 }
 
 // open opens p's session with the person's settings: as its thread's fork or import while that
