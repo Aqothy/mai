@@ -8,17 +8,6 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// floorAsserts: a Prompt starts a turn in a thread only when no other participant's turn
-// runs there (one turn per thread).
-func (s *State) floorAsserts(e model.Effect) error {
-	for _, p := range s.Threads[e.Thread].Parts {
-		if p != e.Part && s.Parts[p].Running != 0 {
-			return fmt.Errorf("prompt to p%d while p%d's turn runs in t%d", e.Part, p, e.Thread)
-		}
-	}
-	return nil
-}
-
 // Asserts are the kernel's self-checks on one step: what it issued and created, given the
 // state after the step, and its state's invariants. The daemon runs them before every commit
 // (Contained); the checker and a journal replay run the same ones.
@@ -65,8 +54,10 @@ func (s *State) Asserts(b model.Batch) error {
 					return fmt.Errorf("steer into t%d's turn %d, which is being stopped or has ended", e.Thread, e.Turn)
 				}
 			}
-			if err := s.floorAsserts(e); err != nil {
-				return err
+			for _, p := range s.Threads[e.Thread].Parts { // one turn per thread
+				if p != e.Part && s.Parts[p].Running != 0 {
+					return fmt.Errorf("prompt to p%d while p%d's turn runs in t%d", e.Part, p, e.Thread)
+				}
 			}
 			if k := s.Deliveries[e.Delivery].Kind; !e.Steer && (k == model.DBrief || k == model.DReply) &&
 				s.MaxRunning > 0 && s.agentLoad(e.Thread) > s.MaxRunning {
