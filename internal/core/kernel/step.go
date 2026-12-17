@@ -97,7 +97,8 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 
 // stop applies a person's Stop to one thread: its queue waits, and the messages queued in it
 // as instructions (a person's, a brief, a Continue) are held until the person sends them
-// now, as Codex and Claude Code put queued messages back in the input box on Esc. Replies
+// now, as the Codex TUI puts queued messages back in its composer after an interrupt
+// (`codex-rs/tui/src/app/tests.rs`). Replies
 // stay queued: they go with the person's next message. Force stop also ends the processes
 // the thread runs on, at once.
 func (s *State) stop(t model.ThreadID, force bool) {
