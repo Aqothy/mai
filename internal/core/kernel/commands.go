@@ -43,11 +43,8 @@ func (s *State) command(in model.Input, b *model.Batch) {
 		t = s.Requests[in.Request].Thread
 	case model.CItemStop:
 		t = s.Items[in.Item].Thread
-	case model.CCreate:
+	case model.CCreate, model.CFork, model.CImport:
 		reply(s.create(in))
-		return
-	case model.CFork, model.CImport:
-		reply(s.operation(in))
 		return
 	}
 	th := s.Threads[t]
@@ -238,21 +235,6 @@ func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 	return true
 }
 
-// create makes thread in.Thread, a client-made ID past the existing ones, with a participant
-// on in.Instance and, if in.Delivery is set, its first message.
-func (s *State) create(in model.Input) model.Result {
-	t := in.Thread
-	if !s.unused(t) || !s.instanceOK(in.Instance) {
-		return model.RInvalid
-	}
-	p := s.addThread(t, in.Text, in.Project, in.Instance, in.Settings)
-	if in.Delivery != 0 {
-		return s.send(t, p, in.Delivery, false)
-	}
-	s.thread(t).Draft = true
-	return model.ROK
-}
-
 // unused reports whether a new thread may take ID t: no thread ever had it. The daemon picks
 // IDs, and one it gave a call that hasn't been stepped yet may be below a later one's.
 func (s *State) unused(t model.ThreadID) bool {
@@ -273,15 +255,19 @@ func (s *State) addThread(t model.ThreadID, title string, project model.ProjectI
 	return p
 }
 
-// operation makes thread in.Thread: a fork of the turns through in.Turn, with the forked
-// thread's first message if in.Delivery, or an import of a native session.
-func (s *State) operation(in model.Input) model.Result {
+// create makes thread in.Thread with a participant on in.Instance: a new one, a fork of the
+// turns through in.Turn, or an import of a native session; with in.Delivery, its first
+// message. A new thread without one is a draft.
+func (s *State) create(in model.Input) model.Result {
 	if !s.unused(in.Thread) || !s.instanceOK(in.Instance) {
 		return model.RInvalid
 	}
-	o, title := model.Origin{Kind: model.OriginImport, From: model.NoPart, Key: in.Text}, ""
+	var o model.Origin
 	var log []model.TurnID
-	if in.Cmd == model.CFork {
+	switch in.Cmd {
+	case model.CImport:
+		o, in.Text = model.Origin{Kind: model.OriginImport, From: model.NoPart, Key: in.Text}, ""
+	case model.CFork:
 		tu := s.findTurn(in.Turn)
 		if tu == nil {
 			return model.RInvalid
@@ -292,14 +278,15 @@ func (s *State) operation(in model.Input) model.Result {
 			return model.RInvalid
 		}
 		o = model.Origin{Kind: model.OriginFork, From: tu.Part, At: in.Turn}
-		title, in.Project, log = in.Text, from.Project, slices.Clone(from.Log[:i+1])
+		in.Project, log = from.Project, slices.Clone(from.Log[:i+1])
 	}
-	p := s.addThread(in.Thread, title, in.Project, in.Instance, in.Settings)
+	p := s.addThread(in.Thread, in.Text, in.Project, in.Instance, in.Settings)
 	th := s.thread(in.Thread)
 	th.Origin, th.Log = o, log
 	if in.Delivery != 0 {
 		return s.send(in.Thread, p, in.Delivery, false)
 	}
+	th.Draft = in.Cmd == model.CCreate
 	return model.ROK
 }
 
