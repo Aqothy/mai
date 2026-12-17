@@ -2,7 +2,10 @@
 // store and the hub share.
 package model
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // IDs are typed so one kind can't be passed where another is meant. Delivery 0, turn 0 and
 // generation 0 mean none; a thread with no parent has NoThread.
@@ -250,8 +253,15 @@ const (
 	ETitle           // the person renamed the thread to Text (Codex thread/name/set, ACP session/set_title)
 )
 
+var eKindNames = [...]string{EStart: "Start", EKill: "Kill", EStop: "Stop", EOpen: "Open", EPrompt: "Prompt",
+	EInterrupt: "Interrupt", ERelease: "Release", EProbe: "Probe", EStopTask: "StopTask", ERespond: "Respond",
+	EConfigure: "Configure", ETitle: "Title"}
+
 func (k EKind) String() string {
-	return [...]string{"Start", "Kill", "Stop", "Open", "Prompt", "Interrupt", "Release", "Probe", "StopTask", "Respond", "Configure"}[k]
+	if int(k) < len(eKindNames) {
+		return eKindNames[k]
+	}
+	return "EKind(" + strconv.Itoa(int(k)) + ")"
 }
 
 // Why says what asked for a release.
