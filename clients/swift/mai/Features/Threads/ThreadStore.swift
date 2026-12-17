@@ -74,14 +74,6 @@ final class ThreadStore {
         sessionsByID[threadID]?.transcriptMeasuredHeights
     }
 
-    func setTranscriptMeasuredHeights(_ heights: DisplayMeasuredSizes?, for threadID: String) {
-        guard var session = sessionsByID[threadID] else { return }
-        session.measuredHeightsTask?.cancel()
-        session.measuredHeightsTask = nil
-        session.transcriptMeasuredHeights = heights
-        sessionsByID[threadID] = session
-    }
-
     func saveTranscriptMeasuredHeights(
         for threadID: String,
         compute: @escaping @Sendable () -> DisplayMeasuredSizes?

@@ -187,11 +187,6 @@ nonisolated struct ThreadDetail {
 extension ThreadDetail {
     var status: MaidThreadStatus? { MaidThreadStatus(rawValue: summary.status) }
 
-    /// The running turn, which the chat shows live.
-    var runningTurn: TurnView? {
-        turns.last { $0.turnState == .running }
-    }
-
     var latestTurn: TurnView? { turns.last }
 
     /// The participant the composer talks to: the thread's address, else its
@@ -228,5 +223,4 @@ extension DeliveryView {
 extension ThreadSummary {
     nonisolated var threadStatus: MaidThreadStatus? { MaidThreadStatus(rawValue: status) }
     nonisolated var holdReason: MaidHold? { hold.flatMap(MaidHold.init(rawValue:)) }
-    nonisolated var originKind: MaidOriginKind? { MaidOriginKind(rawValue: origin.kind) }
 }

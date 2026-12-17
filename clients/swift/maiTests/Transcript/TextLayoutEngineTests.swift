@@ -55,7 +55,8 @@ struct TextLayoutEngineTests {
     @Test func taskListItemsEmitCheckboxDecorationsAndIndentFirstLine() {
         let blocks = MarkdownPlanner.blocks(from: "- [ ] First task\n- [x] Second task\n")
         let (rendered, decorations) = RowLayoutBuilder.proseWithDecorations(blocks, width: 300, style: style)
-        #expect(decorations.allRendered(for: rendered).map(\.kind) == [.taskUnchecked, .taskChecked])
+        let drawn = rendered.lines.indices.flatMap { decorations.renderedDecorations(for: rendered, lineAt: $0) }
+        #expect(drawn.map(\.kind) == [.taskUnchecked, .taskChecked])
         #expect(rendered.lines.count == 2)
         #expect(rendered.lines.allSatisfy { $0.x == style.listIndent })
         #expect(rendered.string == "First task\nSecond task")

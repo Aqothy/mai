@@ -948,8 +948,12 @@ struct TranscriptControllerScrollTests {
             gate.wait()
             return stale
         }
-        store.setTranscriptMeasuredHeights(newer, for: thread.id)
+        store.saveTranscriptMeasuredHeights(for: thread.id) { newer }
         gate.signal()
+        for _ in 0..<100 where store.transcriptMeasuredHeights(for: thread.id)?.itemSizes[firstRowID]?.height != 288 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // The stale save, now unblocked, must not land over the newer one.
         try await Task.sleep(for: .milliseconds(30))
         #expect(store.transcriptMeasuredHeights(for: thread.id)?.itemSizes[firstRowID]?.height == 288)
     }

@@ -77,11 +77,6 @@ nonisolated struct MarkdownTextDecorations: Equatable, Sendable {
         return result
     }
 
-    func allRendered(for layout: TextLayout) -> [Rendered] {
-        guard !byParagraph.isEmpty else { return [] }
-        return layout.lines.indices.flatMap { renderedDecorations(for: layout, lineAt: $0) }
-    }
-
     func draw(
         for layout: TextLayout, at origin: CGPoint, clip: CGRect, palette: TranscriptPalette,
         in context: CGContext

@@ -48,10 +48,6 @@ final class DraftPreferencesStore {
         }
     }
 
-    func configValue(providerID: String, optionID: String) -> JSONAny? {
-        configByProviderID[providerID]?[optionID]
-    }
-
     func configValues(providerID: String) -> [String: JSONAny] {
         configByProviderID[providerID] ?? [:]
     }

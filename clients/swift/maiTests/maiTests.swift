@@ -197,7 +197,8 @@ struct ThreadStoreTests {
             width: 320, themeVersion: 1,
             itemSizes: ["reply": CGSize(width: 320, height: 84)],
             groupSizes: ["reply": CGSize(width: 320, height: 84)])
-        store.setTranscriptMeasuredHeights(measured, for: "thread-0")
+        store.saveTranscriptMeasuredHeights(for: "thread-0") { measured }
+        await waitUntil { store.transcriptMeasuredHeights(for: "thread-0") == measured }
         #expect(store.transcriptMeasuredHeights(for: "thread-0") == measured)
 
         store.selectThread("thread-1")
@@ -472,12 +473,7 @@ struct ThreadStoreTests {
         #expect(restored.text(for: "thread-a") == "First prompt")
         #expect(restored.preferences.providerID == "codex")
         #expect(restored.preferences.workingDirectory == "/tmp/project")
-        #expect(
-            restored.preferences.configValue(
-                providerID: "codex",
-                optionID: "reasoning"
-            )?.value as? String == "high"
-        )
+        #expect(restored.preferences.configValues(providerID: "codex")["reasoning"]?.value as? String == "high")
 
         restored.setText("  \n", for: "thread-a")
         restored.flushPendingSave()

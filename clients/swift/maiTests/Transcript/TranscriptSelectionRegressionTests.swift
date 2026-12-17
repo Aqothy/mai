@@ -207,12 +207,12 @@ struct TranscriptSelectionRegressionTests {
             DisplaySelection(
                 anchor: TextPosition(itemID: "a1", offset: 0),
                 focus: TextPosition(itemID: "a1", offset: 5)))
-        controller.selectCurrentMessage()
+        controller.canvas.selectCurrentGroup()
         #expect(controller.selectedText() == "Agent part one\n\nlet x = 1")
         controller.selectAll()
         #expect(controller.selectedText() == "User question\n\nAgent part one\n\nlet x = 1\nFollow up")
         controller.setSelection(nil)
-        controller.selectCurrentMessage()
+        controller.canvas.selectCurrentGroup()
         #expect(controller.selectedText() == "User question\n\nAgent part one\n\nlet x = 1\nFollow up")
     }
 

@@ -45,7 +45,7 @@ struct ThreadReplayTests {
         #expect(live.turns[1].entries.last?.text == "sub")
         let child = try #require(live.children.first)
         #expect(live.children.count == 1)
-        #expect(child.originKind == .native && !child.origin.acceptsInput && child.origin.parent == live.id)
+        #expect(child.origin.kind == MaidOriginKind.native.rawValue && !child.origin.acceptsInput && child.origin.parent == live.id)
     }
 
     private struct Capture: Decodable {

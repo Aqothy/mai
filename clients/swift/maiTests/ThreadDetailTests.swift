@@ -66,7 +66,7 @@ struct ThreadDetailTests {
         #expect(detail.turns.map(\.id) == ["t1", "t2"])
         #expect(detail.turns[0].turnState == .completed)
         #expect(detail.turns[0].entries.map(\.text) == ["Answer"])
-        #expect(detail.runningTurn?.id == "t2")
+        #expect(detail.turns[1].turnState == .running)
     }
 
     /// A delivery waits in the queue until it is delivered or cancelled; a

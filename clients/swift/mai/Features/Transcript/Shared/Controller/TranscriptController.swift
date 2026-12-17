@@ -169,7 +169,6 @@ final class TranscriptController {
     func noteExpansion() { canvas.noteExpansion() }
     func setSelection(_ newSelection: DisplaySelection?) { canvas.setSelection(newSelection) }
     func selectAll() { canvas.selectAll() }
-    func selectCurrentMessage() { canvas.selectCurrentGroup() }
     func selectedText() -> String { canvas.selectedText() }
     func frameDidTick() { canvas.frameDidTick() }
 
