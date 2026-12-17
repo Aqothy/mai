@@ -89,16 +89,16 @@ nonisolated struct TranscriptDifferentialFuzzTests {
             guard unchanged > 0 else { return }
             let oldBounds = before.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.0, rowHeight: height.0)
             let newBounds = after.paintedBounds(drawsWideBody: drawsWideBody, rowWidth: width.1, rowHeight: height.1)
-            let oldFrames = Set(DisplayItemLayer.bandFrames(in: oldBounds).map { "\($0)" })
-            let kept = DisplayItemLayer.bandFrames(in: newBounds)
-                .filter { $0.maxY <= unchanged && oldFrames.contains("\($0)") }
-            guard let maxY = kept.map(\.maxY).max() else { return }
-            for frame in kept where frame.maxY == maxY {
-                let keptPixels = TranscriptFuzz.pixels(before, rect: frame, drawsWideBody: drawsWideBody, appearance: appearance)
-                let fresh = TranscriptFuzz.pixels(after, rect: frame, drawsWideBody: drawsWideBody, appearance: appearance)
-                let matches = keptPixels == fresh
-                #expect(matches, "\(context): kept band \(frame) is stale (unchanged \(unchanged))")
-            }
+            // AquaDisplay reuses the bitmaps above the unchanged height, so the row must paint
+            // the same there: check the tile-sized strip just above it.
+            let common = oldBounds.intersection(newBounds)
+            let size = DisplayRasterizer.tileSize
+            let top = max(common.minY, unchanged - size.height)
+            let strip = CGRect(x: common.minX, y: top, width: min(common.width, size.width), height: unchanged - top)
+            guard !common.isNull, strip.width > 0, strip.height > 0 else { return }
+            let keptPixels = TranscriptFuzz.pixels(before, rect: strip, drawsWideBody: drawsWideBody, appearance: appearance)
+            let fresh = TranscriptFuzz.pixels(after, rect: strip, drawsWideBody: drawsWideBody, appearance: appearance)
+            #expect(keptPixels == fresh, "\(context): \(strip) above the unchanged height \(unchanged) changed")
         }
         let oldWide = old.scrollableRegion
         let newWide = new.scrollableRegion

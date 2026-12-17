@@ -85,11 +85,11 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         let appearance = DisplayAppearance.resolveForTests
         let bounds = wide.content.paintedBounds(in: CGSize(width: wide.contentWidth, height: wide.frame.height))
         let drawRect = CGRect(x: 50_000, y: 0, width: 1_400, height: wide.frame.height)
-        let tiles = DisplayItemLayer.bandFrames(in: bounds).filter { $0.intersects(drawRect) }
-        #expect((2...4).contains(tiles.count))
+        let size = DisplayRasterizer.tileSize
+        let tiles = stride(from: drawRect.minX, to: drawRect.maxX, by: size.width).map {
+            CGRect(x: $0, y: bounds.minY, width: size.width, height: min(size.height, bounds.height))
+        }
         for tile in tiles {
-            #expect(tile.width <= DisplayRasterizer.tileSize.width)
-            #expect(tile.height <= DisplayRasterizer.tileSize.height)
             guard
                 let surface = DisplayRasterizer.rasterize(
                     wide.content, rect: tile, appearance: appearance, scale: 2,

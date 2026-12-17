@@ -16,9 +16,8 @@ nonisolated struct TranscriptInvariantFuzzTests {
 
     // MARK: Tiling
 
-    /// Drawn bands always cover what was asked, sit on the tile grid inside
-    /// the painted area, and releasing leaves no bitmap outside what is kept.
-    @MainActor @Test func bandsCoverRequestedRectsAndReleaseEverythingElse() {
+    /// A code row rasterizes a tile anywhere in its painted area.
+    @MainActor @Test func codeRowsRasterizeAnywhereTheyPaint() {
         let style = TranscriptStyle.current()
         var rng = FuzzRNG(seed: 0x711E)
         let appearance = DisplayAppearance.resolveForTests
@@ -46,17 +45,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     size = CGSize(width: width, height: prepared.height)
                 }
                 let bounds = content.paintedBounds(in: size)
-                let tiles = DisplayItemLayer.bandFrames(in: bounds)
                 let context = "iteration \(iteration) wide \(wide)"
-                for tile in tiles {
-                    #expect(bounds.contains(tile), "\(context): tile \(tile) outside \(bounds)")
-                    #expect(
-                        (tile.minX - bounds.minX).truncatingRemainder(dividingBy: DisplayRasterizer.tileSize.width) == 0,
-                        "\(context)")
-                    #expect(
-                        (tile.minY - bounds.minY).truncatingRemainder(dividingBy: DisplayRasterizer.tileSize.height) == 0,
-                        "\(context)")
-                }
                 for step in 0..<4 {
                     let rect = CGRect(
                         x: CGFloat(rng.int(in: -500..<Int(size.width) + 500)), y: CGFloat(rng.int(in: -500..<Int(size.height) + 500)),
@@ -67,13 +56,10 @@ nonisolated struct TranscriptInvariantFuzzTests {
                         CGPoint(x: covered.minX, y: covered.minY), CGPoint(x: covered.midX, y: covered.midY),
                         CGPoint(x: covered.maxX - 0.5, y: covered.maxY - 0.5),
                     ] {
-                        let hit = tiles.first { $0.contains(probe) }
-                        #expect(hit != nil, "\(context) step \(step): \(probe) not tiled")
-                        if let hit {
-                            #expect(
-                                DisplayRasterizer.rasterize(content, rect: hit, appearance: appearance, scale: 1) != nil,
-                                "\(context) step \(step): failed to rasterize \(hit)")
-                        }
+                        let tile = CGRect(origin: probe, size: DisplayRasterizer.tileSize).intersection(bounds)
+                        #expect(
+                            DisplayRasterizer.rasterize(content, rect: tile, appearance: appearance, scale: 1) != nil,
+                            "\(context) step \(step): failed to rasterize \(tile)")
                     }
                 }
             }
