@@ -291,6 +291,7 @@ func Redact(segs []Segment) []Segment {
 		for i := range s.Inflight {
 			s.Inflight[i].Settings = redactSettings(s.Inflight[i].Settings)
 			standIn(&s.Inflight[i].Origin.Key)
+			standIn(&s.Inflight[i].Text)
 		}
 		for j := range s.Items {
 			it := &s.Items[j]

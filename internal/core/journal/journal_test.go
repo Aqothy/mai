@@ -105,14 +105,15 @@ func TestRedacted(t *testing.T) {
 			Settings: []model.Setting{{ID: "model", Value: "secret-model"}}},
 		{Kind: model.IEvent, Ev: model.EvItem, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret-fields"},
 		{Kind: model.IEvent, Ev: model.EvAppend, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret answer"},
+		{Kind: model.ICommand, Seq: 3, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "secret-title"},
 	}
 	segs := []Segment{{Snapshot: s.Clone(), Inputs: ins}}
-	mid := s.Clone() // a snapshot with the open, and its settings, in flight
-	for _, in := range ins[:3] {
+	mid := s.Clone() // snapshots with effects, and what they carry, in flight
+	for _, in := range ins {
 		mid.Step(in)
-	}
-	if bytes.Contains(Encode([]Segment{{Snapshot: mid}}), []byte("secret")) {
-		t.Fatal("the journal file holds an effect's settings")
+		if bytes.Contains(Encode([]Segment{{Snapshot: mid}}), []byte("secret")) {
+			t.Fatalf("after %+v, the journal file holds what an effect carries", in)
+		}
 	}
 	file := Encode(segs)
 	if bytes.Contains(file, []byte("secret")) {
