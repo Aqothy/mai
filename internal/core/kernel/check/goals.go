@@ -34,6 +34,13 @@ func goals(c *Config, n *Node) error {
 			warm++
 		}
 	}
+	for p, pt := range n.D.Parts {
+		th := n.D.Threads[pt.Thread]
+		if c.IdleAfter > 0 && quiet(p) && !pt.Refused && !th.Open && (!c.NoResume || th.Draft) &&
+			n.D.Now-th.LastActive >= c.IdleAfter && !hung(c, n, pt.Thread) {
+			return fmt.Errorf("p%d's quiet session outlived the idle time with no client showing it", p)
+		}
+	}
 	if c.WarmMax > 0 && warm > c.WarmMax {
 		return fmt.Errorf("%d quiet sessions no client shows stay open, more than the warm set's %d", warm, c.WarmMax)
 	}
@@ -92,6 +99,9 @@ func goals(c *Config, n *Node) error {
 		}
 		if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted && !n.PK.OpenFailed[t] {
 			return fmt.Errorf("t%d's fork or import never opened", t)
+		}
+		if th.Draft && th.Open && th.Hold == model.HoldNone && n.D.Parts[th.Address].Session != model.SLive && !n.PK.OpenFailed[t] {
+			return fmt.Errorf("t%d's draft is shown, but its session never opened", t)
 		}
 		if th.Owes && !asking(n, t) {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)

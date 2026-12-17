@@ -234,6 +234,13 @@ var Cases = []Case{
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NoResume: true, NoHistory: true,
 		NaturalEnd: true}, ""},
+	// A draft a client shows opens its session, so the agent's options are live; once no
+	// client shows it, the session goes, even on an agent that can't reopen one.
+	{Config{Name: "draft", Threads: 1, Script: []Cmd{{Kind: model.CCreate, Thread: 1}},
+		Views: 2, IdleAfter: 1, Ticks: 2, MaxPending: 1, NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
+	// Its first message makes it a chat, whose session such an agent keeps.
+	{Config{Name: "draft-send", Threads: 1, Deliveries: 1, Script: []Cmd{{Kind: model.CCreate, Thread: 1}, send(1, 1)},
+		Views: 2, IdleAfter: 1, Ticks: 2, MaxPending: 1, NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// A session such a provider loses is gone: the next message opens a new one and hands it
 	// every turn, the agent's own included, and the lost session is never checked.
 	{Config{Name: "lost", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 3,
@@ -316,6 +323,9 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"failed-import-stays", "import"},
 	{"failed-fork-holds", "fork"},
 	{"native-fork-unseen", "fork"},
+	{"draft-not-opened", "draft"},
+	{"draft-kept", "draft"},
+	{"draft-stays", "draft-send"},
 	{"lost-keeps-seen", "lost"},
 	{"lost-skips-own", "lost"},
 	{"lost-checked", "lost"},

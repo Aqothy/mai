@@ -131,8 +131,12 @@ const (
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
 type Thread struct {
-	Exists   bool // created, or spawned
-	Deleted  bool // a tombstone: its sessions are released, and nothing new happens in it
+	Exists  bool // created, or spawned
+	Deleted bool // a tombstone: its sessions are released, and nothing new happens in it
+	// Draft: created without a message, and none since. While a client shows it, its session
+	// is open, so an agent that can't list its options without one shows them live (Zed opens
+	// a session for every new chat); with nothing to lose, the session goes like any quiet one.
+	Draft    bool
 	Title    string
 	Pinned   bool
 	Project  ProjectID

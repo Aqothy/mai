@@ -82,9 +82,9 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
-	// An import opens at once, so its history shows before anyone sends; a fork, like any
-	// thread, opens with its first message.
-	if s.importing(p) && proc.State == model.PUp && !draining &&
+	// An import opens at once, so its history shows before anyone sends, and a draft a client
+	// shows does, so its options are live; a fork, like any thread, opens with its first message.
+	if (s.importing(p) || s.drafting(p)) && proc.State == model.PUp && !draining &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
 		s.open(b, p)
 		changed = true
@@ -207,10 +207,11 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 	return true
 }
 
-// idle reports whether releasing p's session loses nothing: the provider can reopen it,
-// and it is quiet.
+// idle reports whether releasing p's session loses nothing: the provider can reopen it, or
+// it is a draft's, and it is quiet.
 func (s *State) idle(p model.ParticipantID) bool {
-	return (s.caps(p).Resumable || mut("release-not-resumable")) && s.quiet(p)
+	return (s.caps(p).Resumable || s.Threads[s.Parts[p].Thread].Draft && !mut("draft-kept") ||
+		mut("release-not-resumable")) && s.quiet(p)
 }
 
 // quiet reports whether p's session is open with no turn, message, check, background task
@@ -352,7 +353,7 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 		}
 		h := s.head(pt.Thread)
 		if th.Hold != model.HoldFrozen && (pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == q && !s.held(pt.Thread) ||
-			s.importing(q) && !mut("op-not-wanted")) {
+			(s.importing(q) || s.drafting(q)) && !mut("op-not-wanted")) {
 			wanted = true
 		}
 	}
@@ -423,6 +424,14 @@ func (s *State) opening(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
 	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted &&
 		th.Address == p && s.Parts[p].Session == model.SNone
+}
+
+// drafting reports whether p's session should open for its draft: a client shows the draft
+// and nothing holds it.
+func (s *State) drafting(p model.ParticipantID) bool {
+	th := s.Threads[s.Parts[p].Thread]
+	return th.Draft && th.Exists && th.Open && th.Hold == model.HoldNone && th.Address == p &&
+		s.Parts[p].Session == model.SNone && !mut("draft-not-opened")
 }
 
 func (s *State) importing(p model.ParticipantID) bool {

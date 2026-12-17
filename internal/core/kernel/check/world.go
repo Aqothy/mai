@@ -58,8 +58,9 @@ type Config struct {
 	// ProcHangs: a whole process stops answering at any instant (starting, opening,
 	// taking a Prompt); OpenFails: EOpen returns EvFailed; Tasks: background tasks a turn
 	// starts; Ticks, Pressures: clock ticks and memory-pressure reports from the edge;
-	// Outside: a turn runs on an open session outside maiD (`claude --resume` in a terminal).
-	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside int
+	// Outside: a turn runs on an open session outside maiD (`claude --resume` in a terminal);
+	// Views: a client starts or stops showing a thread.
+	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside, Views int
 	// Items: item events a running turn emits: its message item, then text appended to it.
 	// Requests: questions a running turn asks its person; it can't end until one is answered.
 	// Configs: settings the person chooses for a participant, or an open session's agent
@@ -102,9 +103,9 @@ type Seg struct {
 }
 
 type budgets struct {
-	Crashes, ProcDeaths, Hangs, SelfTurns, Retries, Persons int
-	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside  int
-	Items, Requests, Configs                                int
+	Crashes, ProcDeaths, Hangs, SelfTurns, Retries, Persons       int
+	ProcHangs, OpenFails, Tasks, Ticks, Pressures, Outside, Views int
+	Items, Requests, Configs                                      int
 }
 
 // person is the checker's own record of what the person asked for and what they must
@@ -434,7 +435,7 @@ func (n *Node) key() [16]byte {
 	}
 	l := n.Left
 	for _, v := range []int{l.Crashes, l.ProcDeaths, l.Hangs, l.SelfTurns, l.Retries, l.Persons,
-		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Items, l.Requests, l.Configs} {
+		l.ProcHangs, l.OpenFails, l.Tasks, l.Ticks, l.Pressures, l.Outside, l.Views, l.Items, l.Requests, l.Configs} {
 		e.I(v)
 	}
 	sum := sha256.Sum256(e.B)
@@ -510,7 +511,7 @@ func Initial(c *Config) *Node {
 		Acked:      make([]int, len(c.Script)+c.Persons+c.Configs+1),
 		MaxResends: make([]int, len(s.Deliveries)),
 		Left: budgets{c.Crashes, c.ProcDeaths, c.Hangs, c.SelfTurns, c.Retries, c.Persons,
-			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Items, c.Requests, c.Configs},
+			c.ProcHangs, c.OpenFails, c.Tasks, c.Ticks, c.Pressures, c.Outside, c.Views, c.Items, c.Requests, c.Configs},
 	}
 }
 
@@ -665,6 +666,17 @@ func Successors(c *Config, n *Node) []Edge {
 			m := n.clone()
 			m.Left.Pressures--
 			add("OS reports memory pressure", m, step(c, m, model.Input{Kind: model.IPressure}))
+		}
+		if n.Left.Views > 0 {
+			for t, th := range n.D.Threads {
+				if !th.Exists {
+					continue
+				}
+				m := n.clone()
+				m.Left.Views--
+				in := model.Input{Kind: model.IView, Thread: model.ThreadID(t), Open: !th.Open}
+				add("client "+inputName(in), m, step(c, m, in))
+			}
 		}
 	}
 

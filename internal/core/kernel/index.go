@@ -57,11 +57,11 @@ func (s *State) index() *index {
 }
 
 // dormant reports whether p has no session and nothing that could start one: no turn, no cut
-// to check, no message at its thread's head for it, no operation to open it, and no Force stop
-// naming it. Nothing a process does concerns a dormant participant.
+// to check, no message at its thread's head for it, no operation or shown draft to open it,
+// and no Force stop naming it. Nothing a process does concerns a dormant participant.
 func (s *State) dormant(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	if pt.Session != model.SNone || pt.Running != 0 || pt.Cut != model.CutNone || pt.ForceGen != 0 || s.opening(p) {
+	if pt.Session != model.SNone || pt.Running != 0 || pt.Cut != model.CutNone || pt.ForceGen != 0 || s.opening(p) || s.drafting(p) {
 		return false
 	}
 	h := s.head(pt.Thread)
@@ -110,6 +110,9 @@ func (s *State) newDelivery(id model.DeliveryID, d model.Delivery) model.Deliver
 	}
 	grow(&s.Deliveries, int(id))
 	*s.delivery(id) = d
+	if s.Threads[d.Thread].Draft && !mut("draft-stays") {
+		s.thread(d.Thread).Draft = false
+	}
 	x := s.index()
 	x.delivers[d.Thread] = insert(x.delivers[d.Thread], id)
 	return id

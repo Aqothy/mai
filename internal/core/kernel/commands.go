@@ -249,6 +249,7 @@ func (s *State) create(in model.Input) model.Result {
 	if in.Delivery != 0 {
 		return s.send(t, p, in.Delivery, false)
 	}
+	s.thread(t).Draft = true
 	return model.ROK
 }
 

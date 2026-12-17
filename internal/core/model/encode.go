@@ -120,6 +120,7 @@ func (e *Enc) Thread(th Thread) {
 	e.Bool(th.Deleted)
 	e.S(th.Title)
 	e.Bool(th.Pinned)
+	e.Bool(th.Draft)
 	e.I(int(th.Project))
 	e.I(int(th.Address))
 	e.I(len(th.Parts))
