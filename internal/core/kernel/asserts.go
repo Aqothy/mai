@@ -362,7 +362,7 @@ func (s *State) partOK(p model.ParticipantID) error {
 	h := s.head(pt.Thread)
 	uncertain := h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
 	if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != model.HoldFrozen {
-		return fmt.Errorf("p%d: cut %d with no message of its on its way in to check", p, pt.Cut)
+		return fmt.Errorf("p%d: cut %d with no message of its own on its way in to check", p, pt.Cut)
 	}
 	return nil
 }
@@ -401,6 +401,9 @@ func (s *State) threadOK(t model.ThreadID) error {
 		if s.Threads[c].Parent != t {
 			return fmt.Errorf("thread %d lists child %d, whose parent is %d", t, c, s.Threads[c].Parent)
 		}
+	}
+	if th.Draft && (len(th.Log) > 0 || len(s.index().delivers[t]) > 0) {
+		return fmt.Errorf("thread %d has a message but is still a draft", t)
 	}
 	if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && s.Parts[th.Address].Session == model.SLive {
 		return fmt.Errorf("thread %d's session is open, but it still waits to open as a fork or import", t)
