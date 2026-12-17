@@ -340,7 +340,7 @@ func TestLostSessionHandsOverAll(t *testing.T) {
 }
 
 // The thread's title is the latest name, the agent's or the person's; a rename reaches the
-// agent's session.
+// agent's session unless its process is being killed.
 func TestTitleLatestWins(t *testing.T) {
 	s := New(1, 1, 1, false)
 	running(&s, model.Caps{})
@@ -351,5 +351,10 @@ func TestTitleLatestWins(t *testing.T) {
 	b := s.Step(model.Input{Kind: model.ICommand, Seq: 2, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "mine"})
 	if e := first(b, model.ETitle); s.Threads[0].Title != "mine" || e.Text != "mine" || e.Part != 0 {
 		t.Fatalf("title %q, rename sent %+v", s.Threads[0].Title, e)
+	}
+	// Nothing goes into a process a Force stop is killing.
+	s.Step(model.Input{Kind: model.ICommand, Seq: 3, Cmd: model.CStop, Thread: 0, Force: true})
+	if b := s.Step(model.Input{Kind: model.ICommand, Seq: 4, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "again"}); has(b, model.ETitle) {
+		t.Fatalf("rename sent while killing: %v", b.Effects)
 	}
 }

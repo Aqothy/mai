@@ -20,8 +20,8 @@ func (s *State) floorAsserts(e model.Effect) error {
 }
 
 // Asserts are the kernel's self-checks on one step: what it issued and created, given the
-// state after the step, and its state's invariants. The daemon runs them before every commit (Contained); the checker and a journal
-// replay run the same ones.
+// state after the step, and its state's invariants. The daemon runs them before every commit
+// (Contained); the checker and a journal replay run the same ones.
 func (s *State) Asserts(b model.Batch) error {
 	for _, e := range b.Effects {
 		killing := s.Procs[e.Slot].KillGen == e.Gen
@@ -40,7 +40,7 @@ func (s *State) Asserts(b model.Batch) error {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond, model.EConfigure:
+		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond, model.EConfigure, model.ETitle:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
