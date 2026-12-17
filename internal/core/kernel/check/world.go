@@ -1105,7 +1105,9 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				n.PK.proceed(&n.K, t)
 				n.personTakesOver(t)
 			case model.CUpdate:
-				n.PK.Archived[in.Thread] = in.Archive
+				if in.Fields&model.FieldArchive != 0 {
+					n.PK.Archived[in.Thread] = in.Archive
+				}
 			case model.CConfig:
 				for _, st := range in.Settings {
 					at(&n.PK.Want, in.Part)[settingIndex(st.ID)] = want{Value: st.Value, Pending: true}

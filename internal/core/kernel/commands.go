@@ -115,7 +115,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if in.Fields&model.FieldTitle != 0 {
 			th.Title = in.Text
 			for _, p := range th.Parts {
-				if s.Parts[p].Session == model.SLive && !s.draining(s.slot(p)) {
+				if s.Parts[p].Session == model.SLive && (!s.draining(s.slot(p)) || mut("title-while-draining")) {
 					e := s.effect(model.ETitle, p)
 					e.Text = in.Text
 					s.issue(b, e)

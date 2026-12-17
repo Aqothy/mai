@@ -24,6 +24,7 @@ func forceAll(t model.ThreadID) Cmd {
 	return Cmd{Kind: model.CStop, Thread: t, Tree: true, Force: true}
 }
 func archive(t model.ThreadID) Cmd { return Cmd{Kind: model.CUpdate, Thread: t, Archive: true} }
+func rename(t model.ThreadID) Cmd  { return Cmd{Kind: model.CUpdate, Thread: t, Text: "title"} }
 func remove(t model.ThreadID) Cmd  { return Cmd{Kind: model.CDelete, Thread: t} }
 
 // Case is a scope the checker explores. It either must pass, or must produce a violation
@@ -54,7 +55,7 @@ var Cases = []Case{
 	// Shared process: the kill happens at once; the other thread's work is cut, and maiD
 	// continues it by itself.
 	{Config{Name: "v2-shared-stop-hung", Threads: 2, Deliveries: 2, Shared: true,
-		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0)}, MaxPending: 1, Hangs: 1, NaturalEnd: true}, ""},
+		Script: []Cmd{send(0, 1), send(1, 2), stop(0), force(0), rename(1)}, MaxPending: 1, Hangs: 1, NaturalEnd: true}, ""},
 	// Shared process and two hung agents, only one stopped: Force stop on it ends the
 	// process, so both turns end.
 	{Config{Name: "v2-shared-force-covers-process", Threads: 2, Deliveries: 2, Shared: true,
@@ -329,6 +330,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"lost-keeps-seen", "lost"},
 	{"lost-skips-own", "lost"},
 	{"lost-checked", "lost"},
+	{"title-while-draining", "v2-shared-stop-hung"},
 	{"fork-ignores-caps", "fork-history"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }

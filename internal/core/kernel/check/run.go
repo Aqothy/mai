@@ -215,9 +215,12 @@ func cmdInput(c Cmd, seq int) model.Input {
 	in := model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
 		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive, Fields: model.FieldArchive,
 		Request: c.Request, Text: c.Text, Turn: c.Turn}
-	if c.Kind == model.CConfig {
+	switch {
+	case c.Kind == model.CConfig:
 		id, v, _ := strings.Cut(c.Text, "=")
 		in.Text, in.Settings = "", []model.Setting{{ID: id, Value: v}}
+	case c.Kind == model.CUpdate && c.Text != "":
+		in.Fields = model.FieldTitle
 	}
 	return in
 }
@@ -245,6 +248,8 @@ func cmdName(c Cmd) string {
 		name = "stopAll"
 	case c.Kind == model.CStop && c.Force:
 		name = "force"
+	case c.Kind == model.CUpdate && c.Text != "":
+		name = "rename"
 	}
 	if c.Kind == model.CSend {
 		return name + fmt.Sprintf("(t%d,p%d,d%d)", c.Thread, c.To, c.Delivery)
@@ -270,7 +275,7 @@ func inputName(in model.Input) string {
 			Steer: in.Steer, Tree: in.Tree, Force: in.Force, Archive: in.Archive, Request: in.Request, Text: settingsText(in)}))
 	case model.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
-			"TaskStarted", "TaskEnded", "Item", "Append", "Request", "RequestClosed", "Config"}[in.Ev]
+			"TaskStarted", "TaskEnded", "Item", "Append", "Request", "RequestClosed", "Config", "Title"}[in.Ev]
 		extra := ""
 		switch {
 		case in.Ev == model.EvProbed:
