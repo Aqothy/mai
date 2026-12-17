@@ -259,6 +259,11 @@ func (d *decoder) input() model.Input {
 	in.Instance = model.InstanceID(d.i())
 	in.Project = model.ProjectID(d.i())
 	in.Scope = model.Scope(d.u())
+	in.Provider = d.s()
+	in.Caps = model.Caps{Steer: d.u() != 0, Resumable: d.u() != 0, NoHistory: d.u() != 0, StopTask: d.u() != 0, Fork: d.u() != 0}
+	for range d.i() {
+		in.Settings = append(in.Settings, model.Setting{ID: d.s(), Value: d.s()})
+	}
 	in.Item = model.ItemID(d.i())
 	in.ItemKind = model.ItemKind(d.u())
 	in.Status = model.ItemStatus(d.u())
@@ -277,10 +282,15 @@ func Redact(segs []Segment) []Segment {
 		s := seg.Snapshot.Clone()
 		for t := range s.Threads {
 			standIn(&s.Threads[t].Title)
+			standIn(&s.Threads[t].Origin.Key)
 		}
 		for p := range s.Parts {
-			standIn(&s.Parts[p].Config)
-			standIn(&s.Parts[p].Applied)
+			s.Parts[p].Settings = redactSettings(s.Parts[p].Settings)
+			s.Parts[p].Pending = redactSettings(s.Parts[p].Pending)
+		}
+		for i := range s.Inflight {
+			s.Inflight[i].Settings = redactSettings(s.Inflight[i].Settings)
+			standIn(&s.Inflight[i].Origin.Key)
 		}
 		for j := range s.Items {
 			it := &s.Items[j]
@@ -290,9 +300,6 @@ func Redact(segs []Segment) []Segment {
 		for r := range s.Requests {
 			standIn(&s.Requests[r].Answer)
 		}
-		for o := range s.Ops {
-			standIn(&s.Ops[o].Key)
-		}
 		for j := range s.Projects {
 			standIn(&s.Projects[j].Name)
 			standIn(&s.Projects[j].Path)
@@ -300,16 +307,26 @@ func Redact(segs []Segment) []Segment {
 		for j := range s.Instances {
 			standIn(&s.Instances[j].Settings)
 		}
-		ins := slices.Clone(seg.Inputs)
+		ins := append([]model.Input(nil), seg.Inputs...) // nil when empty, as Decode makes it
 		for j := range ins {
 			if in := &ins[j]; in.Kind == model.IEvent && in.Ev == model.EvAppend {
 				in.Text = strings.Repeat(".", len(in.Text))
 			} else {
 				standIn(&in.Text)
 				standIn(&in.Path)
+				in.Settings = redactSettings(in.Settings)
 			}
 		}
 		out[i] = Segment{s, ins}
+	}
+	return out
+}
+
+// redactSettings stands in for the values in a copy: the snapshot shares its slices.
+func redactSettings(ss []model.Setting) []model.Setting {
+	out := slices.Clone(ss)
+	for i := range out {
+		standIn(&out[i].Value)
 	}
 	return out
 }

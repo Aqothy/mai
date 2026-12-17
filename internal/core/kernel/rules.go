@@ -24,9 +24,9 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) bool {
 		if mut("reply-to-first-agent") || s.Parts[to].Removed {
 			to = s.Threads[par].Address
 		}
-		s.Deliveries = append(s.Deliveries, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t,
+		d := s.newDelivery(0, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t,
 			Steer: true, Hops: th.Hops + 1})
-		s.enqueue(par, model.DeliveryID(len(s.Deliveries)-1), false)
+		s.enqueue(par, d, false)
 		s.thread(par).LastActive = s.Now
 		s.touch(par)
 		changed = true
@@ -55,9 +55,9 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 	// so a turn that starts after the Stop (the lost-Stop case) is covered the moment
 	// the kernel learns of it. No timer: the turn ends when the provider reports it, or
 	// when a Force stop ends its process.
-	if !s.V1Stop && pt.Running != 0 {
+	if pt.Running != 0 {
 		turn := s.turn(pt.Running)
-		if th.Hold == model.HoldStopped && !turn.Stopping {
+		if th.Hold == model.HoldStopped && !turn.Stopping && !mut("stop-edge-triggered") {
 			turn.Stopping = true
 			changed = true
 		}
@@ -82,13 +82,11 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
-	// An operation's session: opened at once, not with the thread's first message, which waits.
-	if s.opening(p) && proc.State == model.PUp && !draining &&
+	// An import opens at once, so its history shows before anyone sends; a fork, like any
+	// thread, opens with its first message.
+	if s.importing(p) && proc.State == model.PUp && !draining &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
-		e := s.effect(model.EOpen, p)
-		e.Text, e.Op = pt.Config, th.Op
-		s.issue(b, e)
-		pt.Session = model.SOpening
+		s.open(b, p)
 		changed = true
 	}
 
@@ -112,10 +110,10 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		changed = true
 	}
 
-	if pt.Configuring && pt.Session == model.SLive && proc.State == model.PUp && !draining &&
+	if len(pt.Pending) > 0 && pt.Session == model.SLive && proc.State == model.PUp && !draining &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EConfigure && e.Part == p }) {
 		e := s.effect(model.EConfigure, p)
-		e.Text = pt.Config
+		e.Settings = pt.Pending
 		s.issue(b, e)
 		changed = true
 	}
@@ -138,9 +136,8 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 // dispatch sends t's next message to its participant: one turn at a time per thread, so the
 // next speaker waits for the one that has the floor, then is handed what was said.
 func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
-	th := s.thread(t)
 	head := s.head(t)
-	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") || th.Op != 0 && !mut("dispatch-during-op") {
+	if head == 0 || s.held(t) && !mut("dispatch-while-stopped") {
 		return false
 	}
 	d := s.delivery(head)
@@ -161,7 +158,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 	if pt.Stale {
 		// Reopen the session before sending: resuming imports the turns that ran outside.
 		// A running turn or background task is never cut for it.
-		if pt.Session == model.SLive && pt.Running == 0 && pt.Tasks == 0 &&
+		if pt.Session == model.SLive && !pt.Refused && pt.Running == 0 && pt.Tasks == 0 &&
 			!s.hasInflight(func(e model.Effect) bool { return e.Part == p }) {
 			s.release(b, p, model.WhyStale)
 			return true
@@ -169,10 +166,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 		return false
 	}
 	if pt.Session == model.SNone && !s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EOpen && e.Part == p }) {
-		e := s.effect(model.EOpen, p)
-		e.Text = pt.Config
-		s.issue(b, e)
-		pt.Session = model.SOpening
+		s.open(b, p)
 		return true
 	}
 	if pt.Session != model.SLive || d.State != model.DQueued {
@@ -184,7 +178,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 		// A steer joins the running turn, unless the agent can't steer or the turn is
 		// being stopped: a message that joined it would end with it, unanswered. It then
 		// starts the next turn instead.
-		if !d.Steer || !s.Steer || s.turn(pt.Running).Stopping && !mut("steer-into-stopping") {
+		if !d.Steer || !s.caps(p).Steer || s.turn(pt.Running).Stopping && !mut("steer-into-stopping") {
 			return false
 		}
 		join = pt.Running
@@ -200,6 +194,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 	if !mut("no-dispatching-state") {
 		d.State = model.DDispatching
 	}
+	th := s.thread(t)
 	d.Lo, d.Hi = pt.Seen, len(th.Log)
 	if mut("seen-at-dispatch") {
 		pt.Seen = d.Hi
@@ -207,6 +202,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 	th.LastActive = s.Now
 	e := s.effect(model.EPrompt, p)
 	e.Delivery, e.Turn, e.Steer, e.Lo, e.Hi = head, join, join != 0, d.Lo, d.Hi
+	e.All = pt.Lost && !mut("lost-skips-own")
 	s.issue(b, e)
 	return true
 }
@@ -214,14 +210,14 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) bool {
 // idle reports whether releasing p's session loses nothing: the provider can reopen it,
 // and it is quiet.
 func (s *State) idle(p model.ParticipantID) bool {
-	return (s.Resumable || mut("release-not-resumable")) && s.quiet(p)
+	return (s.caps(p).Resumable || mut("release-not-resumable")) && s.quiet(p)
 }
 
 // quiet reports whether p's session is open with no turn, message, check, background task
 // or effect in motion on it.
 func (s *State) quiet(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	return pt.Session == model.SLive && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
+	return pt.Session == model.SLive && !pt.Refused && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
 		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
 		(pt.Tasks == 0 || mut("release-ignores-tasks")) && !s.draining(s.slot(p)) &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Part == p && e.Kind != model.EStart && e.Kind != model.EKill })
@@ -244,7 +240,7 @@ func (s *State) releasable(p model.ParticipantID) bool {
 // active. The edge polls the OS level and sends IPressure while it stays high.
 func (s *State) pressure(b *model.Batch) {
 	victim := model.NoPart
-	for p := range model.ParticipantID(len(s.Parts)) {
+	for _, p := range s.liveParts() {
 		if s.releasable(p) && (victim == model.NoPart || s.lessUsed(p, victim)) {
 			victim = p
 		}
@@ -260,7 +256,7 @@ func (s *State) trimWarm(b *model.Batch) bool {
 		return false
 	}
 	var warm []model.ParticipantID
-	for p := range model.ParticipantID(len(s.Parts)) {
+	for _, p := range s.liveParts() {
 		if !s.Threads[s.Parts[p].Thread].Open && s.releasable(p) {
 			warm = append(warm, p)
 		}
@@ -320,9 +316,8 @@ func (s *State) settled(t model.ThreadID) bool {
 			return false
 		}
 	}
-	for c := range model.ThreadID(len(s.Threads)) {
-		ch := s.Threads[c]
-		if ch.Exists && ch.Parent == t && (ch.Owes && !mut("reply-before-grandchild") || !s.settled(c)) {
+	for _, c := range th.Children {
+		if s.Threads[c].Owes && !mut("reply-before-grandchild") || !s.settled(c) {
 			return false
 		}
 	}
@@ -346,7 +341,7 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 	// A process is wanted for a session with a message to dispatch, or a cut to check.
 	wanted := false
 	hasSession := false
-	for _, q := range s.onSlot(slot) {
+	for _, q := range s.active(slot) {
 		pt := s.Parts[q]
 		th := s.Threads[pt.Thread]
 		if !th.Exists {
@@ -357,7 +352,7 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 		}
 		h := s.head(pt.Thread)
 		if th.Hold != model.HoldFrozen && (pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == q && !s.held(pt.Thread) ||
-			s.opening(q) && !mut("op-not-wanted")) {
+			s.importing(q) && !mut("op-not-wanted")) {
 			wanted = true
 		}
 	}
@@ -403,17 +398,13 @@ func (s *State) turnHops(t model.ThreadID) int {
 // agentLoad counts the turns agents started that run in t's tree, and agents' messages on
 // their way in to start one.
 func (s *State) agentLoad(t model.ThreadID) int {
-	root, n := s.root(t), 0
-	for u := range model.ThreadID(len(s.Threads)) {
-		th := s.Threads[u]
-		if !th.Exists || s.root(u) != root {
-			continue
-		}
+	n := 0
+	for _, u := range s.subtree(s.root(t)) {
 		busy := false
-		for _, p := range th.Parts {
+		for _, p := range s.Threads[u].Parts {
 			if r := s.Parts[p].Running; r != 0 {
 				busy = true
-				if s.turn(r).ByAgent {
+				if s.findTurn(r).ByAgent {
 					n++
 				}
 			}
@@ -427,8 +418,32 @@ func (s *State) agentLoad(t model.ThreadID) int {
 	return n
 }
 
-// opening reports whether p's session is one an operation still has to open.
+// opening reports whether p's session has yet to open as its new thread's fork or import.
 func (s *State) opening(p model.ParticipantID) bool {
-	o := s.Threads[s.Parts[p].Thread].Op
-	return o != 0 && s.Ops[o].Part == p && s.Ops[o].State == model.OpRunning && s.Parts[p].Session == model.SNone
+	th := s.Threads[s.Parts[p].Thread]
+	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted &&
+		th.Address == p && s.Parts[p].Session == model.SNone
+}
+
+func (s *State) importing(p model.ParticipantID) bool {
+	return s.opening(p) && s.Threads[s.Parts[p].Thread].Origin.Kind == model.OriginImport
+}
+
+// open opens p's session with the person's settings: as its thread's fork or import while that
+// is pending, natively when the provider can, and otherwise new, which a fork's copied turns
+// then reach as handoff.
+func (s *State) open(b *model.Batch, p model.ParticipantID) {
+	pt := s.part(p)
+	e := s.effect(model.EOpen, p)
+	e.Settings = merge(pt.Settings, pt.Pending)
+	if s.opening(p) {
+		th := s.thread(pt.Thread)
+		e.Origin = th.Origin
+		if th.Origin.Kind == model.OriginFork && !mut("fork-ignores-caps") && (!s.caps(p).Fork ||
+			s.Instances[s.Parts[th.Origin.From].Instance].Provider != s.Instances[pt.Instance].Provider) {
+			th.Origin.Via, e.Origin = model.ViaHistory, model.Origin{}
+		}
+	}
+	s.issue(b, e)
+	pt.Session = model.SOpening
 }

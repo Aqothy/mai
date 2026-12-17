@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -23,7 +24,8 @@ type dirty struct {
 	nextProcs   []int
 }
 
-func insert(s []int, x int) []int {
+// insert adds x to the ascending s, once.
+func insert[T cmp.Ordered](s []T, x T) []T {
 	if i, found := slices.BinarySearch(s, x); !found {
 		return slices.Insert(s, i, x)
 	}
@@ -61,6 +63,7 @@ func (s *State) touch(t model.ThreadID) {
 	}
 	s.dirty.warm = true
 	s.dirty.thread(int(t))
+	s.alive(t)
 	for _, p := range s.Threads[t].Parts {
 		if !mut("dirty-skips-slots") {
 			s.dirty.proc(s.slot(p))
@@ -70,9 +73,8 @@ func (s *State) touch(t model.ThreadID) {
 		s.dirty.thread(int(p))
 	}
 	if s.MaxRunning > 0 {
-		root := s.root(t)
-		for u := range model.ThreadID(len(s.Threads)) {
-			if u != t && s.root(u) == root {
+		for _, u := range s.subtree(s.root(t)) {
+			if u != t {
 				s.dirty.thread(int(u))
 			}
 		}
@@ -86,7 +88,7 @@ func (s *State) touchProc(slot int) {
 		return
 	}
 	s.dirty.proc(slot)
-	for _, p := range s.onSlot(slot) {
+	for _, p := range s.active(slot) {
 		s.dirty.thread(int(s.Parts[p].Thread))
 	}
 }

@@ -43,11 +43,12 @@ func (e *Enc) Effect(x Effect) {
 	e.Bool(x.Steer)
 	e.I(x.Lo)
 	e.I(x.Hi)
+	e.Bool(x.All)
 	e.U(uint8(x.Why))
 	e.I(int(x.Item))
 	e.I(int(x.Request))
-	e.I(int(x.Op))
-	e.S(x.Text)
+	e.Origin(x.Origin)
+	e.Settings(x.Settings)
 }
 
 // Input writes the fields in declaration order; the journal's decoder reads them back.
@@ -81,6 +82,9 @@ func (e *Enc) Input(in Input) {
 	e.I(int(in.Instance))
 	e.I(int(in.Project))
 	e.U(uint8(in.Scope))
+	e.S(in.Provider)
+	e.Caps(in.Caps)
+	e.Settings(in.Settings)
 	e.I(int(in.Item))
 	e.U(uint8(in.ItemKind))
 	e.U(uint8(in.Status))
@@ -125,6 +129,10 @@ func (e *Enc) Thread(th Thread) {
 	for _, d := range th.Queue {
 		e.I(int(d))
 	}
+	e.I(len(th.Children))
+	for _, c := range th.Children {
+		e.I(int(c))
+	}
 	e.U(uint8(th.Hold))
 	e.Bool(th.Force)
 	e.I(int(th.Parent))
@@ -138,7 +146,7 @@ func (e *Enc) Thread(th Thread) {
 	for _, id := range th.Log {
 		e.I(int(id))
 	}
-	e.I(int(th.Op))
+	e.Origin(th.Origin)
 	e.Rev(th.Rev)
 }
 
@@ -150,15 +158,16 @@ func (e *Enc) Part(p Participant) {
 	e.U(uint8(p.Session))
 	e.I(int(p.Running))
 	e.I(p.Seen)
+	e.Bool(p.Lost)
 	e.I(p.Tasks)
 	e.Bool(p.Stale)
+	e.Bool(p.Refused)
 	e.I(int(p.ForceGen))
 	e.U(uint8(p.Cut))
 	e.I(p.CutAt)
 	e.Bool(p.AutoContinued)
-	e.S(p.Config)
-	e.S(p.Applied)
-	e.Bool(p.Configuring)
+	e.Settings(p.Settings)
+	e.Settings(p.Pending)
 	e.Rev(p.Rev)
 }
 
@@ -198,6 +207,7 @@ func (e *Enc) Proc(p Proc) {
 	e.I(int(p.Gen))
 	e.I(int(p.KillGen))
 	e.I(int(p.StopGen))
+	e.Caps(p.Caps)
 	e.Rev(p.Rev)
 }
 
@@ -214,10 +224,19 @@ func (e *Enc) Spawn(sp Spawn) {
 
 func (e *Enc) Instance(in Instance) {
 	e.Bool(in.Exists)
+	e.S(in.Provider)
 	e.U(uint8(in.Scope))
 	e.I(in.Slot)
 	e.S(in.Settings)
 	e.Rev(in.Rev)
+}
+
+func (e *Enc) Caps(c Caps) {
+	e.Bool(c.Steer)
+	e.Bool(c.Resumable)
+	e.Bool(c.NoHistory)
+	e.Bool(c.StopTask)
+	e.Bool(c.Fork)
 }
 
 func (e *Enc) Project(p Project) {
@@ -255,14 +274,18 @@ func (e *Enc) Request(r Request) {
 	e.Rev(r.Rev)
 }
 
-func (e *Enc) Operation(o Operation) {
-	e.Bool(o.Exists)
+func (e *Enc) Settings(ss []Setting) {
+	e.I(len(ss))
+	for _, s := range ss {
+		e.S(s.ID)
+		e.S(s.Value)
+	}
+}
+
+func (e *Enc) Origin(o Origin) {
 	e.U(uint8(o.Kind))
-	e.I(int(o.Thread))
-	e.I(int(o.Part))
 	e.I(int(o.From))
 	e.I(int(o.At))
 	e.S(o.Key)
-	e.U(uint8(o.State))
-	e.Rev(o.Rev)
+	e.U(uint8(o.Via))
 }

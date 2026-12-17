@@ -25,19 +25,13 @@ type State struct {
 	Items      []model.Item      // index is the adapter's item ID
 	Requests   []model.Request   // index is the adapter's request ID
 	Asking     []model.RequestID // requests not yet closed; never written in place
-	Ops        []model.Operation // index is the operation ID; 0 unused
 	Procs      []model.Proc
 	Inflight   []model.Effect
 	Clients    []model.Client
 	Spawns     []model.Spawn
 	NextEffect model.EffectID
-	V1Stop     bool // today's rule: Stop interrupts what runs at that instant, and nothing later
-	Resumable  bool // the provider can reopen a released session (resume, load)
-	NoHistory  bool // the agent can't show its history (ACP v1): a cut can't be checked
-	Steer      bool // the agent takes a message into its running turn (Claude Code, Codex)
-	StopTask   bool // the agent can end one background task without ending its session
-	IdleAfter  int  // release an unwatched idle session after this many ticks; 0 = never
-	WarmMax    int  // quiet sessions no client shows kept open at most; 0 = no bound
+	IdleAfter  int // release an unwatched idle session after this many ticks; 0 = never
+	WarmMax    int // quiet sessions no client shows kept open at most; 0 = no bound
 	// ContinueWithin: a cut older than this many ticks isn't continued by itself (Claude's
 	// app uses 24 hours); 0 = no limit.
 	ContinueWithin int
@@ -48,11 +42,9 @@ type State struct {
 	Now                            int       // ticks so far
 	Rev                            model.Rev // the last revision assigned
 
-	dirty dirty // during a step only
-	undo  undo  // the last step's pre-images
-	// turnIdx maps a turn's ID to its index in Turns. Built when first needed, so a copy or an
-	// undo, which change Turns behind it, only drop it.
-	turnIdx map[model.TurnID]int
+	dirty dirty  // during a step only
+	undo  undo   // the last step's pre-images
+	idx   *index // built when first needed
 }
 
 // New makes a state with instance 0, hosting sessions in one process if shared and one
@@ -62,13 +54,12 @@ func New(threads, deliveries, clients int, shared bool) State {
 	s := State{
 		Deliveries: make([]model.Delivery, deliveries+1),
 		Clients:    make([]model.Client, clients),
-		Ops:        make([]model.Operation, 1),
 	}
 	scope := model.ScopeSession
 	if shared {
 		scope = model.ScopeInstance
 	}
-	s.addInstance(0, scope, "")
+	s.addInstance(0, scope, "", "")
 	for t := range model.ThreadID(threads) {
 		s.Threads = append(s.Threads, model.Thread{Exists: true, Parent: model.NoThread, By: model.NoPart,
 			Address: model.NoPart, Project: model.NoProject})
@@ -96,12 +87,10 @@ func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.Participa
 	return p
 }
 
-func (s *State) addInstance(i model.InstanceID, scope model.Scope, settings string) {
-	if n := int(i) + 1 - len(s.Instances); n > 0 {
-		s.Instances = append(s.Instances, make([]model.Instance, n)...)
-	}
+func (s *State) addInstance(i model.InstanceID, scope model.Scope, provider, settings string) {
+	grow(&s.Instances, int(i))
 	in := s.instance(i)
-	*in = model.Instance{Exists: true, Scope: scope, Settings: settings}
+	*in = model.Instance{Exists: true, Provider: provider, Scope: scope, Settings: settings}
 	if scope == model.ScopeInstance {
 		in.Slot = len(s.Procs)
 		s.Procs = append(s.Procs, model.Proc{})
@@ -115,6 +104,7 @@ func (s State) Clone() State {
 	for i, th := range s.Threads {
 		th.Parts = slices.Clone(th.Parts)
 		th.Queue = slices.Clone(th.Queue)
+		th.Children = slices.Clone(th.Children)
 		th.Log = slices.Clone(th.Log)
 		c.Threads[i] = th
 	}
@@ -123,7 +113,7 @@ func (s State) Clone() State {
 	c.Projects = slices.Clone(s.Projects)
 	c.Deliveries = slices.Clone(s.Deliveries)
 	c.Turns = slices.Clone(s.Turns)
-	c.turnIdx = nil
+	c.idx = nil
 	c.Items = slices.Clone(s.Items)
 	for i := range c.Items {
 		c.Items[i].Segs = slices.Clone(c.Items[i].Segs)
@@ -135,7 +125,6 @@ func (s State) Clone() State {
 	c.Inflight = slices.Clone(s.Inflight)
 	c.Requests = slices.Clone(s.Requests)
 	c.Asking = slices.Clone(s.Asking)
-	c.Ops = slices.Clone(s.Ops)
 	c.Clients = slices.Clone(s.Clients)
 	c.Spawns = slices.Clone(s.Spawns)
 	c.undo = undo{}

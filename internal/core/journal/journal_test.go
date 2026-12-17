@@ -98,14 +98,22 @@ func TestJournalAcrossCrash(t *testing.T) {
 func TestRedacted(t *testing.T) {
 	s := k.New(1, 1, 1, false)
 	ins := []model.Input{
-		{Kind: model.ICommand, Seq: 1, Cmd: model.CConfig, Part: 0, Text: "secret-model"},
+		{Kind: model.ICommand, Seq: 1, Cmd: model.CConfig, Part: 0, Settings: []model.Setting{{ID: "model", Value: "secret-model"}}},
 		{Kind: model.ICommand, Seq: 2, Cmd: model.CSend, Part: 0, Delivery: 1},
 		{Kind: model.IProcStarted, Slot: 0, Gen: 1},
-		{Kind: model.IEvent, Ev: model.EvOpened, Slot: 0, Gen: 1, Part: 0, Effect: 2, Text: "secret-model"},
+		{Kind: model.IEvent, Ev: model.EvOpened, Slot: 0, Gen: 1, Part: 0, Effect: 2,
+			Settings: []model.Setting{{ID: "model", Value: "secret-model"}}},
 		{Kind: model.IEvent, Ev: model.EvItem, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret-fields"},
 		{Kind: model.IEvent, Ev: model.EvAppend, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "secret answer"},
 	}
 	segs := []Segment{{Snapshot: s.Clone(), Inputs: ins}}
+	mid := s.Clone() // a snapshot with the open, and its settings, in flight
+	for _, in := range ins[:3] {
+		mid.Step(in)
+	}
+	if bytes.Contains(Encode([]Segment{{Snapshot: mid}}), []byte("secret")) {
+		t.Fatal("the journal file holds an effect's settings")
+	}
 	file := Encode(segs)
 	if bytes.Contains(file, []byte("secret")) {
 		t.Fatalf("the journal file holds content: %q", file)
@@ -122,7 +130,7 @@ func TestRedacted(t *testing.T) {
 				effects[i] = append(effects[i], e.Kind)
 			}
 		}
-		if pt := r.Parts[0]; pt.Configuring || pt.Config != pt.Applied || r.Items[1].Len != len("secret answer") {
+		if pt := r.Parts[0]; len(pt.Pending) != 0 || len(pt.Settings) != 1 || r.Items[1].Len != len("secret answer") {
 			t.Fatalf("replay %d: participant %+v, item length %d", i, pt, r.Items[1].Len)
 		}
 	}

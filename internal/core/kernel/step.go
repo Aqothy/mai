@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -40,7 +41,7 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 	case model.IProcStarted:
 		p := s.proc(in.Slot)
 		if in.Gen == p.Gen && p.State == model.PStarting {
-			p.State = model.PUp
+			p.State, p.Caps = model.PUp, in.Caps
 			s.dropInflight(func(e model.Effect) bool { return e.Kind == model.EStart && e.Slot == in.Slot })
 			s.touchProc(in.Slot)
 		}
@@ -58,28 +59,35 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 			}
 		}
 		s.Inflight = nil
+		for t := range s.Threads {
+			if s.Threads[t].Open {
+				s.thread(model.ThreadID(t)).Open = false
+				s.touch(model.ThreadID(t))
+			}
+		}
 	case model.ITick:
 		s.Now++
-		if s.IdleAfter > 0 && !s.dirty.all {
-			for t := range s.Threads {
-				s.dirty.thread(t) // the idle release reads the clock
+		for _, p := range s.liveParts() {
+			if s.Parts[p].Refused {
+				s.part(p).Refused = false
+				s.touch(s.Parts[p].Thread)
+			}
+			// The idle release reads the clock; it releases only a live session.
+			if t := s.Parts[p].Thread; s.IdleAfter > 0 && s.Now-s.Threads[t].LastActive >= s.IdleAfter && !s.dirty.all {
+				s.dirty.thread(int(t))
 			}
 		}
 	case model.IPressure:
 		s.pressure(&b)
-	case model.ISignedIn:
-		for p, pt := range s.Parts {
-			if pt.Instance == in.Instance && pt.Session != model.SNone {
-				s.part(model.ParticipantID(p)).Stale = true
-				s.touch(pt.Thread)
-			}
-		}
 	case model.IView:
 		th := s.thread(in.Thread)
 		th.Open, th.LastActive = in.Open, s.Now
 		s.touch(in.Thread)
 	}
 	s.reconcile(&b)
+	if s.idx != nil {
+		s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)
+	}
 	s.changes(&b)
 	changed := s.dirty.changed
 	s.dirty = dirty{}
@@ -92,7 +100,7 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 // now, as Codex and Claude Code put queued messages back in the input box on Esc. Replies
 // stay queued: they go with the person's next message. Force stop also ends the processes
 // the thread runs on, at once.
-func (s *State) stop(t model.ThreadID, force bool, b *model.Batch) {
+func (s *State) stop(t model.ThreadID, force bool) {
 	th := s.thread(t)
 	if th.Hold == model.HoldFrozen {
 		return
@@ -121,11 +129,8 @@ func (s *State) stop(t model.ThreadID, force bool, b *model.Batch) {
 				s.touchProc(s.slot(p))
 			}
 		}
-		if s.V1Stop && pt.Running != 0 {
-			// Today: interrupt whatever runs now; a turn that starts later is not covered.
-			e := s.effect(model.EInterrupt, p)
-			e.Turn = pt.Running
-			s.issue(b, e)
+		if mut("stop-edge-triggered") && pt.Running != 0 {
+			s.turn(pt.Running).Stopping = true // only the turn running at the press
 		}
 	}
 }
@@ -139,31 +144,37 @@ func (s *State) agent(in model.Input) {
 	}
 	caller := s.Parts[in.Part].Thread
 	s.touch(caller)
-	if !mut("spawn-no-key") {
-		for _, sp := range s.Spawns {
-			if sp.Key == in.Key {
-				return // a retried call: the child exists; the tool result names it
-			}
-		}
+	if _, ok := s.index().spawns[in.Key]; ok && !mut("spawn-no-key") {
+		return // a retried call: the child exists; the tool result names it
 	}
 	if s.Threads[caller].Hold >= model.HoldStopped {
 		return // a stopped agent starts no new work
 	}
-	child := in.Thread
-	if !s.unused(child) || !s.instanceOK(in.Instance) {
-		return
-	}
 	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth && !mut("depth-ignored") {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
-	s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: child})
-	to := s.addThread(child, "", s.Threads[caller].Project, in.Instance)
+	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief, s.turnHops(caller)+1) {
+		s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: in.Thread})
+		s.index().spawns[in.Key] = in.Thread
+	}
+}
+
+// spawn starts thread child, with an agent of inst, on a brief of kind from by's thread; by
+// gets the child's answer once it settles.
+func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.InstanceID, kind model.DKind, hops int) bool {
+	if !s.unused(child) || !s.instanceOK(inst) {
+		return false
+	}
+	caller := s.Parts[by].Thread
+	to := s.addThread(child, "", s.Threads[caller].Project, inst, nil)
+	par := s.thread(caller)
+	par.Children = append(par.Children, child)
+	brief := s.newDelivery(0, model.Delivery{Thread: child, To: to, State: model.DQueued, Kind: kind, Hops: hops})
 	c := s.thread(child)
-	c.Parent, c.By, c.Owes = caller, in.Part, true
-	s.Deliveries = append(s.Deliveries, model.Delivery{Thread: child, To: to, State: model.DQueued, Kind: model.DBrief,
-		Hops: s.turnHops(caller) + 1})
-	c.Queue = append(c.Queue, model.DeliveryID(len(s.Deliveries)-1))
+	c.Parent, c.By, c.Owes = caller, by, true
+	c.Queue = append(c.Queue, brief)
 	s.touch(child)
+	return true
 }
 
 func (s *State) event(in model.Input) {
@@ -176,6 +187,7 @@ func (s *State) event(in model.Input) {
 		return
 	}
 	pt := s.part(in.Part)
+	pt.Refused = false
 	s.touch(pt.Thread)
 	if s.Threads[pt.Thread].Hold == model.HoldFrozen {
 		s.frozenEvent(in)
@@ -185,17 +197,20 @@ func (s *State) event(in model.Input) {
 	case model.EvOpened:
 		if e, ok := s.takeInflight(in.Effect, model.EOpen); ok {
 			s.part(e.Part).Session = model.SLive
-			s.applied(e.Part, in.Text)
-			if e.Op != 0 && s.Ops[e.Op].State == model.OpRunning {
-				s.op(e.Op).State = model.OpDone
-				s.thread(e.Thread).Op = 0
+			s.answered(e.Part, e.Settings, in.Settings)
+			if e.Origin.Kind != model.OriginNew {
+				// The forked session has every copied turn, through its source's own last.
+				s.thread(e.Thread).Origin.Via = model.ViaNative
+				if !mut("native-fork-unseen") {
+					s.part(e.Part).Seen, s.part(e.Part).Lost = len(s.Threads[e.Thread].Log), false
+				}
 			}
 		}
 	case model.EvAccepted:
 		if e, ok := s.takeInflight(in.Effect, model.EPrompt); ok {
 			d := s.delivery(e.Delivery)
 			d.State, d.Turn = model.DAccepted, in.Turn
-			s.part(e.Part).Seen = d.Hi
+			s.part(e.Part).Seen, s.part(e.Part).Lost = d.Hi, false
 			s.popHead(e.Thread, e.Delivery)
 			if !e.Steer && !mut("accept-without-turn") {
 				s.startTurn(e.Part, in.Turn)
@@ -225,11 +240,12 @@ func (s *State) event(in model.Input) {
 		pt.Tasks++
 		s.upsert(in.Part, in.Item, in.Turn, model.ItemTask, model.ItemRunning, "")
 	case model.EvTaskEnded:
-		pt.Tasks--
-		s.thread(pt.Thread).LastActive = s.Now
-		if int(in.Item) < len(s.Items) && s.Items[in.Item].Exists {
+		// Its session's end may have failed it already.
+		if it := s.Items[in.Item]; it.Kind == model.ItemTask && it.Status == model.ItemRunning {
+			pt.Tasks--
 			s.item(in.Item).Status = model.ItemDone
 		}
+		s.thread(pt.Thread).LastActive = s.Now
 	case model.EvDone, model.EvFailed:
 		e, ok := s.takeInflight(in.Effect, anyEffect)
 		if !ok || e.Part == model.NoPart {
@@ -238,11 +254,11 @@ func (s *State) event(in model.Input) {
 		ept := s.part(e.Part)
 		switch e.Kind {
 		case model.EConfigure:
-			if in.Ev == model.EvDone {
-				s.applied(e.Part, e.Text)
-			} else {
-				// The agent refused the settings: the participant shows the ones its session has.
-				ept.Config, ept.Configuring = ept.Applied, false
+			// Done or refused, the agent reports what its session now has. A change the
+			// person made since goes out next.
+			s.answered(e.Part, e.Settings, in.Settings)
+			if in.Ev == model.EvFailed && mut("refusal-drops-newer") {
+				ept.Pending = nil
 			}
 		case model.ERespond:
 			if in.Ev == model.EvDone {
@@ -253,21 +269,30 @@ func (s *State) event(in model.Input) {
 		case model.EOpen:
 			if in.Ev == model.EvFailed && !mut("open-fail-wedges") {
 				ept.Session = model.SNone
-				if !mut("open-fail-loops") {
+				switch {
+				case e.Origin.Kind == model.OriginFork && !mut("failed-fork-holds"):
+					// The provider can't fork the source session: it deleted it (Claude
+					// after 30 days), or keeps it where this agent can't see it. A new
+					// session is opened, and the copied turns go with the first message.
+					s.thread(e.Thread).Origin.Via = model.ViaHistory
+				case !mut("open-fail-loops"):
 					s.openFailed(e.Thread)
 				}
 			}
 		case model.ERelease:
 			if in.Ev == model.EvFailed {
-				// The provider kept the session: it had work after all (a turn it started
-				// itself, a task). It stays live.
-				ept.Session = model.SLive
+				// The provider kept the session: it had work after all, which the adapter may
+				// never report. It stays live, and counts as active, so the idle clock starts
+				// again rather than retrying at once.
+				ept.Session, ept.Refused = model.SLive, true
+				s.thread(ept.Thread).LastActive = s.Now
 				break
 			}
 			// The session is gone; adapters report its turn's end first.
 			if ept.Running != 0 {
 				s.endTurn(e.Part)
 			}
+			s.lose(e.Part)
 			ept.Session, ept.Stale = model.SNone, false
 			s.endSession(e.Part)
 			if s.perSession(e.Part) && !mut("open-on-released-proc") {
@@ -279,15 +304,17 @@ func (s *State) event(in model.Input) {
 			}
 		}
 	case model.EvRequest:
-		if n := int(in.Request) + 1 - len(s.Requests); n > 0 {
-			s.Requests = append(s.Requests, make([]model.Request, n)...)
-		}
+		grow(&s.Requests, int(in.Request))
 		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
 		s.Asking = append(s.Asking, in.Request)
 	case model.EvConfig:
-		pt.Applied = in.Text
-		if !pt.Configuring || mut("agent-config-overrides") {
-			pt.Config, pt.Configuring = in.Text, false
+		// The person's pending change to the same setting reaches the agent after this one,
+		// so it still wins.
+		pt.Settings = merge(pt.Settings, in.Settings)
+		if mut("agent-config-overrides") {
+			pt.Pending = slices.DeleteFunc(slices.Clone(pt.Pending), func(q model.Setting) bool {
+				return slices.ContainsFunc(in.Settings, func(r model.Setting) bool { return r.ID == q.ID })
+			})
 		}
 	case model.EvRequestClosed:
 		s.closeRequest(in.Request)
@@ -320,12 +347,12 @@ func (s *State) itemEvent(in model.Input) {
 
 // upsert creates item i of p's turn, or replaces its status and fields.
 func (s *State) upsert(p model.ParticipantID, i model.ItemID, turn model.TurnID, kind model.ItemKind, st model.ItemStatus, fields string) {
-	if n := int(i) + 1 - len(s.Items); n > 0 {
-		s.Items = append(s.Items, make([]model.Item, n)...)
-	}
+	grow(&s.Items, int(i))
 	it := s.item(i)
 	if !it.Exists {
 		*it = model.Item{Exists: true, Thread: s.Parts[p].Thread, Part: p, Turn: turn, Kind: kind}
+		x := s.index()
+		x.items[p] = insert(x.items[p], i)
 	}
 	it.Status, it.Fields = st, fields
 }
@@ -338,10 +365,15 @@ func (s *State) endSession(p model.ParticipantID) {
 			s.closeRequest(r)
 		}
 	}
-	s.part(p).Tasks = 0
-	for i, it := range s.Items {
-		if it.Part == p && it.Kind == model.ItemTask && it.Status == model.ItemRunning {
-			s.item(model.ItemID(i)).Status = model.ItemFailed
+	pt := s.part(p)
+	pt.Refused = false // a refusal speaks for the session that ended
+	if pt.Tasks == 0 {
+		return
+	}
+	pt.Tasks = 0
+	for _, i := range s.index().items[p] {
+		if it := s.Items[i]; it.Kind == model.ItemTask && it.Status == model.ItemRunning {
+			s.item(i).Status = model.ItemFailed
 		}
 	}
 }
@@ -354,20 +386,40 @@ func (s *State) closeRequest(r model.RequestID) {
 	s.Asking = slices.DeleteFunc(slices.Clone(s.Asking), func(x model.RequestID) bool { return x == r })
 }
 
-// applied records that p's session has settings cfg.
-func (s *State) applied(p model.ParticipantID, cfg string) {
+// answered records the agent's answer to the settings sent: its session now has has, and the
+// person's changes that went out are answered, taken or refused.
+func (s *State) answered(p model.ParticipantID, sent, has []model.Setting) {
 	pt := s.part(p)
-	pt.Applied = cfg
-	if cfg == pt.Config {
-		pt.Configuring = false
+	if mut("configure-replaces-all") {
+		pt.Settings = has
+	} else {
+		pt.Settings = merge(pt.Settings, has)
 	}
+	pt.Pending = slices.DeleteFunc(slices.Clone(pt.Pending), func(q model.Setting) bool { return slices.Contains(sent, q) })
+}
+
+// merge returns base with changes set, in a new slice: rows' slices are never written in place.
+func merge(base, changes []model.Setting) []model.Setting {
+	out := slices.Clone(base)
+	for _, c := range changes {
+		i, found := slices.BinarySearchFunc(out, c.ID, func(s model.Setting, id string) int { return strings.Compare(s.ID, id) })
+		if found {
+			out[i] = c
+		} else {
+			out = slices.Insert(out, i, c)
+		}
+	}
+	return out
 }
 
 // openFailed: opening t's session failed, or its process ended first. Starting it again might
-// end the same way, so its person decides: by a message, or by retrying the operation.
+// end the same way, so its person decides, by a message.
 func (s *State) openFailed(t model.ThreadID) {
-	if o := s.Threads[t].Op; o != 0 {
-		s.op(o).State = model.OpFailed
+	if o := s.Threads[t].Origin; o.Kind == model.OriginImport && o.Via == model.ViaPending && !mut("failed-import-stays") {
+		// An import that fails leaves nothing, as in Codex and Claude: the thread goes, and
+		// its hold tells its person why, not the Stop that deleting it makes.
+		s.delete(t)
+		s.thread(t).Hold = model.HoldOpenFailed
 		return
 	}
 	s.hold(t, model.HoldOpenFailed)

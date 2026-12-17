@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -55,12 +56,12 @@ func (s *State) Asserts(b model.Batch) error {
 			if e.Kind != model.EPrompt {
 				break
 			}
-			if !s.V1Stop && s.held(e.Thread) {
+			if s.held(e.Thread) {
 				return fmt.Errorf("prompt issued on held thread %d", e.Thread)
 			}
 			if e.Steer {
-				tu := s.turn(e.Turn)
-				if !s.Steer || tu == nil || !tu.Running || tu.Stopping || s.Parts[e.Part].Running != e.Turn {
+				tu := s.findTurn(e.Turn)
+				if !s.caps(e.Part).Steer || tu == nil || !tu.Running || tu.Stopping || s.Parts[e.Part].Running != e.Turn {
 					return fmt.Errorf("steer into t%d's turn %d, which is being stopped or has ended", e.Thread, e.Turn)
 				}
 			}
@@ -75,7 +76,7 @@ func (s *State) Asserts(b model.Batch) error {
 				return fmt.Errorf("prompt to t%d past the hop limit", e.Thread)
 			}
 		case model.EInterrupt:
-			if h := s.Threads[e.Thread].Hold; !s.V1Stop && h != model.HoldStopped && h != model.HoldFrozen {
+			if h := s.Threads[e.Thread].Hold; h != model.HoldStopped && h != model.HoldFrozen {
 				return fmt.Errorf("interrupt issued on t%d, which isn't stopped", e.Thread)
 			}
 		case model.ERelease:
@@ -104,8 +105,8 @@ func (s *State) Asserts(b model.Batch) error {
 			if busy {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
-			for x, o := range s.Deliveries {
-				if x != d && o.Kind == model.DReply && o.From == dl.From {
+			for _, x := range s.index().delivers[dl.Thread] {
+				if o := s.Deliveries[x]; int(x) != d && o.Kind == model.DReply && o.From == dl.From {
 					return fmt.Errorf("t%d replied twice", dl.From)
 				}
 			}
@@ -134,23 +135,24 @@ func (s *State) releaseAsserts(e model.Effect) error {
 	}
 	quiet := func(p model.ParticipantID) bool {
 		pt := s.Parts[p]
-		return s.Resumable && pt.Running == 0 && !s.waiting(p) && pt.Tasks == 0 && pt.Cut == model.CutNone
+		return s.caps(p).Resumable && pt.Running == 0 && !s.waiting(p) && pt.Tasks == 0 && pt.Cut == model.CutNone
 	}
 	// another reports whether a session the rule should have taken first is warm: open, quiet,
 	// unwatched, and matching better.
 	another := func(better func(o model.Thread) bool) (model.ParticipantID, bool) {
-		for p, o := range s.Parts {
+		for _, p := range s.liveParts() {
+			o := s.Parts[p]
 			ot := s.Threads[o.Thread]
-			if model.ParticipantID(p) != e.Part && ot.Exists && !ot.Open && o.Session == model.SLive && ot.Hold != model.HoldFrozen &&
-				quiet(model.ParticipantID(p)) && better(ot) {
-				return model.ParticipantID(p), true
+			if p != e.Part && ot.Exists && !ot.Open && o.Session == model.SLive && ot.Hold != model.HoldFrozen &&
+				quiet(p) && better(ot) {
+				return p, true
 			}
 		}
 		return 0, false
 	}
 	if !quiet(e.Part) {
 		return fmt.Errorf("released p%d's session while it has work (turn %d, queue %v, tasks %d, resumable %v)",
-			e.Part, pt.Running, th.Queue, pt.Tasks, s.Resumable)
+			e.Part, pt.Running, th.Queue, pt.Tasks, s.caps(e.Part).Resumable)
 	}
 	switch e.Why {
 	case model.WhyIdle:
@@ -213,10 +215,15 @@ func (s *State) Invariants() error {
 	if open != len(s.Asking) {
 		return fmt.Errorf("asking %v, but %d requests are open", s.Asking, open)
 	}
-	for i := range s.Spawns {
-		if err := s.spawnOK(i); err != nil {
-			return err
+	keys, children := map[int]bool{}, map[model.ThreadID]bool{}
+	for _, sp := range s.Spawns {
+		if keys[sp.Key] || children[sp.Child] {
+			return fmt.Errorf("spawn key %d: more than one child, or child t%d spawned twice", sp.Key, sp.Child)
 		}
+		keys[sp.Key], children[sp.Child] = true, true
+	}
+	if err := s.indexOK(); err != nil {
+		return err
 	}
 	replied := map[model.ThreadID]bool{}
 	for _, dl := range s.Deliveries {
@@ -324,11 +331,6 @@ func (s *State) stepInvariants(b model.Batch) error {
 			return err
 		}
 	}
-	for i := u.spawns; i < len(s.Spawns); i++ {
-		if err := s.spawnOK(i); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -401,8 +403,13 @@ func (s *State) threadOK(t model.ThreadID) error {
 			return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, h)
 		}
 	}
-	if o := s.Ops[th.Op]; th.Op != 0 && (o.Thread != t || o.State == model.OpDone) {
-		return fmt.Errorf("thread %d waits on operation %d of thread %d, state %d", t, th.Op, o.Thread, o.State)
+	for _, c := range th.Children {
+		if s.Threads[c].Parent != t {
+			return fmt.Errorf("thread %d lists child %d, whose parent is %d", t, c, s.Threads[c].Parent)
+		}
+	}
+	if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && s.Parts[th.Address].Session == model.SLive {
+		return fmt.Errorf("thread %d's session is open, but it still waits to open as a fork or import", t)
 	}
 	return nil
 }
@@ -455,19 +462,31 @@ func (s *State) requestOK(r int) error {
 	return nil
 }
 
-func (s *State) spawnOK(i int) error {
-	sp := s.Spawns[i]
-	for j, o := range s.Spawns {
-		if j != i && (o.Key == sp.Key || o.Child == sp.Child) {
-			return fmt.Errorf("spawn key %d: more than one child, or a child spawned twice (%v)", sp.Key, s.Spawns)
-		}
+func (s *State) fenced(e model.Effect) error {
+	if e.Gen != s.Procs[e.Slot].Gen {
+		return fmt.Errorf("effect %d targets gen %d but slot %d is gen %d", e.ID, e.Gen, e.Slot, s.Procs[e.Slot].Gen)
 	}
 	return nil
 }
 
-func (s *State) fenced(e model.Effect) error {
-	if e.Gen != s.Procs[e.Slot].Gen {
-		return fmt.Errorf("effect %d targets gen %d but slot %d is gen %d", e.ID, e.Gen, e.Slot, s.Procs[e.Slot].Gen)
+// indexOK checks the index the steps kept against one built from the rows: the lookups equal,
+// and live holds every participant that isn't dormant.
+func (s *State) indexOK() error {
+	if s.idx == nil {
+		return nil
+	}
+	kept := s.idx
+	s.idx = nil
+	built := s.index()
+	s.idx = kept
+	if !reflect.DeepEqual(kept.turns, built.turns) || !reflect.DeepEqual(kept.spawns, built.spawns) ||
+		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.items, built.items) {
+		return fmt.Errorf("the kernel's index differs from its rows")
+	}
+	for _, p := range built.live {
+		if !slices.Contains(kept.live, p) {
+			return fmt.Errorf("p%d may have a session or work, but isn't live", p)
+		}
 	}
 	return nil
 }

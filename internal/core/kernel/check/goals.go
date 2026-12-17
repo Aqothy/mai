@@ -30,7 +30,7 @@ func goals(c *Config, n *Node) error {
 	}
 	warm := 0
 	for p, pt := range n.D.Parts {
-		if c.Resumable && quiet(p) && !n.D.Threads[pt.Thread].Open {
+		if !c.NoResume && quiet(p) && !n.D.Threads[pt.Thread].Open {
 			warm++
 		}
 	}
@@ -44,9 +44,18 @@ func goals(c *Config, n *Node) error {
 			continue
 		}
 		ws := n.WSess[p]
-		if w := at(&n.PK.Want, p); pt.Config != w.Config || ws.Open && !hung(c, n, t) && (ws.Config != w.Config || pt.Applied != ws.Config) {
-			return fmt.Errorf("p%d's settings: wanted %q, maiD has %q (session has %q, by maiD's record %q)", p, w.Config,
-				pt.Config, ws.Config, pt.Applied)
+		for k, id := range settingIDs {
+			w := at(&n.PK.Want, p)[k]
+			shown, pending := setting(pt.Pending, id)
+			recorded, _ := setting(pt.Settings, id)
+			if !pending {
+				shown = recorded
+			}
+			session, _ := setting(ws.Settings, id)
+			if shown != w.Value || ws.Open && !hung(c, n, t) && (session != w.Value || recorded != session) {
+				return fmt.Errorf("p%d's %s: wanted %q, maiD shows %q (session has %q, by maiD's record %q)", p, id, w.Value,
+					shown, session, recorded)
+			}
 		}
 		if pt.Running != ws.Turn {
 			return fmt.Errorf("p%d: kernel says turn %d runs, provider says %d", p, pt.Running, ws.Turn)
@@ -64,12 +73,12 @@ func goals(c *Config, n *Node) error {
 			return fmt.Errorf("p%d: a cut was never checked (cut %d)", p, pt.Cut)
 		}
 		if !mayRepeat(n, p) && pt.Seen > 0 {
-			if want := others(&n.D, p, pt.Seen); fmt.Sprint(want) != fmt.Sprint(n.WCtx[p]) {
+			if want := given(&n.D, p, pt.Seen, n.WLost[p]); fmt.Sprint(want) != fmt.Sprint(n.WCtx[p]) {
 				return fmt.Errorf("handoff: p%d's provider has %v, but maiD records it saw %v", p, n.WCtx[p], want)
 			}
 		}
 		stale := c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Op != 0
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Origin.Via == model.ViaPending && n.D.Threads[t].Origin.Kind != model.OriginNew
 		if rec := n.WRec[p]; c.CheckProgress && rec.Turn != 0 && !rec.Done && !rec.Self && ws.Turn == 0 &&
 			!excused && n.PK.Waived[p] != rec.Turn {
 			// Work a cut left unfinished is continued, or shown to the person.
@@ -81,8 +90,8 @@ func goals(c *Config, n *Node) error {
 		if !th.Exists || hung(c, n, t) {
 			continue
 		}
-		if th.Op != 0 && n.D.Ops[th.Op].State == model.OpRunning {
-			return fmt.Errorf("t%d's operation %d never finished", t, th.Op)
+		if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted && !n.PK.OpenFailed[t] {
+			return fmt.Errorf("t%d's fork or import never opened", t)
 		}
 		if th.Owes && !asking(n, t) {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)
@@ -98,7 +107,7 @@ func goals(c *Config, n *Node) error {
 		for _, p := range th.Parts {
 			stale = stale || c.ContinueWithin > 0 && n.D.Now-n.PK.CutAt[p] >= c.ContinueWithin
 		}
-		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Op != 0
+		excused := n.PK.Stop[t] || n.PK.MustWait[t] || n.PK.OpenFailed[t] || stale || overHops(c, n, t) || asking(n, t) || n.D.Threads[t].Origin.Via == model.ViaPending && n.D.Threads[t].Origin.Kind != model.OriginNew
 		switch {
 		case len(th.Queue) > 0 && !excused:
 			// Every message reaches the provider unless the person stopped the thread, or

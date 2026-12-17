@@ -4,6 +4,9 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
+func fork(turn model.TurnID, t model.ThreadID, d model.DeliveryID) Cmd {
+	return Cmd{Kind: model.CFork, Thread: t, Turn: turn, Delivery: d}
+}
 func send(t model.ThreadID, d model.DeliveryID) Cmd {
 	return Cmd{Kind: model.CSend, Thread: t, Delivery: d}
 }
@@ -32,9 +35,6 @@ type Case struct {
 
 // Cases are the checker's scopes, shared with the journal replay's tests.
 var Cases = []Case{
-	// Today's Stop rule, same world: the checker finds the lost Stop.
-	{Config{Name: "v1-lost-stop", V1Stop: true, Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
-		MaxPending: 1}, "stopped but a turn still runs"},
 	{Config{Name: "v2-stop", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1), stop(0)},
 		MaxPending: 2}, ""},
 	// An agent that ignores interrupt and nobody presses Force stop: Stop waits for the
@@ -187,12 +187,12 @@ var Cases = []Case{
 	// Idle release: only an unwatched session with no turn, message or background task, and
 	// a later message reopens it.
 	{Config{Name: "idle-release", Threads: 2, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(1, 3)},
-		Open: []bool{true, false}, Resumable: true, IdleAfter: 1, Ticks: 2, Tasks: 1, MaxPending: 1,
+		Open: []bool{true, false}, IdleAfter: 1, Ticks: 2, Tasks: 1, MaxPending: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
 	// More quiet sessions nobody shows than the warm set holds: the least recently active go,
 	// never a shown or busy one.
 	{Config{Name: "warm-set", Threads: 3, Deliveries: 3, Script: []Cmd{send(0, 1), send(1, 2), send(2, 3)},
-		Open: []bool{false, true, false}, Resumable: true, WarmMax: 1, Ticks: 1, MaxPending: 1,
+		Open: []bool{false, true, false}, WarmMax: 1, Ticks: 1, MaxPending: 1,
 		NaturalEnd: true, CheckProgress: true}, ""},
 	// An archived thread's session is released once quiet, and work a crash cut there is
 	// left to its person, not continued.
@@ -210,26 +210,38 @@ var Cases = []Case{
 		Requests: 1, Persons: 1, NaturalEnd: true}, ""},
 	{Config{Name: "request-answer", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2,
 		Requests: 1, Persons: 1, ProcDeaths: 1, Crashes: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	// The person and the agent both change the session's settings, while its process may die
-	// and the daemon may crash: the last choice wins, and the session ends with it.
-	{Config{Name: "config", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Configs: 3,
+	// The person and the agent both change the session's two settings, the agent may refuse
+	// the person's, its process may die and the daemon may crash: each setting ends as its
+	// last change in the agent's order, and the session has it.
+	{Config{Name: "config", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)}, MaxPending: 2, Configs: 2,
 		Crashes: 1, ProcDeaths: 1, NaturalEnd: true}, ""},
-	// A fork's session opens at once, though it may fail or have its process die, and the daemon
-	// may crash: the fork ends done, or failed and retried by its person.
-	{Config{Name: "fork", Threads: 1, Script: []Cmd{{Kind: model.CFork, Thread: 1}}, MaxPending: 2, OpenFails: 1,
-		ProcDeaths: 1, Crashes: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
-	// A message to a fork's thread waits for the fork's session.
-	{Config{Name: "fork-send", Threads: 1, Deliveries: 2, Script: []Cmd{{Kind: model.CFork, Thread: 1}, send(1, 2)},
-		MaxPending: 2, OpenFails: 1, ProcDeaths: 1, Crashes: 1, Persons: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A fork of a finished turn, with its first message, opens as a native fork, or, when the
+	// provider can't fork the source session, as a new session that its first message hands
+	// the copied turns to. Its process may die and the daemon may crash; either way its agent
+	// has every copied turn once.
+	{Config{Name: "fork", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), fork(1, 1, 2)}, Fork: true,
+		MaxPending: 2, OpenFails: 1, ProcDeaths: 1, Crashes: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A provider that can't fork: the fork's first message hands its agent the copied turns.
+	{Config{Name: "fork-history", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), fork(1, 1, 2)},
+		MaxPending: 2, Crashes: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// An import opens, or fails and leaves nothing; its process may die and the daemon crash.
+	{Config{Name: "import", Threads: 1, Script: []Cmd{{Kind: model.CImport, Thread: 1, Text: "k"}}, MaxPending: 2,
+		OpenFails: 1, ProcDeaths: 1, Crashes: 1, CheckProgress: true}, ""},
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
-		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, Resumable: true, NaturalEnd: true, CheckProgress: true}, ""},
+		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
-		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NaturalEnd: true}, ""},
+		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NoResume: true, NoHistory: true,
+		NaturalEnd: true}, ""},
+	// A session such a provider loses is gone: the next message opens a new one and hands it
+	// every turn, the agent's own included, and the lost session is never checked.
+	{Config{Name: "lost", Threads: 1, Extra: []model.ThreadID{0}, Deliveries: 3,
+		Script: []Cmd{send(0, 1), sendTo(0, 1, 2), send(0, 3)}, MaxPending: 1, ProcDeaths: 1, Persons: 1,
+		NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// Memory pressure takes an unwatched session before a watched one.
 	{Config{Name: "pressure-release", Threads: 2, Deliveries: 2, Script: []Cmd{send(0, 1), send(1, 2)},
-		Open: []bool{true, false}, Resumable: true, Ticks: 1, Pressures: 2, MaxPending: 1,
+		Open: []bool{true, false}, Ticks: 1, Pressures: 2, MaxPending: 1,
 		NaturalEnd: true}, ""},
 	// Open returning Failed resets the session and holds the thread until the person acts,
 	// neither wedging in SOpening nor spinning in a retry loop.
@@ -243,6 +255,7 @@ var Cases = []Case{
 // Mutants pair each seeded bug (kernel.Mutation, in builds with the mutants tag) with the
 // case that must catch it.
 var Mutants = []struct{ Mutation, Config string }{
+	{"stop-edge-triggered", "v2-stop"},
 	{"recover-requeues", "v2-crash-exactly-once"},
 	{"cut-always-holds", "v2-crash-auto-continue"},
 	{"continue-finished", "v2-crash-auto-continue"},
@@ -297,8 +310,16 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"stop-leaves-requests", "request-stop"},
 	{"answer-twice", "request-stop-answer"},
 	{"agent-config-overrides", "config"},
-	{"dispatch-during-op", "fork-send"},
-	{"op-not-wanted", "fork"},
+	{"configure-replaces-all", "config"},
+	{"refusal-drops-newer", "config"},
+	{"op-not-wanted", "import"},
+	{"failed-import-stays", "import"},
+	{"failed-fork-holds", "fork"},
+	{"native-fork-unseen", "fork"},
+	{"lost-keeps-seen", "lost"},
+	{"lost-skips-own", "lost"},
+	{"lost-checked", "lost"},
+	{"fork-ignores-caps", "fork-history"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }
 

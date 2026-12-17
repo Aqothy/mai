@@ -14,7 +14,7 @@ func (s *State) procLost(slot int, restart bool) {
 	neverUp := p.State == model.PStarting
 	p.State, p.KillGen, p.StopGen = model.PDown, 0, 0
 	s.touchProc(slot)
-	for _, part := range s.onSlot(slot) {
+	for _, part := range s.active(slot) {
 		pt := s.part(part)
 		t := pt.Thread
 		th := s.thread(t)
@@ -27,6 +27,7 @@ func (s *State) procLost(slot int, restart bool) {
 		h := s.head(t)
 		mine := h != 0 && s.Deliveries[h].To == part
 		opening := pt.Session == model.SOpening || neverUp && (mine && !s.held(t) || s.opening(part))
+		s.lose(part)
 		pt.Session, pt.Stale = model.SNone, false
 		s.endSession(part)
 		lastActive := th.LastActive
@@ -43,7 +44,7 @@ func (s *State) procLost(slot int, restart bool) {
 			switch {
 			case d.State == model.DDispatching && mut("recover-requeues"):
 				d.State = model.DQueued
-			case d.State == model.DDispatching && !s.NoHistory:
+			case d.State == model.DDispatching && !s.noHistory(part):
 				d.State, uncertain = model.DUncertain, true
 			case d.State == model.DUncertain && mut("check-again"):
 				uncertain = true
@@ -64,7 +65,7 @@ func (s *State) procLost(slot int, restart bool) {
 			}
 		case prev != model.CutNone && mut("check-again"):
 			pt.Cut = prev
-		case prev != model.CutNone, unsure, running && s.NoHistory:
+		case prev != model.CutNone, unsure, running && s.noHistory(part):
 			// Its one check was cut too, or there is nothing to check against: the person
 			// decides, and nothing is sent until they do.
 			s.hold(t, model.HoldCut)
@@ -134,10 +135,27 @@ func (s *State) continueOrHold(p model.ParticipantID) {
 		s.ContinueWithin > 0 && s.Now-pt.CutAt >= s.ContinueWithin && !mut("continue-stale"):
 		s.hold(t, model.HoldCut)
 	default:
-		s.Deliveries = append(s.Deliveries, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
+		d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
 			Hops: th.Hops})
-		s.enqueue(t, model.DeliveryID(len(s.Deliveries)-1), true)
+		s.enqueue(t, d, true)
 		pt.AutoContinued = true
 		th.LastActive = s.Now
 	}
+}
+
+// lose forgets what p's provider was given when its session ends on an agent that can't
+// reopen one (ACP without session/load or session/resume): the next session starts empty,
+// and its first message hands over every turn. Zed offers no way back to such a session
+// (acp_thread `supports_session_history`); maiD keeps the chat, so it can continue there.
+func (s *State) lose(p model.ParticipantID) {
+	pt := s.part(p)
+	if (pt.Session == model.SLive || pt.Session == model.SClosing) && !s.caps(p).Resumable && !mut("lost-keeps-seen") {
+		pt.Seen, pt.Lost = 0, true
+	}
+}
+
+// noHistory reports whether a cut on p's session can't be checked: the provider keeps no
+// record to check against, or the session is gone with it.
+func (s *State) noHistory(p model.ParticipantID) bool {
+	return s.caps(p).NoHistory || s.Parts[p].Lost && !mut("lost-checked")
 }

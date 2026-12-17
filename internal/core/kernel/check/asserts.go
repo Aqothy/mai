@@ -58,21 +58,23 @@ func invariants(c *Config, n *Node) error {
 		if mayRepeat(n, part) {
 			continue
 		}
-		want := others(&n.D, part, len(n.D.Threads[n.D.Parts[p].Thread].Log))
+		want := given(&n.D, part, len(n.D.Threads[n.D.Parts[p].Thread].Log), n.WLost[p])
 		for i, id := range got {
 			if i >= len(want) || want[i] != id {
-				return fmt.Errorf("handoff: p%d was given turns %v, but its thread's other turns are %v", p, got, want)
+				return fmt.Errorf("handoff: p%d was given turns %v, but the turns it lacks are %v", p, got, want)
 			}
 		}
 	}
 	return nil
 }
 
-// others is the turns of p's thread, up to index hi, made by other participants.
-func others(s *k.State, p model.ParticipantID, hi int) []model.TurnID {
+// given is the turns of p's thread, up to index hi, that its provider holds only because it
+// was given them: other participants' turns, and its own before lost, which a session it
+// lost had.
+func given(s *k.State, p model.ParticipantID, hi, lost int) []model.TurnID {
 	var out []model.TurnID
-	for _, id := range s.Threads[s.Parts[p].Thread].Log[:hi] {
-		if findTurn(s, id).Part != p {
+	for i, id := range s.Threads[s.Parts[p].Thread].Log[:hi] {
+		if findTurn(s, id).Part != p || i < lost {
 			out = append(out, id)
 		}
 	}

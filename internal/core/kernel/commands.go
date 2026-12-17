@@ -37,19 +37,11 @@ func (s *State) command(in model.Input, b *model.Batch) {
 		t = s.Parts[in.Part].Thread
 	case model.CSendNow, model.CCancel, model.CMove:
 		t = s.Deliveries[in.Delivery].Thread
-	case model.CPartRemove, model.CPartRelease, model.CConfig:
+	case model.CPartRemove, model.CPartRelease, model.CConfig, model.CSpawn:
 		t = s.Parts[in.Part].Thread
 	case model.CAnswer:
-		if int(in.Request) >= len(s.Requests) {
-			reply(model.RInvalid)
-			return
-		}
 		t = s.Requests[in.Request].Thread
 	case model.CItemStop:
-		if int(in.Item) >= len(s.Items) {
-			reply(model.RInvalid)
-			return
-		}
 		t = s.Items[in.Item].Thread
 	case model.CCreate:
 		reply(s.create(in))
@@ -81,11 +73,12 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		}
 		return s.send(t, in.Part, in.Delivery, in.Steer)
 	case model.CStop:
-		for u := range model.ThreadID(len(s.Threads)) {
-			tree := in.Tree && !mut("stop-all-own-only") || mut("stop-cascades")
-			if u == t || tree && s.Threads[u].Exists && s.inTree(u, t) {
-				s.stop(u, in.Force, b)
-			}
+		stopped := []model.ThreadID{t}
+		if in.Tree && !mut("stop-all-own-only") || mut("stop-cascades") {
+			stopped = s.subtree(t)
+		}
+		for _, u := range stopped {
+			s.stop(u, in.Force)
 		}
 	case model.CSendNow:
 		d := s.delivery(in.Delivery)
@@ -132,10 +125,16 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			th.Archived = in.Archive
 		}
 	case model.CDelete:
-		for u := range model.ThreadID(len(s.Threads)) {
-			if s.Threads[u].Exists && !s.Threads[u].Deleted && s.inTree(u, t) {
-				s.delete(u, b)
+		for _, u := range s.subtree(t) {
+			if !s.Threads[u].Deleted {
+				s.delete(u)
 			}
+		}
+	case model.CSpawn:
+		// The person hands work to a new agent: its brief is theirs, so neither the tree's
+		// ceilings nor the hop count apply.
+		if s.Parts[in.Part].Removed || !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson, 0) {
+			return model.RInvalid
 		}
 	case model.CHandoff:
 		if s.Parts[in.Part].Thread != t || s.Parts[in.Part].Removed {
@@ -161,18 +160,17 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if pt.Removed {
 			return model.RInvalid
 		}
-		pt.Config, pt.Configuring = in.Text, true
+		pt.Pending = merge(pt.Pending, in.Settings)
 	case model.CAnswer:
 		rq := s.request(in.Request)
-		if (rq.State != model.ReqOpen || rq.Answer != "") && !mut("answer-twice") {
+		if !rq.Exists || (rq.State != model.ReqOpen || rq.Answer != "") && !mut("answer-twice") {
 			return model.RInvalid
 		}
 		rq.Answer, rq.State = in.Text, model.ReqOpen
 	case model.CItemStop:
 		it := s.Items[in.Item]
-		slot := s.slot(it.Part)
-		if !s.StopTask || it.Kind != model.ItemTask || it.Status != model.ItemRunning ||
-			s.Procs[slot].State != model.PUp || s.draining(slot) {
+		if it.Kind != model.ItemTask || it.Status != model.ItemRunning || !s.caps(it.Part).StopTask ||
+			s.Procs[s.slot(it.Part)].State != model.PUp || s.draining(s.slot(it.Part)) {
 			return model.RInvalid
 		}
 		e := s.effect(model.EStopTask, it.Part)
@@ -204,11 +202,10 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 
 // send queues a person's message to participant p of t. It continues a held thread.
 func (s *State) send(t model.ThreadID, p model.ParticipantID, id model.DeliveryID, steer bool) model.Result {
-	d := s.delivery(id)
-	if d.State != model.DNone {
+	if id == 0 || int(id) < len(s.Deliveries) && s.Deliveries[id].State != model.DNone {
 		return model.RInvalid
 	}
-	*d = model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer}
+	s.newDelivery(id, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer})
 	s.enqueue(t, id, steer)
 	s.thread(t).LastActive = s.Now
 	if !mut("send-keeps-stop") {
@@ -241,7 +238,7 @@ func (s *State) create(in model.Input) model.Result {
 	if !s.unused(t) || !s.instanceOK(in.Instance) {
 		return model.RInvalid
 	}
-	p := s.addThread(t, in.Text, in.Project, in.Instance)
+	p := s.addThread(t, in.Text, in.Project, in.Instance, in.Settings)
 	if in.Delivery != 0 {
 		return s.send(t, p, in.Delivery, false)
 	}
@@ -254,7 +251,8 @@ func (s *State) unused(t model.ThreadID) bool {
 	return int(t) >= len(s.Threads) || !s.Threads[t].Exists && !s.Threads[t].Deleted && len(s.Threads[t].Parts) == 0
 }
 
-func (s *State) addThread(t model.ThreadID, title string, project model.ProjectID, inst model.InstanceID) model.ParticipantID {
+// addThread makes thread t with a participant on inst, which opens with the person's settings.
+func (s *State) addThread(t model.ThreadID, title string, project model.ProjectID, inst model.InstanceID, settings []model.Setting) model.ParticipantID {
 	for len(s.Threads) <= int(t) {
 		s.Threads = append(s.Threads, model.Thread{Parent: model.NoThread, By: model.NoPart, Address: model.NoPart,
 			Project: model.NoProject})
@@ -262,71 +260,52 @@ func (s *State) addThread(t model.ThreadID, title string, project model.ProjectI
 	th := s.thread(t)
 	th.Exists, th.Title, th.Project, th.LastActive = true, title, project, s.Now
 	p := s.AddPart(t, inst)
+	s.part(p).Pending = merge(nil, settings)
 	s.touch(t)
 	return p
 }
 
-// operation makes thread in.Thread wait on a fork or an import, or retries the one that failed
-// on it.
+// operation makes thread in.Thread: a fork of the turns through in.Turn, with the forked
+// thread's first message if in.Delivery, or an import of a native session.
 func (s *State) operation(in model.Input) model.Result {
-	kind := model.OpFork
-	if in.Cmd == model.CImport {
-		kind = model.OpImport
-	}
-	t := in.Thread
-	if !s.unused(t) {
-		th := s.Threads[t]
-		if !th.Exists || th.Deleted || th.Hold == model.HoldFrozen || th.Op == 0 || s.Ops[th.Op].Kind != kind ||
-			s.Ops[th.Op].State != model.OpFailed {
-			return model.RInvalid
-		}
-		s.op(th.Op).State = model.OpRunning
-		s.touch(t)
-		return model.ROK
-	}
-	o := model.Operation{Exists: true, Kind: kind, Thread: t, From: model.NoPart}
-	inst, title := in.Instance, ""
-	if kind == model.OpImport {
-		o.Key = in.Text
-	} else {
-		if int(in.Part) >= len(s.Parts) || s.Parts[in.Part].Removed {
-			return model.RInvalid
-		}
-		if tu := s.findTurn(in.Turn); in.Turn != 0 && (tu == nil || tu.Part != in.Part || tu.Running) {
-			return model.RInvalid
-		}
-		from := s.Threads[s.Parts[in.Part].Thread]
-		inst, title, o.From, o.At = s.Parts[in.Part].Instance, in.Text, in.Part, in.Turn
-		in.Project = from.Project
-	}
-	if !s.instanceOK(inst) {
+	if !s.unused(in.Thread) || !s.instanceOK(in.Instance) {
 		return model.RInvalid
 	}
-	o.Part = s.addThread(t, title, in.Project, inst)
-	s.Ops = append(s.Ops, o)
-	s.thread(t).Op = model.OperationID(len(s.Ops) - 1)
+	o, title := model.Origin{Kind: model.OriginImport, From: model.NoPart, Key: in.Text}, ""
+	var log []model.TurnID
+	if in.Cmd == model.CFork {
+		tu := s.findTurn(in.Turn)
+		if tu == nil {
+			return model.RInvalid
+		}
+		from := s.Threads[tu.Thread]
+		i := slices.Index(from.Log, in.Turn) // a turn is in its thread's log once it has ended
+		if i < 0 || s.Parts[tu.Part].Removed {
+			return model.RInvalid
+		}
+		o = model.Origin{Kind: model.OriginFork, From: tu.Part, At: in.Turn}
+		title, in.Project, log = in.Text, from.Project, slices.Clone(from.Log[:i+1])
+	}
+	p := s.addThread(in.Thread, title, in.Project, in.Instance, in.Settings)
+	th := s.thread(in.Thread)
+	th.Origin, th.Log = o, log
+	if in.Delivery != 0 {
+		return s.send(in.Thread, p, in.Delivery, false)
+	}
 	return model.ROK
 }
 
 // delete tombstones t: what runs in it is stopped, its messages are canceled except one on its
 // way in or being checked, and its sessions are released once quiet. Its parent gets no reply.
-func (s *State) delete(t model.ThreadID, b *model.Batch) {
+func (s *State) delete(t model.ThreadID) {
 	if !mut("delete-not-stopped") {
-		s.stop(t, false, b)
+		s.stop(t, false)
 	}
 	th := s.thread(t)
 	th.Deleted, th.Archived, th.Owes = true, true, false
-	if th.Op != 0 && s.Ops[th.Op].State == model.OpRunning {
-		s.op(th.Op).State = model.OpFailed
-	}
-	for _, d := range slices.Clone(th.Queue) {
-		if s.Deliveries[d].State == model.DQueued {
+	for _, d := range s.index().delivers[t] {
+		if st := s.Deliveries[d].State; st == model.DQueued || st == model.DHeld {
 			s.cancel(t, d)
-		}
-	}
-	for d := range s.Deliveries {
-		if dl := s.Deliveries[d]; dl.Thread == t && dl.State == model.DHeld {
-			s.cancel(t, model.DeliveryID(d))
 		}
 	}
 	s.touch(t)
@@ -355,9 +334,9 @@ func (s *State) removePart(t model.ThreadID, p model.ParticipantID) model.Result
 	if th.Address == p {
 		th.Address = next
 	}
-	for d := range s.Deliveries {
-		if dl := s.Deliveries[d]; dl.To == p && dl.Thread == t && (dl.State == model.DQueued || dl.State == model.DHeld) {
-			s.cancel(t, model.DeliveryID(d))
+	for _, d := range s.index().delivers[t] {
+		if dl := s.Deliveries[d]; dl.To == p && (dl.State == model.DQueued || dl.State == model.DHeld) {
+			s.cancel(t, d)
 		}
 	}
 	return model.ROK
@@ -371,9 +350,7 @@ func (s *State) instanceOK(i model.InstanceID) bool {
 func (s *State) setup(in model.Input) model.Result {
 	switch in.Cmd {
 	case model.CProjectAdd:
-		if n := int(in.Project) + 1 - len(s.Projects); n > 0 {
-			s.Projects = append(s.Projects, make([]model.Project, n)...)
-		}
+		grow(&s.Projects, int(in.Project))
 		if s.Projects[in.Project].Exists {
 			return model.RInvalid
 		}
@@ -383,7 +360,7 @@ func (s *State) setup(in model.Input) model.Result {
 		if s.instanceOK(in.Instance) {
 			return model.RInvalid
 		}
-		s.addInstance(in.Instance, in.Scope, in.Text)
+		s.addInstance(in.Instance, in.Scope, in.Provider, in.Text)
 		return model.ROK
 	case model.CInstanceUpdate:
 		if !s.instanceOK(in.Instance) {

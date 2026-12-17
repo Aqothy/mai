@@ -92,16 +92,6 @@ func (s *State) depth(t model.ThreadID) int {
 	return n
 }
 
-// inTree reports whether u is t or one of its descendants.
-func (s *State) inTree(u, t model.ThreadID) bool {
-	for ; u != model.NoThread; u = s.Threads[u].Parent {
-		if u == t {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *State) slot(p model.ParticipantID) int { return s.Parts[p].Slot }
 
 // onSlot lists the participants whose sessions run on slot.
@@ -183,9 +173,7 @@ func (s *State) running(t model.ThreadID) model.TurnID {
 
 func (s *State) startTurn(p model.ParticipantID, id model.TurnID) {
 	pt := s.part(p)
-	if s.turnIdx != nil {
-		s.turnIdx[id] = len(s.Turns)
-	}
+	s.index().turns[id] = len(s.Turns)
 	s.Turns = append(s.Turns, model.Turn{ID: id, Thread: pt.Thread, Part: p, Running: true})
 	pt.Running = id
 	s.thread(pt.Thread).LastActive = s.Now
@@ -203,6 +191,10 @@ func (s *State) endTurn(p model.ParticipantID) {
 	if id != 0 {
 		th.Log = append(th.Log, id)
 	}
+}
+
+func (s *State) caps(p model.ParticipantID) model.Caps {
+	return s.Procs[s.slot(p)].Caps
 }
 
 // perSession reports whether p's session has a process of its own.

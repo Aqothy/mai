@@ -86,7 +86,6 @@ func TestThreadCommands(t *testing.T) {
 
 func TestItemStop(t *testing.T) {
 	s := New(1, 1, 1, false)
-	s.StopTask = true
 	ev := func(in model.Input) model.Batch {
 		in.Kind, in.Slot, in.Gen = model.IEvent, 0, 1
 		return s.Step(in)
@@ -94,7 +93,7 @@ func TestItemStop(t *testing.T) {
 	if do(t, &s, model.Input{Cmd: model.CSend, Part: 0, Delivery: 1}) != model.ROK {
 		t.Fatal("send")
 	}
-	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
+	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1, Caps: model.Caps{StopTask: true}})
 	b = ev(model.Input{Ev: model.EvOpened, Effect: b.Effects[0].ID})
 	ev(model.Input{Ev: model.EvAccepted, Effect: b.Effects[0].ID, Delivery: 1, Turn: 1})
 	ev(model.Input{Ev: model.EvTaskStarted, Item: 3, Turn: 1})
@@ -125,71 +124,138 @@ func TestConfig(t *testing.T) {
 		in.Kind, in.Slot, in.Gen = model.IEvent, 0, 1
 		return s.Step(in)
 	}
-	if do(t, &s, model.Input{Cmd: model.CConfig, Part: 0, Text: "opus"}) != model.ROK ||
+	set := func(kv ...string) []model.Setting {
+		var out []model.Setting
+		for i := 0; i < len(kv); i += 2 {
+			out = append(out, model.Setting{ID: kv[i], Value: kv[i+1]})
+		}
+		return out
+	}
+	if do(t, &s, model.Input{Cmd: model.CConfig, Part: 0, Settings: set("model", "opus")}) != model.ROK ||
 		do(t, &s, model.Input{Cmd: model.CSend, Part: 0, Delivery: 1}) != model.ROK {
 		t.Fatal("commands")
 	}
 	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
-	if e := b.Effects[0]; e.Kind != model.EOpen || e.Text != "opus" {
+	if e := b.Effects[0]; e.Kind != model.EOpen || !slices.Equal(e.Settings, set("model", "opus")) {
 		t.Fatalf("open %+v", e)
 	}
-	ev(model.Input{Ev: model.EvOpened, Effect: b.Effects[0].ID, Text: "opus"})
-	if pt := s.Parts[0]; pt.Applied != "opus" || pt.Configuring {
+	ev(model.Input{Ev: model.EvOpened, Effect: b.Effects[0].ID, Settings: set("mode", "default", "model", "opus")})
+	if pt := s.Parts[0]; !slices.Equal(pt.Settings, set("mode", "default", "model", "opus")) || len(pt.Pending) != 0 {
 		t.Fatalf("after open: %+v", pt)
 	}
-	ev(model.Input{Ev: model.EvConfig, Text: "plan"})
-	if s.Parts[0].Config != "plan" {
-		t.Fatalf("the agent's own change wasn't kept: %+v", s.Parts[0])
-	}
-	in := model.Input{Kind: model.ICommand, Seq: s.Clients[0].LastSeq + 1, Cmd: model.CConfig, Part: 0, Text: "bogus"}
+	// The agent leaves plan mode by itself while the person's model change is on its way: both
+	// stay, each on its own setting.
+	in := model.Input{Kind: model.ICommand, Seq: s.Clients[0].LastSeq + 1, Cmd: model.CConfig, Part: 0, Settings: set("model", "sonnet")}
 	b = s.Step(in)
 	i := slices.IndexFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EConfigure })
-	if i < 0 || b.Effects[i].Text != "bogus" {
+	if i < 0 || !slices.Equal(b.Effects[i].Settings, set("model", "sonnet")) {
 		t.Fatalf("configure effects %v", b.Effects)
 	}
-	ev(model.Input{Ev: model.EvFailed, Effect: b.Effects[i].ID})
-	if pt := s.Parts[0]; pt.Config != "plan" || pt.Configuring {
-		t.Fatalf("after a refused configure: %+v", pt)
+	ev(model.Input{Ev: model.EvConfig, Settings: set("mode", "plan")})
+	ev(model.Input{Ev: model.EvDone, Effect: b.Effects[i].ID, Settings: set("model", "sonnet")})
+	if pt := s.Parts[0]; !slices.Equal(pt.Settings, set("mode", "plan", "model", "sonnet")) || len(pt.Pending) != 0 {
+		t.Fatalf("after both changes: %+v", pt)
+	}
+	// The person and the agent change the same setting: the person's reaches the agent last.
+	in.Seq, in.Settings = s.Clients[0].LastSeq+1, set("mode", "auto")
+	b = s.Step(in)
+	ev(model.Input{Ev: model.EvConfig, Settings: set("mode", "default")})
+	if pt := s.Parts[0]; !slices.Equal(pt.Pending, set("mode", "auto")) {
+		t.Fatalf("the agent's change replaced the person's pending one: %+v", pt)
+	}
+	// A refused change leaves what the session reports.
+	in.Seq, in.Settings = s.Clients[0].LastSeq+1, set("model", "bogus")
+	ev(model.Input{Ev: model.EvDone, Effect: first(b, model.EConfigure).ID, Settings: set("mode", "auto")})
+	b = s.Step(in)
+	ev(model.Input{Ev: model.EvFailed, Effect: first(b, model.EConfigure).ID, Settings: set("model", "sonnet")})
+	if pt := s.Parts[0]; !slices.Equal(pt.Settings, set("mode", "auto", "model", "sonnet")) || len(pt.Pending) != 0 {
+		t.Fatalf("after a refused change: %+v", pt)
 	}
 }
 
-func TestOperations(t *testing.T) {
-	s := New(1, 2, 1, true)
-	if do(t, &s, model.Input{Cmd: model.CFork, Thread: 1, Part: 0, Turn: 7}) != model.RInvalid {
-		t.Fatal("forked after a turn that isn't the participant's")
+// A fork or import is its new thread's first open: one that works clears the origin, one that
+// fails deletes the thread, as in Codex and Claude.
+func TestForkAndImport(t *testing.T) {
+	s := New(1, 4, 1, true)
+	running(&s, model.Caps{Fork: true})
+	if do(t, &s, model.Input{Cmd: model.CFork, Thread: 1, Turn: 1, Delivery: 2}) != model.RInvalid {
+		t.Fatal("forked from a turn still running")
 	}
-	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1, Text: "native-1"}) != model.ROK {
-		t.Fatal("import")
+	s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 1, Part: 0, Ev: model.EvTurnEnded, Turn: 1})
+	step := func(in model.Input) model.Batch {
+		t.Helper()
+		b := s.Step(in)
+		if err := s.Asserts(b); err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	o := s.Threads[1].Op
-	if op := s.Ops[o]; op.Kind != model.OpImport || op.Key != "native-1" || op.Part != 1 || op.State != model.OpRunning {
-		t.Fatalf("operation %+v", op)
+	fork := func(th model.ThreadID, inst model.InstanceID, d model.DeliveryID) model.Batch {
+		t.Helper()
+		b := step(model.Input{Kind: model.ICommand, Seq: s.Clients[0].LastSeq + 1, Cmd: model.CFork, Thread: th, Turn: 1,
+			Instance: inst, Delivery: d, Settings: []model.Setting{{ID: "model", Value: "m"}}})
+		if r := b.Replies[0].Result; r != model.ROK || !slices.Equal(s.Threads[th].Log, []model.TurnID{1}) {
+			t.Fatalf("fork into t%d: %v, log %v", th, r, s.Threads[th].Log)
+		}
+		return b
 	}
-	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1}) != model.RInvalid {
-		t.Fatal("retried an operation that hasn't failed")
+	ev := func(e model.Effect, kind model.EvKind) model.Batch {
+		t.Helper()
+		return step(model.Input{Kind: model.IEvent, Ev: kind, Effect: e.ID, Slot: e.Slot, Gen: e.Gen, Part: e.Part})
 	}
-	b := s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1})
-	if len(b.Effects) != 1 || b.Effects[0].Kind != model.EOpen || b.Effects[0].Op != o {
-		t.Fatalf("effects %v", b.Effects)
-	}
-	s.Step(model.Input{Kind: model.IEvent, Ev: model.EvFailed, Effect: b.Effects[0].ID, Slot: 0, Gen: 1, Part: 1})
-	if s.Ops[o].State != model.OpFailed || s.Threads[1].Hold != model.HoldNone {
-		t.Fatalf("after the open failed: %+v, hold %d", s.Ops[o], s.Threads[1].Hold)
-	}
-	if do(t, &s, model.Input{Cmd: model.CImport, Thread: 1}) != model.ROK || s.Ops[o].State != model.OpRunning {
-		t.Fatal("retry")
-	}
-	if do(t, &s, model.Input{Cmd: model.CDelete, Thread: 1}) != model.ROK || s.Ops[o].State != model.OpFailed {
-		t.Fatalf("delete left operation %+v", s.Ops[o])
-	}
-}
 
-func TestSignedIn(t *testing.T) {
-	s := New(2, 0, 1, true)
-	s.Parts[0].Session = model.SLive
-	s.Step(model.Input{Kind: model.ISignedIn, Instance: 0})
-	if !s.Parts[0].Stale || s.Parts[1].Stale {
-		t.Fatalf("stale: %v %v", s.Parts[0].Stale, s.Parts[1].Stale)
+	// The provider forks natively: the session has the copied turn, so the first message
+	// hands over nothing.
+	e := first(fork(1, 0, 2), model.EOpen)
+	if e.Origin.Kind != model.OriginFork || e.Origin.From != 0 || e.Origin.At != 1 || len(e.Settings) != 1 {
+		t.Fatalf("native fork's open: %+v", e)
+	}
+	if p := first(ev(e, model.EvOpened), model.EPrompt); p.Lo != 1 || p.Hi != 1 || s.Threads[1].Origin.Via != model.ViaNative {
+		t.Fatalf("after the native fork: prompt %d..%d, via %d", p.Lo, p.Hi, s.Threads[1].Origin.Via)
+	}
+
+	// The provider can't fork it: a new session opens, and the first message carries the turn.
+	e = first(fork(2, 0, 3), model.EOpen)
+	e = first(ev(e, model.EvFailed), model.EOpen)
+	if e.Origin.Kind != model.OriginNew || s.Threads[2].Hold != model.HoldNone || s.Threads[2].Origin.Via != model.ViaHistory {
+		t.Fatalf("after the native fork failed: open %+v, hold %d", e.Origin, s.Threads[2].Hold)
+	}
+	if p := first(ev(e, model.EvOpened), model.EPrompt); p.Lo != 0 || p.Hi != 1 {
+		t.Fatalf("handoff after a failed fork: %d..%d", p.Lo, p.Hi)
+	}
+
+	// Another provider is never asked to fork: its session opens new at once.
+	if do(t, &s, model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstance, Provider: "other"}) != model.ROK {
+		t.Fatal("instance")
+	}
+	b := fork(3, 1, 4)
+	b = step(model.Input{Kind: model.IProcStarted, Slot: first(b, model.EStart).Slot, Gen: 1, Caps: model.Caps{Fork: true}})
+	if e := first(b, model.EOpen); e.Origin.Kind != model.OriginNew || s.Threads[3].Origin.Via != model.ViaHistory {
+		t.Fatalf("fork to another provider: open %+v", e.Origin)
+	}
+
+	// An import that fails leaves nothing; one that opens is done.
+	for _, th := range []model.ThreadID{4, 5} {
+		if do(t, &s, model.Input{Cmd: model.CImport, Thread: th, Text: "native"}) != model.ROK {
+			t.Fatal("import")
+		}
+	}
+	var opens []model.Effect
+	for _, e := range s.Inflight {
+		if e.Kind == model.EOpen && e.Origin.Kind == model.OriginImport {
+			opens = append(opens, e)
+		}
+	}
+	if len(opens) != 2 {
+		t.Fatalf("imports' opens: %v", opens)
+	}
+	ev(opens[0], model.EvFailed)
+	ev(opens[1], model.EvOpened)
+	if th := s.Threads[4]; !th.Deleted || th.Hold != model.HoldOpenFailed {
+		t.Fatalf("after the import failed: deleted %v, hold %d", th.Deleted, th.Hold)
+	}
+	if th := s.Threads[5]; th.Deleted || th.Origin.Via != model.ViaNative || s.Parts[th.Address].Session != model.SLive {
+		t.Fatalf("after the import opened: %+v", th)
 	}
 }
 

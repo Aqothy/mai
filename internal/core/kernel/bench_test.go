@@ -8,68 +8,162 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// busy makes a state of n threads on one shared process, each with one finished turn, and
-// thread 0 with a turn running that streams item 1.
-func busy(tb testing.TB, n int) State {
-	s := New(n, n+1, 1, true)
-	check := func(b model.Batch) model.Batch {
-		if err := s.Asserts(b); err != nil {
-			tb.Fatal(err)
+// provider answers every effect as a well-behaved provider and supervisor would: processes
+// start, sessions open, a prompt is taken and its turn ends at once, releases and stops end what
+// they name. Each step runs with the self-checks the daemon runs (Contained with Asserts).
+type provider struct {
+	tb   testing.TB
+	s    *State
+	seq  int
+	turn model.TurnID
+	keep bool // turns keep running instead of ending at once
+	todo []model.Effect
+	took []time.Duration
+}
+
+// history makes n threads on one instance (shared: one process for all, as Codex), each with
+// a turn that ran and ended, under the daemon's bounds: so all but the warm set's sessions are
+// released, as after a day's use.
+func history(tb testing.TB, n int, shared bool) *provider {
+	s := New(n, 0, 1, shared)
+	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
+	w := &provider{tb: tb, s: &s}
+	for t := range n {
+		w.send(model.ThreadID(t))
+	}
+	w.took = w.took[:0]
+	return w
+}
+
+func (w *provider) step(in model.Input) model.Batch {
+	t0 := time.Now()
+	b, err := w.s.Contained(in, (*State).Asserts)
+	w.took = append(w.took, time.Since(t0))
+	if err != nil {
+		w.tb.Fatal(err)
+	}
+	w.todo = append(w.todo, b.Effects...)
+	return b
+}
+
+// send sends a message to t and answers everything that follows until the kernel waits.
+func (w *provider) send(t model.ThreadID) {
+	w.seq++
+	w.step(model.Input{Kind: model.ICommand, Seq: w.seq, Cmd: model.CSend, Thread: t, Part: model.NoPart,
+		Delivery: model.DeliveryID(len(w.s.Deliveries))})
+	w.settle()
+}
+
+func (w *provider) settle() {
+	for len(w.todo) > 0 {
+		e := w.todo[0]
+		w.todo = w.todo[1:]
+		ev := func(in model.Input) {
+			in.Kind, in.Slot, in.Gen, in.Part, in.Effect = model.IEvent, e.Slot, e.Gen, e.Part, e.ID
+			w.step(in)
 		}
-		return b
+		switch e.Kind {
+		case model.EStart:
+			w.step(model.Input{Kind: model.IProcStarted, Slot: e.Slot, Gen: e.Gen, Caps: model.Caps{Steer: true, Resumable: true}})
+		case model.EStop, model.EKill:
+			w.step(model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
+		case model.EOpen:
+			ev(model.Input{Ev: model.EvOpened})
+		case model.EPrompt:
+			w.turn++
+			ev(model.Input{Ev: model.EvAccepted, Turn: w.turn})
+			if !w.keep {
+				ev(model.Input{Ev: model.EvTurnEnded, Turn: w.turn})
+			}
+		case model.ERelease:
+			ev(model.Input{Ev: model.EvDone})
+			if w.s.perSession(e.Part) {
+				w.step(model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen}) // it exits at stdin EOF
+			}
+		default:
+			ev(model.Input{Ev: model.EvDone})
+		}
 	}
-	cmd := func(in model.Input) model.Batch {
-		in.Kind, in.Seq = model.ICommand, s.Clients[0].LastSeq+1
-		return check(s.Step(in))
-	}
-	ev := func(in model.Input) model.Batch {
-		in.Kind, in.Slot, in.Gen = model.IEvent, 0, 1
-		return check(s.Step(in))
-	}
-	turn := model.TurnID(0)
-	run := func(t model.ThreadID, d model.DeliveryID, b model.Batch) {
-		i := slices.IndexFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EOpen && e.Thread == t })
-		b = ev(model.Input{Ev: model.EvOpened, Part: model.ParticipantID(t), Effect: b.Effects[i].ID})
-		turn++
-		ev(model.Input{Ev: model.EvAccepted, Part: model.ParticipantID(t), Effect: b.Effects[0].ID, Delivery: d, Turn: turn})
-	}
-	cmd(model.Input{Cmd: model.CSend, Part: 0, Delivery: 1})
-	b := check(s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 1}))
-	run(0, 1, b)
-	for t := 1; t < n; t++ {
-		b := cmd(model.Input{Cmd: model.CSend, Part: model.ParticipantID(t), Delivery: model.DeliveryID(t + 1)})
-		run(model.ThreadID(t), model.DeliveryID(t+1), b)
-		ev(model.Input{Ev: model.EvTurnEnded, Part: model.ParticipantID(t), Turn: turn})
-	}
-	ev(model.Input{Ev: model.EvItem, Part: 0, Item: 1, Turn: 1, ItemKind: model.ItemMessage})
-	return s
 }
 
-func delta() model.Input {
-	return model.Input{Kind: model.IEvent, Ev: model.EvAppend, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: "token "}
+func p99(ds []time.Duration) time.Duration {
+	ds = slices.Clone(ds)
+	slices.Sort(ds)
+	return ds[len(ds)*99/100]
 }
 
-func contained(s *State, in model.Input) error {
-	_, err := s.Contained(in, (*State).Asserts)
-	return err
+// BenchmarkSend measures every step of a message to a thread whose session was released,
+// among 10,000 threads: the open, the turn, and the warm set releasing the oldest session.
+func BenchmarkSend(b *testing.B) {
+	for _, shared := range []bool{false, true} {
+		name := map[bool]string{false: "per-session", true: "shared"}[shared]
+		b.Run(name, func(b *testing.B) {
+			w := history(b, 10_000, shared)
+			b.ResetTimer()
+			for i := range b.N {
+				w.send(model.ThreadID(i * 7919 % 10_000))
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
+		})
+	}
 }
 
-// BenchmarkDelta measures a streamed delta's step with the self-checks the daemon runs on it,
-// among 2,000 threads, and reports its p99.
+// BenchmarkTick measures the clock's tick among 10,000 threads.
+func BenchmarkTick(b *testing.B) {
+	w := history(b, 10_000, true)
+	b.ResetTimer()
+	for range b.N {
+		w.step(model.Input{Kind: model.ITick})
+		w.settle()
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
+}
+
+// BenchmarkDelta measures a streamed delta among 10,000 threads.
 func BenchmarkDelta(b *testing.B) {
-	s := busy(b, 2000)
-	in := delta()
-	ds := make([]time.Duration, 0, b.N)
+	w := history(b, 10_000, true)
+	w.keep = true
+	w.send(0)
+	slot := w.s.Parts[0].Slot
+	ev := model.Input{Kind: model.IEvent, Slot: slot, Gen: w.s.Procs[slot].Gen, Part: 0, Item: 1, Turn: w.turn}
+	ev.Ev = model.EvItem
+	w.step(ev)
+	ev.Ev, ev.Text = model.EvAppend, "token "
+	in := ev
+	w.took = w.took[:0]
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		t0 := time.Now()
-		if err := contained(&s, in); err != nil {
-			b.Fatal(err)
-		}
-		ds = append(ds, time.Since(t0))
+		w.step(in)
 	}
 	b.StopTimer()
-	slices.Sort(ds)
-	b.ReportMetric(float64(ds[len(ds)*99/100].Nanoseconds()), "p99-ns")
+	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
+}
+
+// TestStepCostFlat fails if a step's cost grows with the number of threads: the median step of
+// the same work among 10,000 threads must stay within a small factor of it among 1,000. A rule
+// that scans every thread or participant makes it about ten times slower.
+func TestStepCostFlat(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds 11,000 threads")
+	}
+	median := func(n int, shared bool) time.Duration {
+		w := history(t, n, shared)
+		for i := range 500 {
+			w.send(model.ThreadID(i * 7919 % n))
+			w.step(model.Input{Kind: model.ITick})
+			w.settle()
+		}
+		slices.Sort(w.took)
+		return w.took[len(w.took)/2]
+	}
+	for _, shared := range []bool{false, true} {
+		small, large := median(1_000, shared), median(10_000, shared)
+		t.Logf("shared=%v: median step %v among 1,000 threads, %v among 10,000", shared, small, large)
+		if large > 4*small {
+			t.Errorf("shared=%v: median step %v among 10,000 threads, %v among 1,000", shared, large, small)
+		}
+	}
 }

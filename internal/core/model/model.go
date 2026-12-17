@@ -13,7 +13,6 @@ type (
 	ProjectID     int
 	ItemID        int // the adapter's, unique per daemon run
 	RequestID     int // the adapter's, unique per daemon run
-	OperationID   int // 0 is none
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -132,27 +131,29 @@ const (
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
 type Thread struct {
-	Exists  bool // created, or spawned
-	Deleted bool // a tombstone: its sessions are released, and nothing new happens in it
-	Title   string
-	Pinned  bool
-	Project ProjectID
-	Parts   []ParticipantID // its agents, each with its own session
-	Address ParticipantID   // the participant a message goes to unless it names one
-	Queue   []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
-	Hold    Hold
-	Force   bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
-	Parent  ThreadID
-	By      ParticipantID // the parent's participant that spawned it: its reply goes there
-	Owes    bool          // a reply to the parent is due once this thread settles
-	Hops    int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
-	// Open: a connected client shows this thread. The edge reports it; it isn't durable,
-	// since connections end with the daemon.
+	Exists   bool // created, or spawned
+	Deleted  bool // a tombstone: its sessions are released, and nothing new happens in it
+	Title    string
+	Pinned   bool
+	Project  ProjectID
+	Parts    []ParticipantID // its agents, each with its own session
+	Address  ParticipantID   // the participant a message goes to unless it names one
+	Queue    []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
+	Hold     Hold
+	Force    bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
+	Parent   ThreadID
+	Children []ThreadID    // the threads its agents spawned, in order
+	By       ParticipantID // the parent's participant that spawned it: its reply goes there
+	Owes     bool          // a reply to the parent is due once this thread settles
+	Hops     int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
+	// Open: a connected client shows this thread. The edge reports it when the first client
+	// starts showing it and when the last one stops; a restart clears it, since connections end
+	// with the daemon.
 	Open       bool
-	LastActive int         // State.Now when the thread last did or got anything
-	Archived   bool        // its sessions are released once quiet, and a cut there waits for its person
-	Log        []TurnID    // ended turns, in order: what participants hand off to each other
-	Op         OperationID // what it waits on before it takes messages
+	LastActive int      // State.Now when the thread last did or got anything
+	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
+	Log        []TurnID // ended turns, in order: what participants hand off to each other
+	Origin     Origin   // how its first session opens; its messages wait until it has
 	Rev        Rev
 	// Its slices are replaced or appended to, never written in place: a step's undo keeps
 	// their old headers.
@@ -167,11 +168,19 @@ type Participant struct {
 	Session  SState
 	Running  TurnID
 	Seen     int // the thread's turns (Thread.Log) its provider has been given or made itself
+	// Lost: its session ended on an agent that can't reopen one (ACP without session/load
+	// or session/resume), so the provider has none of the thread. The next message goes to
+	// a new session with every turn, its own included.
+	Lost bool
 	Tasks    int // background tasks the provider reports running in this session
 	// Stale: turns ran on the open session outside maiD (the adapter found the session file
 	// changed when maiD sent). The session is reopened, which imports them, before anything
 	// is sent; it waits for a running turn or background task to end first.
 	Stale bool
+	// Refused: the provider refused to release the session, so it had work maiD couldn't see.
+	// The warm set and memory pressure skip it until the provider next reports on the session
+	// or the clock ticks.
+	Refused bool
 	// ForceGen: the process generation the thread's Force stop named for this session. Its
 	// end is the person's doing, not a cut, so a message sent during the kill goes to the next
 	// process.
@@ -181,14 +190,19 @@ type Participant struct {
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
-	// Config is the settings (model, mode, effort) its person chose, or its agent since chose
-	// itself; Applied, what its session last reported having. Configuring: the person's
-	// choice hasn't reached a session yet, so a rule sends it, and the agent's own changes
-	// until then don't replace it.
-	Config, Applied string
-	Configuring     bool
-	Rev             Rev
+	// Settings: what its session runs with, as its agent last reported. Pending: the person's
+	// changes its agent hasn't confirmed, which a rule sends. Each setting stands alone, as in
+	// Codex (thread/settings/update) and ACP (session/set_config_option): the last change to
+	// it wins, in the order the agent takes them. So the person's change wins over one the
+	// agent made before it arrived, and the agent's changes to other settings stay.
+	Settings, Pending []Setting
+	Rev               Rev
 }
+
+// Setting is one of a session's settings. ID and Value are the provider's own (an ACP config
+// option, a Codex settings field), so the kernel carries any agent's settings unread. Lists
+// of them are sorted by ID.
+type Setting struct{ ID, Value string }
 
 type PState uint8
 
@@ -211,6 +225,7 @@ type Proc struct {
 	// StopGen is a graceful shutdown's intent: end generation StopGen once no session needs
 	// it (or after a per-session ERelease closed stdin). Nothing new is sent to StopGen.
 	StopGen Gen
+	Caps    Caps // as the generation reported them when it started
 	Rev     Rev
 }
 
@@ -256,12 +271,13 @@ type Effect struct {
 	Delivery DeliveryID
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
-	Lo, Hi   int         // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
-	Item     ItemID      // EStopTask
-	Request  RequestID   // ERespond
-	Op       OperationID // EOpen: the operation it runs
-	Text     string      // EOpen, EConfigure: the settings it applies
-	Why      Why         // ERelease
+	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
+	All      bool      // EPrompt: Thread.Log[Lo:Hi] includes Part's own turns, from a session it lost
+	Item     ItemID    // EStopTask
+	Request  RequestID // ERespond
+	Origin   Origin    // EOpen: how a new thread's session opens
+	Settings []Setting // EOpen: all the session should have; EConfigure: the person's changes
+	Why      Why       // ERelease
 }
 
 // Spawn records an agent's spawn by its natural key (the tool call's key): MCP has no
@@ -348,33 +364,34 @@ type Request struct {
 	Rev    Rev
 }
 
-type OpKind uint8
+type OriginKind uint8
 
 const (
-	OpFork   OpKind = iota // open From's session forked after turn At, for Part
-	OpImport               // adopt native session Key, for Part
+	OriginNew    OriginKind = iota
+	OriginFork              // the turns of From's thread through From's turn At
+	OriginImport            // native session Key, adopted
 )
 
-type OpState uint8
+// Via is how a fork's or an import's first session opened.
+type Via uint8
 
 const (
-	OpRunning OpState = iota
-	OpDone
-	OpFailed // its person retries it or deletes the thread
+	ViaPending Via = iota // not yet
+	ViaNative             // the provider forked From's session, or adopted Key
+	ViaHistory            // a fork's new session, given the copied turns as handoff
 )
 
-// Operation is work a thread waits on before it can take messages: opening a session that
-// isn't new. Its thread exists at once, and its messages queue until the operation is done.
-type Operation struct {
-	Exists bool
-	Kind   OpKind
-	Thread ThreadID
-	Part   ParticipantID
-	From   ParticipantID // OpFork
-	At     TurnID        // OpFork: the last turn the fork keeps; 0 keeps them all
-	Key    string        // OpImport
-	State  OpState
-	Rev    Rev
+// Origin is what a thread starts from. A fork copies its source's turns through At into its
+// Log. Its first session asks the provider to fork From's session natively when the same
+// provider can fork, and otherwise, or when the provider says it can't, opens a new session
+// that its first message hands the copied turns to. An import adopts a native session, and one
+// that fails deletes its thread, as in Codex and Claude.
+type Origin struct {
+	Kind OriginKind
+	From ParticipantID
+	At   TurnID
+	Key  string
+	Via  Via
 }
 
 // Scope says how an instance's provider hosts sessions in processes.
@@ -385,9 +402,21 @@ const (
 	ScopeInstance              // one process for every session of the instance (Codex's app-server)
 )
 
+// Caps are what a process's agent can do. A process reports them when it starts: an ACP
+// agent in its initialize response, Claude Code and Codex from their adapter's descriptor. An
+// upgraded agent can report others, so they belong to the process, not the instance.
+type Caps struct {
+	Steer     bool // takes a message into its running turn (Claude Code, Codex)
+	Resumable bool // reopens a released session (resume, load)
+	NoHistory bool // can't show its history (ACP v1), so a cut can't be checked
+	StopTask  bool // ends one background task without ending its session
+	Fork      bool // copies a session through a given turn (Codex thread/fork, Claude fork_session)
+}
+
 // Instance is a provider and its launch settings.
 type Instance struct {
 	Exists   bool
+	Provider string // the adapter's name: sessions fork natively only within one provider
 	Scope    Scope
 	Slot     int // ScopeInstance: its process slot
 	Settings string
@@ -417,9 +446,8 @@ const (
 	RowSpawn
 	RowInstance
 	RowProject
-	RowItem      // in its thread's scope
-	RowRequest   // in its thread's scope
-	RowOperation // global
+	RowItem    // in its thread's scope
+	RowRequest // in its thread's scope
 )
 
 type Op uint8
@@ -453,44 +481,39 @@ const (
 	IRecovered
 	ITick     // the clock moved on by one tick (the daemon passes wall time; the model counts)
 	IPressure // the OS reports memory pressure (polled while it lasts)
-	// ISignedIn: the person signed Instance in. Sessions it opened before restart before their
-	// next message, to run as the new account.
-	ISignedIn
-	IView // a client opened or closed a thread (Open)
+	IView     // a client opened or closed a thread (Open)
 )
 
 type CKind uint8
 
 const (
-	CSend           CKind = iota // thread.send to participant Part; Steer is its mode
-	CStop                        // thread.stop; Tree: Stop all, Force: Force stop
-	CSendNow                     // delivery.send: a held or queued message goes next
-	CCancel                      // delivery.cancel: a person deletes a held or queued message
-	CRebuild                     // a frozen thread is rebuilt from the agent's own history
-	CSpawn                       // IAgent: participant Part spawns a child; Key is the call's natural key
-	CUpdate                      // thread.update: the Fields given, of Text (title), Pin and Archive
-	CCreate                      // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
-	CDelete                      // thread.delete: Thread and every thread under it
-	CHandoff                     // thread.handoff: messages to Thread go to Part unless they name one
-	CMove                        // delivery.move: Delivery moves to Index among the queued messages
-	CPartAdd                     // participant.add: an agent of Instance joins Thread
-	CPartRemove                  // participant.remove: Part leaves its thread
-	CPartRelease                 // participant.release: Part's session ends now
-	CProjectAdd                  // project.add: Project, named Text, at Path
-	CProjectUpdate               // project.update: Project's name (Text) and Path
-	CProjectRemove               // project.remove
-	CInstanceAdd                 // instance.add: Instance, hosting sessions by Scope, with Settings in Text
-	CInstanceUpdate              // instance.update: Instance's settings (Text)
-	CInstanceRemove              // instance.remove: refused while a participant uses it
-	CItemStop                    // item.stop: end one background task, where the agent can (State.StopTask)
-	CAnswer                      // request.answer: Text answers Request, once
-	CConfig                      // participant.config: Part's settings become Text
-	// thread.fork: new thread Thread, titled Text, forks Part's session after Turn. On a thread
-	// whose fork failed, it retries it.
-	CFork
-	// thread.import: new thread Thread adopts the native session Text of Instance. On a thread
-	// whose import failed, it retries it.
-	CImport
+	CSend    CKind = iota // thread.send to participant Part; Steer is its mode
+	CStop                 // thread.stop; Tree: Stop all, Force: Force stop
+	CSendNow              // delivery.send: a held or queued message goes next
+	CCancel               // delivery.cancel: a person deletes a held or queued message
+	CRebuild              // a frozen thread is rebuilt from the agent's own history
+	// thread.spawn: participant Part's thread gets child Thread, with an agent of Instance, and
+	// Part gets its answer. From an agent (IAgent), Key is its call's natural key.
+	CSpawn
+	CUpdate         // thread.update: the Fields given, of Text (title), Pin and Archive
+	CCreate         // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
+	CDelete         // thread.delete: Thread and every thread under it
+	CHandoff        // thread.handoff: messages to Thread go to Part unless they name one
+	CMove           // delivery.move: Delivery moves to Index among the queued messages
+	CPartAdd        // participant.add: an agent of Instance joins Thread
+	CPartRemove     // participant.remove: Part leaves its thread
+	CPartRelease    // participant.release: Part's session ends now
+	CProjectAdd     // project.add: Project, named Text, at Path
+	CProjectUpdate  // project.update: Project's name (Text) and Path
+	CProjectRemove  // project.remove
+	CInstanceAdd    // instance.add: Instance, hosting sessions by Scope, with Settings in Text
+	CInstanceUpdate // instance.update: Instance's settings (Text)
+	CInstanceRemove // instance.remove: refused while a participant uses it
+	CItemStop       // item.stop: end one background task, where the agent can (Caps.StopTask)
+	CAnswer         // request.answer: Text answers Request, once
+	CConfig         // participant.config: the person changes Part's Settings
+	CFork           // thread.fork: new thread Thread on Instance, titled Text, from the turns through Turn, with Settings and, if Delivery, its first message
+	CImport         // thread.import: new thread Thread adopts the native session Text of Instance
 )
 
 // Fields says which fields a thread.update sets.
@@ -519,7 +542,7 @@ const (
 	EvAppend        // ItemAppend: Text extends Item's text
 	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
 	EvRequestClosed // RequestClosed: the agent withdrew Request, or its turn ended
-	EvConfig        // ConfigChanged: the agent itself changed its session's settings to Text
+	EvConfig        // ConfigChanged: the agent itself changed some of its session's Settings
 )
 
 type Probe uint8
@@ -560,6 +583,10 @@ type Input struct {
 	Instance InstanceID
 	Project  ProjectID
 	Scope    Scope
+	Provider string // CInstanceAdd
+	Caps     Caps   // IProcStarted
+	// Settings: CConfig, the person's changes; EvOpened and EvConfig, what the agent reports.
+	Settings []Setting
 	Item     ItemID
 	ItemKind ItemKind
 	Status   ItemStatus

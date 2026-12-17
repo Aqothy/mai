@@ -209,20 +209,28 @@ func findTurn(s *k.State, id model.TurnID) *model.Turn {
 
 func cmdInput(c Cmd, seq int) model.Input {
 	to := c.To
-	if to == 0 && c.Kind != model.CFork {
+	if to == 0 {
 		to = model.ParticipantID(c.Thread)
 	}
-	return model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
+	in := model.Input{Kind: model.ICommand, Client: 0, Seq: seq, Cmd: c.Kind, Thread: c.Thread, Part: to, Delivery: c.Delivery,
 		Steer: c.Steer, Tree: c.Tree, Force: c.Force, Archive: c.Archive, Fields: model.FieldArchive,
-		Request: c.Request, Text: c.Text}
+		Request: c.Request, Text: c.Text, Turn: c.Turn}
+	if c.Kind == model.CConfig {
+		id, v, _ := strings.Cut(c.Text, "=")
+		in.Text, in.Settings = "", []model.Setting{{ID: id, Value: v}}
+	}
+	return in
 }
 
 func cmdName(c Cmd) string {
 	if c.Kind == model.CAnswer {
 		return fmt.Sprintf("answer(r%d)", c.Request)
 	}
-	if c.Kind == model.CFork || c.Kind == model.CImport {
-		return fmt.Sprintf("fork(p%d into t%d)", c.To, c.Thread)
+	if c.Kind == model.CFork {
+		return fmt.Sprintf("fork(turn %d into t%d, d%d)", c.Turn, c.Thread, c.Delivery)
+	}
+	if c.Kind == model.CImport {
+		return fmt.Sprintf("import(t%d)", c.Thread)
 	}
 	if c.Kind == model.CConfig {
 		return fmt.Sprintf("config(p%d, %s)", c.To, c.Text)
@@ -259,7 +267,7 @@ func inputName(in model.Input) string {
 	switch in.Kind {
 	case model.ICommand:
 		return fmt.Sprintf("seq %d %s", in.Seq, cmdName(Cmd{Kind: in.Cmd, Thread: in.Thread, To: in.Part, Delivery: in.Delivery,
-			Steer: in.Steer, Tree: in.Tree, Force: in.Force, Archive: in.Archive, Request: in.Request, Text: in.Text}))
+			Steer: in.Steer, Tree: in.Tree, Force: in.Force, Archive: in.Archive, Request: in.Request, Text: settingsText(in)}))
 	case model.IEvent:
 		ev := [...]string{"Opened", "Accepted", "Rejected", "TurnStarted", "TurnEnded", "Done", "Failed", "Probed",
 			"TaskStarted", "TaskEnded", "Item", "Append", "Request", "RequestClosed", "Config"}[in.Ev]
@@ -287,4 +295,12 @@ func inputName(in model.Input) string {
 		return fmt.Sprintf("View(t%d open %v)", in.Thread, in.Open)
 	}
 	return "?"
+}
+
+// settingsText names a settings change as the world's Cmd writes it.
+func settingsText(in model.Input) string {
+	if in.Cmd == model.CConfig && len(in.Settings) == 1 {
+		return in.Settings[0].ID + "=" + in.Settings[0].Value
+	}
+	return in.Text
 }

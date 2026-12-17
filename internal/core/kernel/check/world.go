@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -28,7 +29,8 @@ type Cmd struct {
 	Force    bool // CStop: Force stop
 	Archive  bool // CUpdate's archive
 	Request  model.RequestID
-	Text     string // CAnswer's answer, CConfig's settings
+	Turn     model.TurnID // CFork's turn
+	Text     string       // CAnswer's answer, CConfig's settings
 }
 
 // SpawnCall is an agent's spawn tool call, made while its turn runs.
@@ -46,7 +48,6 @@ type Config struct {
 	Spawns     []SpawnCall
 	Deliveries int // client-made delivery IDs the script uses: 1..Deliveries
 	Shared     bool
-	V1Stop     bool
 	Steer      bool // the agent takes a message into its running turn
 	Script     []Cmd
 	MaxPending int // kernel steps that may run ahead of the disk (group commit)
@@ -71,8 +72,11 @@ type Config struct {
 	NaturalEnd bool // a turn may end on its own; false = agents run until stopped
 	// NoHistory: the agent can't show its history (ACP v1), so a cut can't be checked.
 	NoHistory bool
-	Resumable bool // the provider reopens released sessions
-	IdleAfter int  // kernel's idle release, in ticks; 0 = off
+	Fork      bool // the provider forks a session through a turn
+	// NoResume: the provider can't reopen a session (ACP without session/load or
+	// session/resume), so one that ends is gone. Claude Code and Codex reopen theirs.
+	NoResume  bool
+	IdleAfter int // kernel's idle release, in ticks; 0 = off
 	// The tree's ceilings, 0 = none: how deep spawns go, how many turns agents started may
 	// run at once, and how many turns agents may start one after another without a person.
 	MaxDepth, MaxRunning, HopLimit int
@@ -129,8 +133,8 @@ type person struct {
 	Hops []int
 	// Waived, per participant: a cut turn the person left unfinished by acting on its thread.
 	Waived  []model.TurnID
-	Opening []bool // per participant: an operation, not a message, opens its session
-	Want    []want // per participant
+	Opening []bool  // per participant: its fork or import, which the provider can do, is to open its session
+	Want    []wants // per participant
 }
 
 func (p person) clone() person {
@@ -147,7 +151,7 @@ func (p person) clone() person {
 		append([]int(nil), p.Hops...),
 		append([]model.TurnID(nil), p.Waived...),
 		append([]bool(nil), p.Opening...),
-		append([]want(nil), p.Want...),
+		append([]wants(nil), p.Want...),
 	}
 }
 
@@ -182,15 +186,41 @@ type wsess struct {
 	// Interrupted: an interrupt came while the turn waited on its request; it ends once the
 	// request is answered.
 	Interrupted bool
-	Config      string // the settings the session has
+	Settings    []model.Setting // what the session has
+	// Fresh: the provider couldn't fork this participant's source, so the session that opens
+	// next is new, without what a fork maiD lost in a crash was given.
+	Fresh bool
+	// Lost: the session ended on a provider that can't reopen one, so the next one is empty.
+	Lost bool
 }
 
-// want is what a participant's settings should end as: the person's latest choice, or the
-// agent's own change made after that choice reached the session.
+// settingIDs are the settings the world's people and agents change: two, so a change to one
+// is seen to leave the other alone.
+var settingIDs = [2]string{"model", "mode"}
+
+// A value the person chooses that starts with "r" is one the agent refuses (a model the
+// account can't use); a refused value at open leaves the session on its default.
+const defaultSetting = "d"
+
+// want is what one of a participant's settings should end as: the person's latest choice, or
+// the agent's own change made after that choice reached the session, or what the session
+// kept when it refused the choice.
 type want struct {
-	Config  string
-	Pending bool // the person's choice hasn't reached a session yet
+	Value   string
+	Pending bool // the person's choice hasn't been answered by a session yet
 }
+
+type wants [2]want
+
+func setting(ss []model.Setting, id string) (string, bool) {
+	i := slices.IndexFunc(ss, func(s model.Setting) bool { return s.ID == id })
+	if i < 0 {
+		return "", false
+	}
+	return ss[i].Value, true
+}
+
+func settingIndex(id string) int { return slices.Index(settingIDs[:], id) }
 
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
 // Codex's rollout): it survives the process, and the check after a cut reads it.
@@ -201,17 +231,20 @@ type wrec struct {
 }
 
 type Node struct {
-	K, D        k.State
-	Pending     []model.Batch
-	ToWorld     [][]model.Effect
-	ToKernel    [][]model.Input // the adapter's ordered stream, per slot
-	FromSup     [][]model.Input // the supervisor's process notices, per slot: a separate source
-	FromClient  []model.Input
-	FromMCP     [][]model.Input // agents' tool calls, per caller slot
-	SpawnLeft   []int
-	WCtx        [][]model.TurnID // per participant: the thread's turns its provider was given, in order
-	ForcedGen   []model.Gen      // per slot: the latest generation a committed Force stop named
-	ReleasedGen []model.Gen      // per slot (!Shared): generation whose ERelease already ended the process
+	K, D       k.State
+	Pending    []model.Batch
+	ToWorld    [][]model.Effect
+	ToKernel   [][]model.Input // the adapter's ordered stream, per slot
+	FromSup    [][]model.Input // the supervisor's process notices, per slot: a separate source
+	FromClient []model.Input
+	FromMCP    [][]model.Input // agents' tool calls, per caller slot
+	SpawnLeft  []int
+	WCtx       [][]model.TurnID // per participant: the thread's turns its provider was given, in order
+	// WLost: per participant, the thread's log length when its provider last opened a session
+	// after losing one (NoResume): its own turns before it are gone, and are handed over.
+	WLost       []int
+	ForcedGen   []model.Gen // per slot: the latest generation a committed Force stop named
+	ReleasedGen []model.Gen // per slot (!Shared): generation whose ERelease already ended the process
 	WProcs      []wproc
 	WSess       []wsess
 	WRec        []wrec
@@ -248,6 +281,7 @@ func (n *Node) clone() *Node {
 	c.FromMCP = cloneAll(n.FromMCP)
 	c.SpawnLeft = append([]int(nil), n.SpawnLeft...)
 	c.WCtx = cloneAll(n.WCtx)
+	c.WLost = append([]int(nil), n.WLost...)
 	c.ForcedGen = append([]model.Gen(nil), n.ForcedGen...)
 	c.ReleasedGen = append([]model.Gen(nil), n.ReleasedGen...)
 	c.WProcs = append([]wproc(nil), n.WProcs...)
@@ -306,6 +340,9 @@ func (n *Node) key() [16]byte {
 			e.I(int(id))
 		}
 	}
+	for _, l := range n.WLost {
+		e.I(l)
+	}
 	for _, g := range n.ForcedGen {
 		e.I(int(g))
 	}
@@ -330,7 +367,9 @@ func (n *Node) key() [16]byte {
 		e.I(int(s.Task))
 		e.I(int(s.Req))
 		e.Bool(s.Interrupted)
-		e.S(s.Config)
+		e.Settings(s.Settings)
+		e.Bool(s.Fresh)
+		e.Bool(s.Lost)
 	}
 	e.I(n.NextConfig)
 	e.I(int(n.NextChild))
@@ -386,9 +425,11 @@ func (n *Node) key() [16]byte {
 			e.I(int(w))
 		}
 		e.I(len(p.Want))
-		for _, w := range p.Want {
-			e.S(w.Config)
-			e.Bool(w.Pending)
+		for _, ws := range p.Want {
+			for _, w := range ws {
+				e.S(w.Value)
+				e.Bool(w.Pending)
+			}
 		}
 	}
 	l := n.Left
@@ -414,9 +455,8 @@ func (c *Config) parts() int { return c.Threads + len(c.Extra) }
 
 func Initial(c *Config) *Node {
 	s := k.New(c.Threads, c.Deliveries+c.Persons, 1, c.Shared)
-	s.V1Stop, s.Resumable, s.IdleAfter, s.NoHistory = c.V1Stop, c.Resumable, c.IdleAfter, c.NoHistory
-	s.WarmMax, s.MaxDepth, s.MaxRunning, s.HopLimit = c.WarmMax, c.MaxDepth, c.MaxRunning, c.HopLimit
-	s.Steer, s.ContinueWithin = c.Steer, c.ContinueWithin
+	s.IdleAfter, s.WarmMax, s.ContinueWithin = c.IdleAfter, c.WarmMax, c.ContinueWithin
+	s.MaxDepth, s.MaxRunning, s.HopLimit = c.MaxDepth, c.MaxRunning, c.HopLimit
 	for t, open := range c.Open {
 		s.Threads[t].Open = open
 	}
@@ -445,7 +485,7 @@ func Initial(c *Config) *Node {
 		nil,
 		make([]model.TurnID, c.parts()),
 		make([]bool, c.parts()),
-		make([]want, c.parts()),
+		make([]wants, c.parts()),
 	}
 	return &Node{
 		NextChild: model.ThreadID(c.Threads),
@@ -454,6 +494,7 @@ func Initial(c *Config) *Node {
 		FromMCP:     make([][]model.Input, slots),
 		SpawnLeft:   left,
 		WCtx:        make([][]model.TurnID, c.parts()),
+		WLost:       make([]int, c.parts()),
 		ForcedGen:   make([]model.Gen, slots),
 		ReleasedGen: make([]model.Gen, slots),
 		K:           s, D: s.Clone(),
@@ -523,14 +564,7 @@ func Successors(c *Config, n *Node) []Edge {
 				add(fmt.Sprintf("person answers request %d", r), m, nil)
 			}
 		}
-		for t, th := range n.D.Threads {
-			if o := n.D.Ops[th.Op]; th.Op != 0 && o.State == model.OpFailed && !th.Deleted {
-				m := n.clone()
-				m.Left.Persons--
-				m.Script = append(m.Script, Cmd{Kind: model.CFork + model.CKind(o.Kind), Thread: model.ThreadID(t)})
-				add(fmt.Sprintf("person retries t%d's operation", t), m, nil)
-			}
-		}
+
 		for t, th := range n.D.Threads {
 			if th.Hold == model.HoldCut || th.Hold == model.HoldOpenFailed || th.Hold == model.HoldHops {
 				// The person continues the participant whose work was cut, if one's was.
@@ -552,11 +586,16 @@ func Successors(c *Config, n *Node) []Edge {
 
 	if n.Left.Configs > 0 {
 		for p := range model.ParticipantID(c.parts()) {
-			m := n.clone()
-			m.Left.Configs--
-			m.NextConfig++
-			m.Script = append(m.Script, Cmd{Kind: model.CConfig, To: p, Text: fmt.Sprintf("c%d", m.NextConfig)})
-			add(fmt.Sprintf("person sets p%d's settings", p), m, nil)
+			for _, id := range settingIDs {
+				for _, v := range []string{"c", "r"} {
+					m := n.clone()
+					m.Left.Configs--
+					m.NextConfig++
+					v = fmt.Sprintf("%s%d", v, m.NextConfig)
+					m.Script = append(m.Script, Cmd{Kind: model.CConfig, To: p, Text: id + "=" + v})
+					add(fmt.Sprintf("person sets p%d's %s to %s", p, id, v), m, nil)
+				}
+			}
 		}
 	}
 
@@ -650,6 +689,7 @@ func Successors(c *Config, n *Node) []Edge {
 				m := n.clone()
 				m.ToWorld[s] = m.ToWorld[s][1:]
 				m.Left.OpenFails--
+				m.WSess[e.Part].Fresh = e.Origin.Kind == model.OriginFork
 				m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvFailed, Effect: e.ID, Part: e.Part})
 				add("provider fails "+effectName(e), m, nil)
 			}
@@ -697,14 +737,16 @@ func Successors(c *Config, n *Node) []Edge {
 			add(fmt.Sprintf("turn %d streams item %d", ws.Turn, m.WSess[p].Item), m, nil)
 		}
 		if ws.Open && n.Left.Configs > 0 {
-			// The agent changes its own settings, as Claude Code leaving plan mode does.
-			m := n.clone()
-			m.Left.Configs--
-			m.NextConfig++
-			cfg := fmt.Sprintf("a%d", m.NextConfig)
-			m.WSess[p].Config = cfg
-			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvConfig, Part: part, Text: cfg})
-			add(fmt.Sprintf("p%d's agent sets its settings", p), m, nil)
+			// The agent changes one of its own settings, as Claude Code leaving plan mode does.
+			for _, id := range settingIDs {
+				m := n.clone()
+				m.Left.Configs--
+				m.NextConfig++
+				st := model.Setting{ID: id, Value: fmt.Sprintf("a%d", m.NextConfig)}
+				m.WSess[p].Settings = setSetting(m.WSess[p].Settings, st)
+				m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvConfig, Part: part, Settings: []model.Setting{st}})
+				add(fmt.Sprintf("p%d's agent sets its %s to %s", p, id, st.Value), m, nil)
+			}
 		}
 		if ws.Turn != 0 && ws.Req == 0 && n.Left.Requests > 0 {
 			m := n.clone()
@@ -865,7 +907,6 @@ func checkChanges(before, after *k.State, b model.Batch) error {
 	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
 	diffItems(&want, before, after)
 	diffRows(&want, before.Rev, model.RowRequest, before.Requests, after.Requests, (*model.Enc).Request)
-	diffRows(&want, before.Rev, model.RowOperation, before.Ops, after.Ops, (*model.Enc).Operation)
 	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
 	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
@@ -912,6 +953,8 @@ func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before,
 // pre is what notePerson needs from the state before a step.
 type pre struct {
 	deliveries int
+	answers    bool                 // IEvent: it answers an open or a settings change in flight
+	sent       []model.Setting      // the settings that effect carried
 	running    model.TurnID         // IEvent: the session's running turn
 	queues     [][]model.DeliveryID // CStop: every thread's queued messages that aren't replies
 }
@@ -920,6 +963,11 @@ func snapshot(s *k.State, in model.Input) pre {
 	p := pre{deliveries: len(s.Deliveries)}
 	if in.Kind == model.IEvent {
 		p.running = s.Parts[in.Part].Running
+		if i := slices.IndexFunc(s.Inflight, func(e model.Effect) bool {
+			return e.ID == in.Effect && (e.Kind == model.EOpen || e.Kind == model.EConfigure)
+		}); i >= 0 {
+			p.answers, p.sent = true, s.Inflight[i].Settings
+		}
 	}
 	if in.Kind == model.ICommand && (in.Cmd == model.CStop || in.Cmd == model.CDelete) {
 		for _, th := range s.Threads {
@@ -956,7 +1004,11 @@ func (n *Node) noteCuts(c *Config, in model.Input) {
 		if in.Ev == model.EvFailed && in.Gen == p.Gen && p.State == model.PUp {
 			for _, e := range s.Inflight {
 				if e.ID == in.Effect && e.Kind == model.EOpen {
-					n.PK.OpenFailed[e.Thread] = true
+					if e.Origin.Kind == model.OriginFork {
+						n.PK.Opening[e.Part] = false // the provider can't fork it, so a new session is maiD's to open
+					} else {
+						n.PK.OpenFailed[e.Thread] = true
+					}
 					break
 				}
 			}
@@ -1042,10 +1094,11 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 			case model.CUpdate:
 				n.PK.Archived[in.Thread] = in.Archive
 			case model.CConfig:
-				*at(&n.PK.Want, in.Part) = want{Config: in.Text, Pending: true}
+				for _, st := range in.Settings {
+					at(&n.PK.Want, in.Part)[settingIndex(st.ID)] = want{Value: st.Value, Pending: true}
+				}
 			case model.CFork, model.CImport:
-				n.PK.Opening[n.K.Ops[n.K.Threads[in.Thread].Op].Part] = true
-				n.PK.OpenFailed[in.Thread] = false // a retry is the person's go-ahead
+				n.PK.Opening[n.K.Threads[in.Thread].Address] = in.Cmd == model.CImport || c.Fork
 			case model.CDelete:
 				// Delete is a Stop that also releases the thread's sessions and cancels its messages.
 				for u := range model.ThreadID(len(n.K.Threads)) {
@@ -1121,28 +1174,41 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 		n.PK.AutoPending[p], n.PK.CutWork[p] = true, false
 	}
 	for p, o := range n.PK.Opening {
-		if o && n.K.Threads[n.K.Parts[p].Thread].Op == 0 {
+		if o && n.K.Threads[n.K.Parts[p].Thread].Origin.Via == model.ViaNative {
 			n.PK.Opening[p] = false
 		}
 	}
 	if in.Kind == model.IEvent && in.Ev == model.EvTurnEnded && pre.running != 0 && pre.running == in.Turn {
 		n.PK.AutoPending[in.Part] = false
 	}
-	// Settings follow the provider's order, which is the order maiD takes its events in. An
-	// agent's change from a session already gone is lost with it: the next session opens with
-	// maiD's settings. Every change's value is new, so maiD's record shows what it took.
-	if w := at(&n.PK.Want, in.Part); in.Kind == model.IEvent && n.K.Parts[in.Part].Applied == in.Text {
+	// Settings follow the provider's order, which is the order maiD takes its events in. Each
+	// stands alone: the agent's change to one stays unless the person's change to it is still
+	// on its way, and an answered change leaves what the session reports. Every value is new,
+	// so maiD's record shows which events it took.
+	if in.Kind == model.IEvent {
+		w, has := at(&n.PK.Want, in.Part), n.K.Parts[in.Part].Settings
 		switch {
-		case in.Ev == model.EvConfig && !w.Pending:
-			w.Config = in.Text
-		case (in.Ev == model.EvOpened || in.Ev == model.EvDone) && w.Config == in.Text:
-			w.Pending = false
+		case in.Ev == model.EvConfig:
+			for _, st := range in.Settings {
+				if k := settingIndex(st.ID); !w[k].Pending {
+					if v, _ := setting(has, st.ID); v == st.Value {
+						w[k].Value = st.Value
+					}
+				}
+			}
+		case pre.answers && !slices.ContainsFunc(n.K.Inflight, func(e model.Effect) bool { return e.ID == in.Effect }):
+			for _, st := range pre.sent {
+				if k := settingIndex(st.ID); w[k].Pending && w[k].Value == st.Value {
+					v, _ := setting(has, st.ID)
+					w[k] = want{Value: v}
+				}
+			}
 		}
 	}
 	for _, e := range b.Effects {
 		switch e.Kind {
 		case model.EPrompt:
-			if !c.V1Stop && n.PK.Stop[e.Thread] {
+			if n.PK.Stop[e.Thread] {
 				return fmt.Errorf("prompt to t%d after its person stopped it", e.Thread)
 			}
 			if n.PK.MustWait[e.Thread] || n.PK.OpenFailed[e.Thread] {
@@ -1155,12 +1221,15 @@ func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) err
 				return fmt.Errorf("prompt to p%d's session after it was rejected as changed outside maiD, without reopening it", e.Part)
 			}
 		case model.EInterrupt:
-			if !c.V1Stop && !n.PK.Stop[e.Thread] {
+			if !n.PK.Stop[e.Thread] {
 				return fmt.Errorf("interrupt to t%d, which its person didn't stop", e.Thread)
 			}
 		case model.EOpen:
-			if n.PK.Opening[e.Part] && e.Op == 0 {
-				return fmt.Errorf("opened a new session for p%d, whose thread waits on an operation to open its own", e.Part)
+			if n.PK.Opening[e.Part] && e.Origin.Kind == model.OriginNew {
+				return fmt.Errorf("opened a new session for p%d, whose fork or import its provider can open", e.Part)
+			}
+			if e.Origin.Kind == model.OriginFork && !c.Fork {
+				return fmt.Errorf("asked p%d's provider, which can't fork, to fork", e.Part)
 			}
 			// An agent that died opening is tried again only when its person says so; else a
 			// provider that dies on every start would restart forever.
@@ -1255,7 +1324,7 @@ func (n *Node) die(c *Config, slot int) {
 	n.WProcs[slot].Alive, n.WProcs[slot].Hung = false, false
 	for p := range n.WSess {
 		if c.slot(model.ParticipantID(p)) == slot {
-			n.WSess[p] = wsess{}
+			n.WSess[p] = wsess{Lost: c.NoResume}
 		}
 	}
 }
@@ -1288,7 +1357,8 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 	switch e.Kind {
 	case model.EStart:
 		n.WProcs[e.Slot] = wproc{Gen: e.Gen, Alive: true}
-		n.emit(e.Slot, model.Input{Kind: model.IProcStarted, Slot: e.Slot, Gen: e.Gen})
+		caps := model.Caps{Steer: c.Steer, Resumable: !c.NoResume, NoHistory: c.NoHistory, Fork: c.Fork}
+		n.emit(e.Slot, model.Input{Kind: model.IProcStarted, Slot: e.Slot, Gen: e.Gen, Caps: caps})
 		return
 	case model.EKill:
 		if p.Alive && p.Gen == e.Gen {
@@ -1325,11 +1395,47 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 			n.emit(e.Slot, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 			return
 		}
-		*ws = wsess{Open: true, Config: e.Text}
-		ev(model.Input{Ev: model.EvOpened, Text: e.Text})
+		if ws.Fresh || ws.Lost {
+			n.WCtx[e.Part] = nil
+		}
+		if ws.Lost {
+			n.WLost[e.Part] = len(n.D.Threads[e.Thread].Log)
+		}
+		*ws = wsess{Open: true}
+		if o := e.Origin; o.Kind == model.OriginFork {
+			// The forked session holds what its source's did through turn At: the source's own
+			// turns and the turns handed to it.
+			n.WCtx[e.Part] = nil
+			for _, id := range n.D.Threads[e.Thread].Log {
+				if findTurn(&n.D, id).Part == o.From || slices.Contains(n.WCtx[o.From], id) {
+					n.WCtx[e.Part] = append(n.WCtx[e.Part], id)
+				}
+			}
+		}
+		for _, st := range e.Settings {
+			if strings.HasPrefix(st.Value, "r") {
+				st.Value = defaultSetting
+			}
+			ws.Settings = setSetting(ws.Settings, st)
+		}
+		ev(model.Input{Ev: model.EvOpened, Settings: ws.Settings})
 	case model.EConfigure:
-		ws.Config = e.Text
-		ev(model.Input{Ev: model.EvDone, Text: e.Text})
+		// A refusal changes nothing, as Codex refuses a settings update whole.
+		result := model.EvDone
+		if slices.ContainsFunc(e.Settings, func(st model.Setting) bool { return strings.HasPrefix(st.Value, "r") }) {
+			result = model.EvFailed
+		} else {
+			for _, st := range e.Settings {
+				ws.Settings = setSetting(ws.Settings, st)
+			}
+		}
+		var has []model.Setting
+		for _, st := range e.Settings {
+			if v, ok := setting(ws.Settings, st.ID); ok {
+				has = append(has, model.Setting{ID: st.ID, Value: v})
+			}
+		}
+		ev(model.Input{Ev: result, Settings: has})
 	case model.EPrompt:
 		if !promptTakeable(n, e) {
 			// A steer whose turn has ended, or a session that ran turns outside maiD: the
@@ -1339,7 +1445,7 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 		}
 		*at(&n.Taken, e.Delivery)++
 		for _, id := range n.D.Threads[e.Thread].Log[e.Lo:e.Hi] {
-			if findTurn(&n.D, id).Part != e.Part {
+			if findTurn(&n.D, id).Part != e.Part || e.All {
 				n.WCtx[e.Part] = append(n.WCtx[e.Part], id)
 			}
 		}
@@ -1397,7 +1503,7 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 			ev(model.Input{Ev: model.EvFailed})
 			return
 		}
-		*ws = wsess{}
+		*ws = wsess{Lost: c.NoResume}
 		ev(model.Input{Ev: model.EvDone})
 		if !c.Shared {
 			// A per-session process (Claude Code) exits once its session ends.
@@ -1435,6 +1541,7 @@ func (n *Node) fit() {
 	grow(&n.WSess, p)
 	grow(&n.WRec, p)
 	grow(&n.WCtx, p)
+	grow(&n.WLost, p)
 	pk := &n.PK
 	for _, xs := range []*[]bool{&pk.Stop, &pk.MustWait, &pk.OpenFailed, &pk.Archived} {
 		grow(xs, t)
@@ -1459,4 +1566,12 @@ func at[T any, I ~int](s *[]T, i I) *T {
 		*s = append(*s, make([]T, n)...)
 	}
 	return &(*s)[i]
+}
+
+// setSetting returns ss with st set, in a new slice.
+func setSetting(ss []model.Setting, st model.Setting) []model.Setting {
+	out := slices.DeleteFunc(slices.Clone(ss), func(x model.Setting) bool { return x.ID == st.ID })
+	out = append(out, st)
+	slices.SortFunc(out, func(a, b model.Setting) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }

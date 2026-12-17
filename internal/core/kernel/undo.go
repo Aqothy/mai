@@ -22,7 +22,6 @@ type undo struct {
 	items      saved[model.Item]
 	requests   saved[model.Request]
 	asking     []model.RequestID
-	ops        saved[model.Operation]
 	procs      saved[model.Proc]
 	clients    saved[model.Client]
 	spawns     int
@@ -67,7 +66,6 @@ func (s *State) begin() {
 	u.turns.begin(len(s.Turns))
 	u.items.begin(len(s.Items))
 	u.requests.begin(len(s.Requests))
-	u.ops.begin(len(s.Ops))
 	u.asking = s.Asking
 	u.procs.begin(len(s.Procs))
 	u.clients.begin(len(s.Clients))
@@ -76,7 +74,7 @@ func (s *State) begin() {
 
 // rollback undoes the step u recorded.
 func (s *State) rollback(u *undo) {
-	s.turnIdx = nil
+	s.idx = nil
 	u.instances.restore(&s.Instances)
 	u.projects.restore(&s.Projects)
 	u.threads.restore(&s.Threads)
@@ -85,7 +83,6 @@ func (s *State) rollback(u *undo) {
 	u.turns.restore(&s.Turns)
 	u.items.restore(&s.Items)
 	u.requests.restore(&s.Requests)
-	u.ops.restore(&s.Ops)
 	s.Asking = u.asking
 	u.procs.restore(&s.Procs)
 	u.clients.restore(&s.Clients)
@@ -108,7 +105,7 @@ func (s *State) changes(b *model.Batch) {
 		}
 	}
 	emit(model.RowThread, changed(&u.threads, s.Threads, sameThread), func(i int) *model.Rev { return &s.Threads[i].Rev })
-	emit(model.RowPart, changed(&u.parts, s.Parts, same), func(i int) *model.Rev { return &s.Parts[i].Rev })
+	emit(model.RowPart, changed(&u.parts, s.Parts, samePart), func(i int) *model.Rev { return &s.Parts[i].Rev })
 	emit(model.RowDelivery, changed(&u.deliveries, s.Deliveries, same), func(i int) *model.Rev { return &s.Deliveries[i].Rev })
 	emit(model.RowTurn, changed(&u.turns, s.Turns, same), func(i int) *model.Rev { return &s.Turns[i].Rev })
 	emit(model.RowProc, changed(&u.procs, s.Procs, sameProc), func(i int) *model.Rev { return &s.Procs[i].Rev })
@@ -120,7 +117,6 @@ func (s *State) changes(b *model.Batch) {
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
 	s.itemChanges(b)
 	emit(model.RowRequest, changed(&u.requests, s.Requests, same), func(i int) *model.Rev { return &s.Requests[i].Rev })
-	emit(model.RowOperation, changed(&u.ops, s.Ops, same), func(i int) *model.Rev { return &s.Ops[i].Rev })
 	emit(model.RowInstance, changed(&u.instances, s.Instances, same), func(i int) *model.Rev { return &s.Instances[i].Rev })
 	emit(model.RowProject, changed(&u.projects, s.Projects, same), func(i int) *model.Rev { return &s.Projects[i].Rev })
 	b.Rev = s.Rev
@@ -191,14 +187,24 @@ func sameProc(a, b *model.Proc) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+func samePart(a, b *model.Participant) bool {
+	x, y := *a, *b
+	if !slices.Equal(x.Settings, y.Settings) || !slices.Equal(x.Pending, y.Pending) {
+		return false
+	}
+	x.Settings, x.Pending, y.Settings, y.Pending = nil, nil, nil, nil
+	return reflect.DeepEqual(x, y)
+}
+
 // sameThread compares two versions of a thread; a nil slice equals an empty one.
 func sameThread(a, b *model.Thread) bool {
 	x, y := *a, *b
-	if !slices.Equal(x.Parts, y.Parts) || !slices.Equal(x.Queue, y.Queue) || !slices.Equal(x.Log, y.Log) {
+	if !slices.Equal(x.Parts, y.Parts) || !slices.Equal(x.Queue, y.Queue) || !slices.Equal(x.Children, y.Children) ||
+		!slices.Equal(x.Log, y.Log) {
 		return false
 	}
-	x.Parts, x.Queue, x.Log = nil, nil, nil
-	y.Parts, y.Queue, y.Log = nil, nil, nil
+	x.Parts, x.Queue, x.Children, x.Log = nil, nil, nil, nil
+	y.Parts, y.Queue, y.Children, y.Log = nil, nil, nil, nil
 	return reflect.DeepEqual(x, y)
 }
 
@@ -212,85 +218,52 @@ func (s *State) Undone() State {
 
 // The accessors through which a step writes rows, so each is recorded before its first write.
 
-func (s *State) thread(t model.ThreadID) *model.Thread {
-	if s.undo.on && !mut("undo-skips-threads") {
-		s.undo.threads.save(s.Threads, int(t))
+func write[T any](s *State, l *saved[T], rows []T, i int) *T {
+	if s.undo.on {
+		l.save(rows, i)
 	}
-	return &s.Threads[t]
+	return &rows[i]
+}
+
+func (s *State) thread(t model.ThreadID) *model.Thread {
+	if mut("undo-skips-threads") {
+		return &s.Threads[t]
+	}
+	return write(s, &s.undo.threads, s.Threads, int(t))
 }
 
 func (s *State) part(p model.ParticipantID) *model.Participant {
-	if s.undo.on {
-		s.undo.parts.save(s.Parts, int(p))
-	}
-	return &s.Parts[p]
+	return write(s, &s.undo.parts, s.Parts, int(p))
 }
 
 func (s *State) delivery(d model.DeliveryID) *model.Delivery {
-	if s.undo.on {
-		s.undo.deliveries.save(s.Deliveries, int(d))
-	}
-	return &s.Deliveries[d]
+	return write(s, &s.undo.deliveries, s.Deliveries, int(d))
 }
 
-func (s *State) proc(slot int) *model.Proc {
-	if s.undo.on {
-		s.undo.procs.save(s.Procs, slot)
-	}
-	return &s.Procs[slot]
-}
+func (s *State) proc(slot int) *model.Proc { return write(s, &s.undo.procs, s.Procs, slot) }
 
-func (s *State) item(i model.ItemID) *model.Item {
-	if s.undo.on {
-		s.undo.items.save(s.Items, int(i))
-	}
-	return &s.Items[i]
-}
+func (s *State) item(i model.ItemID) *model.Item { return write(s, &s.undo.items, s.Items, int(i)) }
 
 func (s *State) request(r model.RequestID) *model.Request {
-	if s.undo.on {
-		s.undo.requests.save(s.Requests, int(r))
-	}
-	return &s.Requests[r]
-}
-
-func (s *State) op(o model.OperationID) *model.Operation {
-	if s.undo.on {
-		s.undo.ops.save(s.Ops, int(o))
-	}
-	return &s.Ops[o]
+	return write(s, &s.undo.requests, s.Requests, int(r))
 }
 
 func (s *State) instance(i model.InstanceID) *model.Instance {
-	if s.undo.on {
-		s.undo.instances.save(s.Instances, int(i))
-	}
-	return &s.Instances[i]
+	return write(s, &s.undo.instances, s.Instances, int(i))
 }
 
 func (s *State) project(p model.ProjectID) *model.Project {
-	if s.undo.on {
-		s.undo.projects.save(s.Projects, int(p))
-	}
-	return &s.Projects[p]
+	return write(s, &s.undo.projects, s.Projects, int(p))
 }
 
-func (s *State) client(c int) *model.Client {
-	if s.undo.on {
-		s.undo.clients.save(s.Clients, c)
-	}
-	return &s.Clients[c]
-}
+func (s *State) client(c int) *model.Client { return write(s, &s.undo.clients, s.Clients, c) }
 
 func (s *State) turn(id model.TurnID) *model.Turn {
 	i, ok := s.turnAt(id)
 	if !ok {
 		return nil
 	}
-	if s.undo.on {
-		s.undo.turns.save(s.Turns, i)
-	}
-	return &s.Turns[i]
+	return write(s, &s.undo.turns, s.Turns, i)
 }
 
 // findTurn reads turn id, or nil.
@@ -302,12 +275,6 @@ func (s *State) findTurn(id model.TurnID) *model.Turn {
 }
 
 func (s *State) turnAt(id model.TurnID) (int, bool) {
-	if s.turnIdx == nil {
-		s.turnIdx = make(map[model.TurnID]int, len(s.Turns))
-		for i, tu := range s.Turns {
-			s.turnIdx[tu.ID] = i
-		}
-	}
-	i, ok := s.turnIdx[id]
+	i, ok := s.index().turns[id]
 	return i, ok
 }
