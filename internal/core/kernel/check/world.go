@@ -77,12 +77,12 @@ type Config struct {
 	// NoResume: the provider can't reopen a session (ACP without session/load or
 	// session/resume), so one that ends is gone. Claude Code and Codex reopen theirs.
 	NoResume  bool
-	IdleAfter int // kernel's idle release, in ticks; 0 = off
+	IdleAfter int64 // kernel's idle release, in ticks/ms; 0 = off
 	// The tree's ceilings, 0 = none: how deep spawns go, how many turns agents started may
 	// run at once, and how many turns agents may start one after another without a person.
 	MaxDepth, MaxRunning, HopLimit int
 	WarmMax                        int    // kernel's warm set: quiet unshown sessions kept open; 0 = no bound
-	ContinueWithin                 int    // kernel's age limit for continuing a cut by itself, in ticks; 0 = none
+	ContinueWithin                 int64  // kernel's age limit for continuing a cut by itself, in ticks/ms; 0 = none
 	Open                           []bool // threads a client shows
 	CheckProgress                  bool   // every message the person didn't stop reaches a final state
 	// ActBeforeCommit releases effects as soon as the kernel steps, before the commit.
@@ -126,8 +126,8 @@ type person struct {
 	// CutWork, per participant: a cut left its work unfinished, by the agent's own record,
 	// since the person last acted on the thread, and the person neither stopped nor ended it.
 	CutWork  []bool
-	CutAt    []int  // per participant: the thread's last activity before its latest cut
-	StopHeld []bool // per delivery: queued when its person pressed Stop; only send now sends it
+	CutAt    []int64 // per participant: the thread's last activity before its latest cut
+	StopHeld []bool  // per delivery: queued when its person pressed Stop; only send now sends it
 	Archived []bool
 	// Hops per delivery: how many turns agents started one after another, since a person's
 	// message, lead to the turn it would start.
@@ -146,7 +146,7 @@ func (p person) clone() person {
 		append([]bool(nil), p.OpenFailed...),
 		append([]bool(nil), p.AutoPending...),
 		append([]bool(nil), p.CutWork...),
-		append([]int(nil), p.CutAt...),
+		append([]int64(nil), p.CutAt...),
 		append([]bool(nil), p.StopHeld...),
 		append([]bool(nil), p.Archived...),
 		append([]int(nil), p.Hops...),
@@ -158,7 +158,7 @@ func (p person) clone() person {
 
 // proceed records a person's go-ahead on t: a message, or a message sent now.
 func (p person) proceed(s *k.State, t model.ThreadID) {
-	p.Stop[t], p.MustWait[t], p.OpenFailed[t] = false, false, false
+	p.Stop[t], p.MustWait[t], p.OpenFailed[t], p.Archived[t] = false, false, false, false
 	for _, q := range s.Threads[t].Parts {
 		p.AutoPending[q], p.CutWork[q] = false, false
 	}
@@ -226,9 +226,10 @@ func settingIndex(id string) int { return slices.Index(settingIDs[:], id) }
 // wrec is the agent's own record of a session's last turn (Claude Code's session file,
 // Codex's rollout): it survives the process, and the check after a cut reads it.
 type wrec struct {
-	Turn model.TurnID
-	Done bool
-	Self bool // the provider started it by itself
+	Turn  model.TurnID
+	Done  bool
+	Self  bool // the provider started it by itself
+	Title string
 }
 
 type Node struct {
@@ -378,6 +379,7 @@ func (n *Node) key() [16]byte {
 		e.I(int(r.Turn))
 		e.Bool(r.Done)
 		e.Bool(r.Self)
+		e.S(r.Title)
 	}
 	ints := func(xs []int) {
 		e.I(len(xs))
@@ -420,7 +422,10 @@ func (n *Node) key() [16]byte {
 		for _, g := range p.ForcedGen {
 			e.I(int(g))
 		}
-		ints(p.CutAt)
+		e.I(len(p.CutAt))
+		for _, x := range p.CutAt {
+			e.I64(x)
+		}
 		ints(p.Hops)
 		for _, w := range p.Waived {
 			e.I(int(w))
@@ -480,7 +485,7 @@ func Initial(c *Config) *Node {
 		make([]bool, c.Threads),
 		make([]bool, c.parts()),
 		make([]bool, c.parts()),
-		make([]int, c.parts()),
+		make([]int64, c.parts()),
 		nil,
 		make([]bool, c.Threads),
 		nil,
@@ -784,7 +789,7 @@ func Successors(c *Config, n *Node) []Edge {
 			m.Left.SelfTurns--
 			m.NextTurn++
 			m.WSess[p].Turn, m.WSess[p].Self = m.NextTurn, true
-			m.WRec[p] = wrec{Turn: m.NextTurn, Self: true}
+			m.WRec[p].Turn, m.WRec[p].Done, m.WRec[p].Self = m.NextTurn, false, true
 			m.emit(s, model.Input{Kind: model.IEvent, Ev: model.EvTurnStarted, Part: part, Turn: m.NextTurn})
 			add(fmt.Sprintf("provider starts turn %d by itself", m.NextTurn), m, nil)
 		}
@@ -795,7 +800,7 @@ func Successors(c *Config, n *Node) []Edge {
 			m.Left.Outside--
 			m.NextTurn++
 			m.WSess[p].Stale = true
-			m.WRec[p] = wrec{Turn: m.NextTurn, Done: true}
+			m.WRec[p].Turn, m.WRec[p].Done, m.WRec[p].Self = m.NextTurn, true, false
 			add(fmt.Sprintf("turn %d runs on p%d's session outside maiD", m.NextTurn, p), m, nil)
 		}
 	}
@@ -905,22 +910,32 @@ func step(c *Config, m *Node, in model.Input) (err error) {
 // after, in collection and key order, with the revisions that follow before's.
 func checkChanges(before, after *k.State, b model.Batch) error {
 	var want []model.Change
-	diffRows(&want, before.Rev, model.RowThread, before.Threads, after.Threads, (*model.Enc).Thread)
+	diffRows(&want, before.Rev, model.RowThread, before.Threads, after.Threads, (*model.Enc).Thread, func(th model.Thread) bool { return th.Exists || th.Deleted })
 	for i, c := range want {
 		if after.Threads[c.Key].Deleted {
 			want[i].Op = model.OpDelete
 		}
 	}
-	diffRows(&want, before.Rev, model.RowPart, before.Parts, after.Parts, (*model.Enc).Part)
-	diffRows(&want, before.Rev, model.RowDelivery, before.Deliveries, after.Deliveries, (*model.Enc).Delivery)
-	diffRows(&want, before.Rev, model.RowTurn, before.Turns, after.Turns, (*model.Enc).Turn)
-	diffRows(&want, before.Rev, model.RowProc, before.Procs, after.Procs, (*model.Enc).Proc)
-	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client)
-	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn)
+	diffRows(&want, before.Rev, model.RowPart, before.Parts, after.Parts, (*model.Enc).Part, nil)
+	diffRows(&want, before.Rev, model.RowDelivery, before.Deliveries, after.Deliveries, (*model.Enc).Delivery, func(d model.Delivery) bool { return d.State != model.DNone })
+	diffRows(&want, before.Rev, model.RowTurn, before.Turns, after.Turns, (*model.Enc).Turn, nil)
+	diffRows(&want, before.Rev, model.RowProc, before.Procs, after.Procs, (*model.Enc).Proc, nil)
+	diffRows(&want, before.Rev, model.RowClient, before.Clients, after.Clients, (*model.Enc).Client, func(c model.Client) bool { return c.LastSeq != 0 || len(c.Results) > 0 })
+	diffRows(&want, before.Rev, model.RowSpawn, before.Spawns, after.Spawns, (*model.Enc).Spawn, nil)
 	diffItems(&want, before, after)
-	diffRows(&want, before.Rev, model.RowRequest, before.Requests, after.Requests, (*model.Enc).Request)
-	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance)
-	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project)
+	diffRows(&want, before.Rev, model.RowRequest, before.Requests, after.Requests, (*model.Enc).Request, func(r model.Request) bool { return r.Exists })
+	diffRows(&want, before.Rev, model.RowInstance, before.Instances, after.Instances, (*model.Enc).Instance, func(in model.Instance) bool { return in.Exists })
+	for i, c := range want {
+		if c.Row == model.RowInstance && !after.Instances[c.Key].Exists {
+			want[i].Op = model.OpDelete
+		}
+	}
+	diffRows(&want, before.Rev, model.RowProject, before.Projects, after.Projects, (*model.Enc).Project, func(p model.Project) bool { return p.Exists })
+	for i, c := range want {
+		if c.Row == model.RowProject && !after.Projects[c.Key].Exists {
+			want[i].Op = model.OpDelete
+		}
+	}
 	if !slices.Equal(want, b.Changes) || b.Rev != before.Rev+model.Rev(len(want)) || after.Rev != b.Rev {
 		return fmt.Errorf("changes %v (rev %d), but the rows that changed are %v", b.Changes, b.Rev, want)
 	}
@@ -943,14 +958,23 @@ func diffItems(want *[]model.Change, before, after *k.State) {
 			*want = append(*want, model.Change{Rev: before.Rev + model.Rev(len(*want)+1), Row: model.RowItem, Key: i})
 		}
 		if i < len(before.Items) && it.Len > before.Items[i].Len {
+			var delta string
+			if added := it.Segs[min(len(before.Items[i].Segs), len(it.Segs)):]; len(added) == 1 {
+				delta = added[0]
+			} else if len(added) > 1 {
+				delta = strings.Join(added, "")
+			}
 			*want = append(*want, model.Change{Rev: before.Rev + model.Rev(len(*want)+1), Row: model.RowItem, Key: i,
-				Op: model.OpAppend, Offset: before.Items[i].Len})
+				Op: model.OpAppend, Offset: before.Items[i].Len, Text: delta})
 		}
 	}
 }
 
-func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before, after []T, enc func(*model.Enc, T)) {
+func diffRows[T any](want *[]model.Change, rev model.Rev, row model.Row, before, after []T, enc func(*model.Enc, T), present func(T) bool) {
 	for i := range after {
+		if i >= len(before) && present != nil && !present(after[i]) {
+			continue
+		}
 		var x, y model.Enc
 		enc(&y, after[i])
 		if i < len(before) {
@@ -1096,7 +1120,7 @@ func checking(s *k.State, t model.ThreadID) bool {
 func (n *Node) notePerson(c *Config, in model.Input, b model.Batch, pre pre) error {
 	if in.Kind == model.ICommand {
 		for _, r := range b.Replies {
-			if r.Seq != in.Seq || r.Result != model.ROK {
+			if r.Seq != in.Seq || r.Result != model.ROK || r.Replay {
 				continue
 			}
 			switch in.Cmd {
@@ -1308,7 +1332,7 @@ func commit(m *Node) error {
 	for _, b := range m.Pending {
 		release(m, b)
 		for _, r := range b.Replies {
-			if r.Result == model.ROK {
+			if r.Result == model.ROK && !r.Replay {
 				m.Acked[r.Seq]++
 				if m.Acked[r.Seq] > 1 {
 					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
@@ -1415,6 +1439,7 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 		}
 		if ws.Lost {
 			n.WLost[e.Part] = len(n.D.Threads[e.Thread].Log)
+			n.WRec[e.Part].Title = ""
 		}
 		*ws = wsess{Open: true}
 		if o := e.Origin; o.Kind == model.OriginFork {
@@ -1435,6 +1460,7 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 		}
 		ev(model.Input{Ev: model.EvOpened, Settings: ws.Settings})
 	case model.ETitle:
+		n.WRec[e.Part].Title = e.Text
 		ev(model.Input{Ev: model.EvDone})
 	case model.EConfigure:
 		// A refusal changes nothing, as Codex refuses a settings update whole.
@@ -1470,7 +1496,7 @@ func worldHandle(c *Config, n *Node, e model.Effect, dieAfterTaking bool) {
 		if !e.Steer {
 			n.NextTurn++
 			turn = n.NextTurn
-			n.WRec[e.Part] = wrec{Turn: turn}
+			n.WRec[e.Part].Turn, n.WRec[e.Part].Done, n.WRec[e.Part].Self = turn, false, false
 			// Only a Prompt released before its commit (ActBeforeCommit) names a delivery the
 			// committed state doesn't have yet; that case has no agents.
 			kind, hops := model.DPerson, *at(&n.PD.Hops, e.Delivery)

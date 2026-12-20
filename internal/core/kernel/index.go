@@ -10,10 +10,14 @@ import (
 // rows when first needed; a copy of the state or an undo drops it, since either changes the
 // rows behind it.
 type index struct {
-	turns    map[model.TurnID]int                   // a turn's ID: its place in Turns
-	spawns   map[int]model.ThreadID                 // a spawn's key: its child
-	delivers map[model.ThreadID][]model.DeliveryID  // a thread's deliveries, ascending
-	items    map[model.ParticipantID][]model.ItemID // a participant's items, ascending
+	turns       map[model.TurnID]int                   // a turn's ID: its place in Turns
+	spawns      map[int]model.ThreadID                 // a spawn's key: its child
+	delivers    map[model.ThreadID][]model.DeliveryID  // a thread's deliveries, ascending
+	tasks       map[model.ParticipantID][]model.ItemID // a participant's running background tasks, ascending
+	turnItems   map[model.TurnID][]model.ItemID        // a running turn's items that hold text segments, ascending
+	folderSlots map[[2]int]int                         // (InstanceID, ProjectID) -> Proc slot for ScopeInstanceFolder
+	wakeValid   bool
+	wake        int64
 	// live lists, ascending, every participant that may have a session or work pending, and
 	// maybe some that don't. A step adds the participants of each thread it touches and drops
 	// the dormant ones at its end. The rules that look across sessions (a shared process's,
@@ -26,10 +30,12 @@ func (s *State) index() *index {
 		return s.idx
 	}
 	x := &index{
-		turns:    make(map[model.TurnID]int, len(s.Turns)),
-		spawns:   make(map[int]model.ThreadID, len(s.Spawns)),
-		delivers: map[model.ThreadID][]model.DeliveryID{},
-		items:    map[model.ParticipantID][]model.ItemID{},
+		turns:       make(map[model.TurnID]int, len(s.Turns)),
+		spawns:      make(map[int]model.ThreadID, len(s.Spawns)),
+		delivers:    map[model.ThreadID][]model.DeliveryID{},
+		tasks:       map[model.ParticipantID][]model.ItemID{},
+		turnItems:   map[model.TurnID][]model.ItemID{},
+		folderSlots: map[[2]int]int{},
 	}
 	for i, tu := range s.Turns {
 		x.turns[tu.ID] = i
@@ -43,8 +49,20 @@ func (s *State) index() *index {
 		}
 	}
 	for i, it := range s.Items {
-		if it.Exists {
-			x.items[it.Part] = append(x.items[it.Part], model.ItemID(i))
+		if !it.Exists {
+			continue
+		}
+		if it.Kind == model.ItemTask && it.Status == model.ItemRunning {
+			x.tasks[it.Part] = append(x.tasks[it.Part], model.ItemID(i))
+		} else if len(it.Segs) > 0 {
+			if idx, ok := x.turns[it.Turn]; ok && s.Turns[idx].Running {
+				x.turnItems[it.Turn] = append(x.turnItems[it.Turn], model.ItemID(i))
+			}
+		}
+	}
+	for slot, pr := range s.Procs {
+		if int(pr.Instance) < len(s.Instances) && s.Instances[pr.Instance].Scope == model.ScopeInstanceFolder {
+			x.folderSlots[[2]int{int(pr.Instance), int(pr.Project)}] = slot
 		}
 	}
 	for p := range model.ParticipantID(len(s.Parts)) {
@@ -76,8 +94,22 @@ func (s *State) alive(t model.ThreadID) {
 	}
 }
 
+// forLive calls fn on every participant cross-session rules read, without allocating.
+// Callers must not mutate live inside fn.
+func (s *State) forLive(fn func(model.ParticipantID)) {
+	if s.dirty.all {
+		for p := range model.ParticipantID(len(s.Parts)) {
+			fn(p)
+		}
+		return
+	}
+	for _, p := range s.index().live {
+		fn(p)
+	}
+}
+
 // liveParts lists the participants a cross-session rule reads: live, or, in a full pass,
-// every one.
+// every one (cloned, safe when callers mutate live during iteration).
 func (s *State) liveParts() []model.ParticipantID {
 	if s.dirty.all {
 		all := make([]model.ParticipantID, len(s.Parts))
@@ -89,10 +121,13 @@ func (s *State) liveParts() []model.ParticipantID {
 	return slices.Clone(s.index().live)
 }
 
-// active lists the participants on slot a process rule reads.
+// active lists the participants on slot a process rule reads when callers may mutate live.
 func (s *State) active(slot int) []model.ParticipantID {
 	if s.dirty.all {
 		return s.onSlot(slot)
+	}
+	if ps := s.Procs[slot].Parts; len(ps) <= 1 {
+		return ps
 	}
 	var ps []model.ParticipantID
 	for _, p := range s.index().live {
@@ -101,6 +136,18 @@ func (s *State) active(slot int) []model.ParticipantID {
 		}
 	}
 	return ps
+}
+
+// slotView returns a read-only slice containing every active participant on slot (callers
+// filter by s.Parts[p].Slot == slot). It avoids allocating on every step.
+func (s *State) slotView(slot int) []model.ParticipantID {
+	if s.dirty.all {
+		return s.onSlot(slot)
+	}
+	if ps := s.Procs[slot].Parts; len(ps) <= 1 {
+		return ps
+	}
+	return s.index().live
 }
 
 // newDelivery creates delivery d at id, or, if id is 0, at the next ID.

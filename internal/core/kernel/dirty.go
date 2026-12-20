@@ -24,6 +24,18 @@ type dirty struct {
 	nextProcs   []int
 }
 
+func (d *dirty) reset(all bool) {
+	d.all = all
+	d.procPhase = false
+	d.warm = false
+	d.cur = -1
+	d.changed = d.changed[:0]
+	d.threads = d.threads[:0]
+	d.procs = d.procs[:0]
+	d.nextThreads = d.nextThreads[:0]
+	d.nextProcs = d.nextProcs[:0]
+}
+
 // insert adds x to the ascending s, once.
 func insert[T cmp.Ordered](s []T, x T) []T {
 	if i, found := slices.BinarySearch(s, x); !found {
@@ -72,7 +84,7 @@ func (s *State) touch(t model.ThreadID) {
 	for p := s.Threads[t].Parent; p != model.NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
 	}
-	if s.MaxRunning > 0 {
+	if s.MaxRunning > 0 && (s.Threads[t].Parent != model.NoThread || len(s.Threads[t].Children) > 0) {
 		for _, u := range s.subtree(s.root(t)) {
 			if u != t {
 				s.dirty.thread(int(u))
@@ -88,8 +100,10 @@ func (s *State) touchProc(slot int) {
 		return
 	}
 	s.dirty.proc(slot)
-	for _, p := range s.active(slot) {
-		s.dirty.thread(int(s.Parts[p].Thread))
+	for _, p := range s.slotView(slot) {
+		if s.Parts[p].Slot == slot {
+			s.dirty.thread(int(s.Parts[p].Thread))
+		}
 	}
 }
 
@@ -137,7 +151,7 @@ func (s *State) reconcile(b *model.Batch) {
 		if !changed {
 			return
 		}
-		d.threads, d.nextThreads = d.nextThreads, nil
-		d.procs, d.nextProcs = d.nextProcs, nil
+		d.threads, d.nextThreads = d.nextThreads, d.threads[:0]
+		d.procs, d.nextProcs = d.nextProcs, d.procs[:0]
 	}
 }

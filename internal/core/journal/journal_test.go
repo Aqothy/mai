@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
@@ -28,7 +29,7 @@ func kernelChecks() Check {
 			return err
 		}
 		for _, r := range b.Replies {
-			if r.Result == model.ROK {
+			if r.Result == model.ROK && !r.Replay {
 				acked[[2]int{r.Client, r.Seq}]++
 				if acked[[2]int{r.Client, r.Seq}] > 1 {
 					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
@@ -137,5 +138,14 @@ func TestRedacted(t *testing.T) {
 	}
 	if !slices.Equal(effects[0], effects[1]) {
 		t.Fatalf("effects %v, replayed %v", effects[0], effects[1])
+	}
+	// Large appends redact to a varint length rather than writing N placeholder bytes.
+	huge := strings.Repeat("secret", 10_000)
+	bigSeg := []Segment{{Snapshot: s.Clone(), Inputs: []model.Input{
+		{Kind: model.IEvent, Ev: model.EvItem, Slot: 0, Gen: 1, Part: 0, Item: 1},
+		{Kind: model.IEvent, Ev: model.EvAppend, Slot: 0, Gen: 1, Part: 0, Item: 1, Text: huge},
+	}}}
+	if encoded := Encode(bigSeg); len(encoded) > 4096 {
+		t.Fatalf("redacted journal with 60 KiB append took %d bytes; want compact length encoding", len(encoded))
 	}
 }

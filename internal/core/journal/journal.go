@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
-	"strings"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -196,14 +195,16 @@ type decoder struct {
 	err error
 }
 
-func (d *decoder) i() int {
+func (d *decoder) i() int { return int(d.i64()) }
+
+func (d *decoder) i64() int64 {
 	v, n := binary.Varint(d.b)
 	if n <= 0 {
 		d.err = errors.New("bad varint")
 		return 0
 	}
 	d.b = d.b[n:]
-	return int(v)
+	return v
 }
 
 func (d *decoder) u() uint8 {
@@ -231,6 +232,7 @@ func (d *decoder) s() string {
 func (d *decoder) input() model.Input {
 	var in model.Input
 	in.Kind = model.IKind(d.u())
+	in.At = d.i64()
 	in.Client = d.i()
 	in.Seq = d.i()
 	in.Cmd = model.CKind(d.u())
@@ -254,6 +256,7 @@ func (d *decoder) input() model.Input {
 	in.Pin = d.u() != 0
 	in.Fields = model.Fields(d.u())
 	in.Text = d.s()
+	in.TextLen = d.i()
 	in.Path = d.s()
 	in.Index = d.i()
 	in.Instance = model.InstanceID(d.i())
@@ -296,7 +299,7 @@ func Redact(segs []Segment) []Segment {
 		for j := range s.Items {
 			it := &s.Items[j]
 			standIn(&it.Fields)
-			it.Segs = []string{strings.Repeat(".", it.Len)}
+			it.Segs = nil
 		}
 		for r := range s.Requests {
 			standIn(&s.Requests[r].Answer)
@@ -311,7 +314,10 @@ func Redact(segs []Segment) []Segment {
 		ins := append([]model.Input(nil), seg.Inputs...) // nil when empty, as Decode makes it
 		for j := range ins {
 			if in := &ins[j]; in.Kind == model.IEvent && in.Ev == model.EvAppend {
-				in.Text = strings.Repeat(".", len(in.Text))
+				if len(in.Text) > 0 {
+					in.TextLen = len(in.Text)
+					in.Text = ""
+				}
 			} else {
 				standIn(&in.Text)
 				standIn(&in.Path)

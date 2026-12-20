@@ -30,16 +30,16 @@ type State struct {
 	Clients    []model.Client
 	Spawns     []model.Spawn
 	NextEffect model.EffectID
-	IdleAfter  int // release an unwatched idle session after this many ticks; 0 = never
-	WarmMax    int // quiet sessions no client shows kept open at most; 0 = no bound
-	// ContinueWithin: a cut older than this many ticks isn't continued by itself (Claude's
+	IdleAfter  int64 // release an unwatched idle session after this many ticks/ms; 0 = never
+	WarmMax    int   // quiet sessions no client shows kept open at most; 0 = no bound
+	// ContinueWithin: a cut older than this many ticks/ms isn't continued by itself (Claude's
 	// app uses 24 hours); 0 = no limit.
-	ContinueWithin int
+	ContinueWithin int64
 	// The tree's ceilings, 0 = none: how many levels below its root a thread may spawn into,
 	// how many turns agents started may run in a tree at once, and how many turns agents may
 	// start one after another without a person.
 	MaxDepth, MaxRunning, HopLimit int
-	Now                            int       // ticks so far
+	Now                            int64     // wall-clock ms (or ticks in the checker)
 	Rev                            model.Rev // the last revision assigned
 
 	dirty dirty  // during a step only
@@ -68,15 +68,11 @@ func New(threads, deliveries, clients int, shared bool) State {
 	return s
 }
 
-// AddPart adds a participant on instance inst to t, with a process slot of its own unless
-// the instance hosts every session in one process.
+// AddPart adds a participant on instance inst to t, with a process slot matching the
+// instance's scope (per session, per instance, or per instance and folder).
 func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.ParticipantID {
 	p := model.ParticipantID(len(s.Parts))
-	slot := s.Instances[inst].Slot
-	if s.Instances[inst].Scope == model.ScopeSession {
-		slot = len(s.Procs)
-		s.Procs = append(s.Procs, model.Proc{})
-	}
+	slot := s.slotFor(inst, s.Threads[t].Project)
 	s.Parts = append(s.Parts, model.Participant{Thread: t, Instance: inst, Slot: slot})
 	s.proc(slot).Parts = append(s.Procs[slot].Parts, p)
 	th := s.thread(t)
@@ -87,13 +83,35 @@ func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.Participa
 	return p
 }
 
+func (s *State) slotFor(inst model.InstanceID, proj model.ProjectID) int {
+	in := s.Instances[inst]
+	switch in.Scope {
+	case model.ScopeInstance:
+		return in.Slot
+	case model.ScopeInstanceFolder:
+		key := [2]int{int(inst), int(proj)}
+		x := s.index()
+		if slot, ok := x.folderSlots[key]; ok {
+			return slot
+		}
+		slot := len(s.Procs)
+		s.Procs = append(s.Procs, model.Proc{Instance: inst, Project: proj})
+		x.folderSlots[key] = slot
+		return slot
+	default: // ScopeSession
+		slot := len(s.Procs)
+		s.Procs = append(s.Procs, model.Proc{Instance: inst, Project: proj})
+		return slot
+	}
+}
+
 func (s *State) addInstance(i model.InstanceID, scope model.Scope, provider, settings string) {
 	grow(&s.Instances, int(i))
 	in := s.instance(i)
 	*in = model.Instance{Exists: true, Provider: provider, Scope: scope, Settings: settings}
 	if scope == model.ScopeInstance {
 		in.Slot = len(s.Procs)
-		s.Procs = append(s.Procs, model.Proc{})
+		s.Procs = append(s.Procs, model.Proc{Instance: i, Project: model.NoProject})
 	}
 }
 
@@ -126,7 +144,11 @@ func (s State) Clone() State {
 	c.Requests = slices.Clone(s.Requests)
 	c.Asking = slices.Clone(s.Asking)
 	c.Clients = slices.Clone(s.Clients)
+	for i := range c.Clients {
+		c.Clients[i].Results = slices.Clone(c.Clients[i].Results)
+	}
 	c.Spawns = slices.Clone(s.Spawns)
+	c.dirty = dirty{}
 	c.undo = undo{}
 	return c
 }

@@ -157,7 +157,7 @@ type Thread struct {
 	// starts showing it and when the last one stops; a restart clears it, since connections end
 	// with the daemon.
 	Open       bool
-	LastActive int      // State.Now when the thread last did or got anything
+	LastActive int64    // State.Now when the thread last did or got anything
 	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
 	Log        []TurnID // ended turns, in order: what participants hand off to each other
 	Origin     Origin   // how its first session opens; its messages wait until it has
@@ -193,7 +193,7 @@ type Participant struct {
 	// process.
 	ForceGen Gen
 	Cut      Cut
-	CutAt    int // the thread's last activity before the cut (State.ContinueWithin)
+	CutAt    int64 // the thread's last activity before the cut (State.ContinueWithin)
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
@@ -203,7 +203,11 @@ type Participant struct {
 	// it wins, in the order the agent takes them. So the person's change wins over one the
 	// agent made before it arrived, and the agent's changes to other settings stay.
 	Settings, Pending []Setting
-	Rev               Rev
+	// PendingTitle: the person renamed the thread and this session has not yet been told.
+	// Reconciled when the session is live, so renames made while closed or during a kill
+	// reach the provider when the session opens and never deviate from maiD's title.
+	PendingTitle bool
+	Rev          Rev
 }
 
 // Setting is one of a session's settings. ID and Value are the provider's own (an ACP config
@@ -222,9 +226,11 @@ const (
 // Proc is one process slot. The kernel owns generations: it picks the next one when it
 // asks for a start, so events of an older process are recognizably stale.
 type Proc struct {
-	Parts []ParticipantID // the sessions it hosts; only appended to
-	State PState
-	Gen   Gen
+	Instance InstanceID
+	Project  ProjectID       // ScopeSession and ScopeInstanceFolder: the folder it launches in; else NoProject
+	Parts    []ParticipantID // the sessions it hosts; only appended to
+	State    PState
+	Gen      Gen
 	// KillGen is a Force stop's intent: end generation KillGen. It names a generation, not
 	// threads, so nothing a thread does afterwards (a new message, a new turn, a message on
 	// its way in) can cancel it or redirect it to the next process.
@@ -304,8 +310,19 @@ type Spawn struct {
 	Rev   Rev
 }
 
+// ClientResultWindow is the number of recent command results kept per client for exact
+// retry replies; older retries are answered RAlreadyApplied.
+const ClientResultWindow = 256
+
+type ClientResult struct {
+	Seq    int
+	Result Result
+	Rev    Rev
+}
+
 type Client struct {
 	LastSeq int
+	Results []ClientResult // up to ClientResultWindow recent results, ascending by Seq; never written in place
 	Rev     Rev
 }
 
@@ -414,8 +431,9 @@ type Origin struct {
 type Scope uint8
 
 const (
-	ScopeSession  Scope = iota // a process per session (Claude Code)
-	ScopeInstance              // one process for every session of the instance (Codex's app-server)
+	ScopeSession        Scope = iota // a process per session (Claude Code)
+	ScopeInstance                    // one process for every session of the instance (Codex's app-server)
+	ScopeInstanceFolder              // one process per instance and project folder (ACP agents)
 )
 
 // Caps are what a process's agent can do. A process reports them when it starts: an ACP
@@ -481,7 +499,8 @@ type Change struct {
 	Row    Row
 	Key    int // the row's index in its collection
 	Op     Op
-	Offset int // OpAppend: where the appended text starts, in UTF-8 bytes
+	Offset int    // OpAppend: where the appended text starts, in UTF-8 bytes
+	Text   string // OpAppend: the appended text delta (empty on redacted replays)
 }
 
 // Inputs.
@@ -572,6 +591,7 @@ const (
 
 type Input struct {
 	Kind     IKind
+	At       int64 // wall-clock time in ms (0: leave Now unchanged, or advance by 1 on ITick)
 	Client   int
 	Seq      int
 	Cmd      CKind
@@ -595,6 +615,7 @@ type Input struct {
 	Pin      bool // CUpdate
 	Fields   Fields
 	Text     string
+	TextLen  int // EvAppend (redacted journal replay): byte length when Text is omitted
 	Path     string
 	Index    int
 	Instance InstanceID
@@ -615,7 +636,7 @@ type Result uint8
 
 const (
 	ROK Result = iota
-	RDuplicate
+	RAlreadyApplied // seq <= LastSeq and older than ClientResultWindow
 	ROutOfOrder
 	RInvalid
 	RFrozen // the thread is frozen; recorded as the command's result, so retries stop
@@ -625,6 +646,8 @@ type Reply struct {
 	Client int
 	Seq    int
 	Result Result
+	Rev    Rev
+	Replay bool // answered from a previously applied command (<= LastSeq)
 }
 
 // Batch is what a step produces. The caller commits the state, then releases the batch.
@@ -633,4 +656,5 @@ type Batch struct {
 	Changes []Change // in revision order
 	Effects []Effect
 	Replies []Reply
+	Wake    int64 // earliest Now when a rule may next fire on time alone (idle release); 0 = never
 }

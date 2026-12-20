@@ -142,6 +142,26 @@ func BenchmarkDelta(b *testing.B) {
 	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
 }
 
+// BenchmarkTreeSend measures sending into a 16-thread subagent tree under MaxRunning.
+func BenchmarkTreeSend(b *testing.B) {
+	s := New(1, 0, 1, true)
+	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
+	w := &provider{tb: b, s: &s}
+	for child := model.ThreadID(1); child < 16; child++ {
+		w.seq++
+		w.step(model.Input{Kind: model.ICommand, Seq: w.seq, Cmd: model.CSpawn, Part: 0, Thread: child, Instance: 0})
+		w.settle()
+	}
+	w.took = w.took[:0]
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		w.send(model.ThreadID(i % 16))
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
+}
+
 // TestStepCostFlat fails if a step's cost grows with the number of threads: the median step of
 // the same work among 10,000 threads must stay within a small factor of it among 1,000. A rule
 // that scans every thread or participant makes it about ten times slower.

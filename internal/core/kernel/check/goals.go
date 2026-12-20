@@ -64,6 +64,9 @@ func goals(c *Config, n *Node) error {
 					shown, session, recorded)
 			}
 		}
+		if ws.Open && !hung(c, n, t) && n.D.Threads[t].Title != "" && !n.D.Threads[t].Deleted && n.WRec[p].Title != n.D.Threads[t].Title {
+			return fmt.Errorf("p%d's session title is %q, but maiD shows %q", p, n.WRec[p].Title, n.D.Threads[t].Title)
+		}
 		if pt.Running != ws.Turn {
 			return fmt.Errorf("p%d: kernel says turn %d runs, provider says %d", p, pt.Running, ws.Turn)
 		}
@@ -100,8 +103,11 @@ func goals(c *Config, n *Node) error {
 		if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted && !n.PK.OpenFailed[t] {
 			return fmt.Errorf("t%d's fork or import never opened", t)
 		}
-		if th.Draft && th.Open && th.Hold == model.HoldNone && n.D.Parts[th.Address].Session != model.SLive && !n.PK.OpenFailed[t] {
+		if th.Draft && th.Open && !th.Archived && th.Hold == model.HoldNone && n.D.Parts[th.Address].Session != model.SLive && !n.PK.OpenFailed[t] {
 			return fmt.Errorf("t%d's draft is shown, but its session never opened", t)
+		}
+		if !th.Deleted && th.Archived != n.PK.Archived[t] {
+			return fmt.Errorf("t%d: archived is %v, want %v", t, th.Archived, n.PK.Archived[t])
 		}
 		if th.Owes && !asking(n, t) {
 			return fmt.Errorf("t%d settled but never replied to its parent", t)

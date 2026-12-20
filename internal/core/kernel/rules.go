@@ -70,11 +70,26 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) bool {
 		}
 	}
 
+	// Sync a person's rename to the session whenever it is live, including after a reopen
+	// or a shared process restart, so the provider's title never deviates from maiD's.
+	if pt.PendingTitle && pt.Session == model.SLive && proc.State == model.PUp &&
+		(!draining || mut("title-while-draining")) && !s.inFlight(model.ETitle, p) {
+		e := s.effect(model.ETitle, p)
+		e.Text = th.Title
+		s.issue(b, e)
+		changed = true
+	}
+
 	// An archived thread's sessions, or a removed participant's, go once quiet, resumable or
-	// not: its person is done with it. Else the idle release: a session nobody watches and
-	// nothing uses for IdleAfter.
+	// not: its person is done with it. A stale session (changed outside maiD, or rebuilt after
+	// a freeze) releases once its running turn and tasks end. Else the idle release: a session
+	// nobody watches and nothing uses for IdleAfter.
 	if (th.Archived && !mut("archive-keeps-session") || pt.Removed) && s.quiet(p) {
 		s.release(b, p, model.WhyPerson)
+		changed = true
+	} else if pt.Stale && pt.Session == model.SLive && !pt.Refused && pt.Running == 0 && pt.Tasks == 0 &&
+		!draining && !s.hasInflight(func(e model.Effect) bool { return e.Part == p }) {
+		s.release(b, p, model.WhyStale)
 		changed = true
 	} else if s.IdleAfter > 0 && (!th.Open || mut("release-open-thread")) &&
 		s.Now-th.LastActive >= s.IdleAfter && s.idle(p) {
@@ -214,11 +229,11 @@ func (s *State) idle(p model.ParticipantID) bool {
 		mut("release-not-resumable")) && s.quiet(p)
 }
 
-// quiet reports whether p's session is open with no turn, message, check, background task
-// or effect in motion on it.
+// quiet reports whether p's session is open with no turn, message, check, background task,
+// pending rename or effect in motion on it.
 func (s *State) quiet(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	return pt.Session == model.SLive && !pt.Refused && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
+	return pt.Session == model.SLive && !pt.Refused && !pt.PendingTitle && pt.Running == 0 && !s.waiting(p) && pt.Cut == model.CutNone &&
 		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
 		(pt.Tasks == 0 || mut("release-ignores-tasks")) && !s.draining(s.slot(p)) &&
 		!s.hasInflight(func(e model.Effect) bool { return e.Part == p && e.Kind != model.EStart && e.Kind != model.EKill })
@@ -241,11 +256,11 @@ func (s *State) releasable(p model.ParticipantID) bool {
 // active. The edge polls the OS level and sends IPressure while it stays high.
 func (s *State) pressure(b *model.Batch) {
 	victim := model.NoPart
-	for _, p := range s.liveParts() {
+	s.forLive(func(p model.ParticipantID) {
 		if s.releasable(p) && (victim == model.NoPart || s.lessUsed(p, victim)) {
 			victim = p
 		}
-	}
+	})
 	if victim != model.NoPart {
 		s.release(b, victim, model.WhyPressure)
 	}
@@ -256,15 +271,21 @@ func (s *State) trimWarm(b *model.Batch) bool {
 	if s.WarmMax == 0 {
 		return false
 	}
-	var warm []model.ParticipantID
-	for _, p := range s.liveParts() {
+	count := 0
+	s.forLive(func(p model.ParticipantID) {
+		if !s.Threads[s.Parts[p].Thread].Open && s.releasable(p) {
+			count++
+		}
+	})
+	if count <= s.WarmMax {
+		return false
+	}
+	warm := make([]model.ParticipantID, 0, count)
+	s.forLive(func(p model.ParticipantID) {
 		if !s.Threads[s.Parts[p].Thread].Open && s.releasable(p) {
 			warm = append(warm, p)
 		}
-	}
-	if len(warm) <= s.WarmMax {
-		return false
-	}
+	})
 	slices.SortStableFunc(warm, func(x, y model.ParticipantID) int {
 		if mut("warm-releases-newest") {
 			x, y = y, x
@@ -343,8 +364,11 @@ func (s *State) reconcileProc(slot int, b *model.Batch) bool {
 	// import or shown draft to open.
 	wanted := false
 	hasSession := false
-	for _, q := range s.active(slot) {
+	for _, q := range s.slotView(slot) {
 		pt := s.Parts[q]
+		if pt.Slot != slot {
+			continue
+		}
 		th := s.Threads[pt.Thread]
 		if !th.Exists {
 			continue
@@ -421,10 +445,11 @@ func (s *State) agentLoad(t model.ThreadID) int {
 }
 
 // opening reports whether p's session has yet to open as its new thread's fork or import.
+// Origin belongs to the thread's initial participant, not the mutable default addressee.
 func (s *State) opening(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
 	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted &&
-		th.Address == p && s.Parts[p].Session == model.SNone
+		len(th.Parts) > 0 && th.Parts[0] == p && s.Parts[p].Session == model.SNone
 }
 
 // eager reports whether p's session opens before any message: an import's, so its history
@@ -434,7 +459,8 @@ func (s *State) eager(p model.ParticipantID) bool {
 	if s.opening(p) {
 		return th.Origin.Kind == model.OriginImport
 	}
-	return th.Draft && th.Exists && th.Open && th.Hold == model.HoldNone && th.Address == p &&
+	return th.Draft && th.Exists && th.Open && (!th.Archived || mut("draft-archived-opens")) &&
+		th.Hold == model.HoldNone && th.Address == p && !s.Parts[p].Removed &&
 		s.Parts[p].Session == model.SNone && !mut("draft-not-opened")
 }
 

@@ -31,14 +31,17 @@ func (s *State) checking(t model.ThreadID) bool {
 }
 
 // proceed is a person's go-ahead on t (a message, or sending one now): it clears every hold
-// but a freeze. A check still pending runs, but continues and holds nothing: the person has
-// taken over. A pending kill is the process's, so it still happens.
+// but a freeze and unarchives the thread. A check still pending runs, but continues and holds
+// nothing: the person has taken over. A pending kill is the process's, so it still happens.
 func (s *State) proceed(t model.ThreadID) {
 	th := s.thread(t)
 	if th.Hold != model.HoldFrozen {
 		th.Hold = model.HoldNone
 	}
 	th.Force = false
+	if !mut("send-keeps-archived") {
+		th.Archived = false
+	}
 	if !mut("hops-kept-after-person") {
 		// What agents queued here goes on as the person's: its hops start again.
 		for _, d := range th.Queue {
@@ -195,6 +198,13 @@ func (s *State) endTurn(p model.ParticipantID) {
 	th.LastActive = s.Now
 	if id != 0 {
 		th.Log = append(th.Log, id)
+		// Settled conversation content lives in SQLite, not kernel RAM: release the
+		// turn's streamed text segments while keeping each item's Len.
+		x := s.index()
+		for _, itemID := range x.turnItems[id] {
+			s.item(itemID).Segs = nil
+		}
+		delete(x.turnItems, id)
 	}
 }
 

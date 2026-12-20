@@ -231,6 +231,9 @@ var Cases = []Case{
 	// Deleting a working tree stops its turns, cancels its messages and releases its sessions.
 	{Config{Name: "delete-tree", Threads: 1, Deliveries: 2, Script: []Cmd{send(0, 1), send(0, 2), remove(0)},
 		Spawns: []SpawnCall{{0, 1}}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
+	// A steer in flight when its thread is deleted or stopped is canceled/held if rejected.
+	{Config{Name: "steer-delete", Threads: 1, Deliveries: 2, Steer: true,
+		Script: []Cmd{send(0, 1), steer(0, 2), remove(0)}, MaxPending: 1, NaturalEnd: true, CheckProgress: true}, ""},
 	// A provider that can't reopen a session never has one released for it.
 	{Config{Name: "idle-not-resumable", Threads: 1, Deliveries: 1, Script: []Cmd{send(0, 1)},
 		Open: []bool{false}, IdleAfter: 1, Ticks: 2, Pressures: 1, MaxPending: 1, NoResume: true, NoHistory: true,
@@ -239,6 +242,9 @@ var Cases = []Case{
 	// client shows it, the session goes, even on an agent that can't reopen one.
 	{Config{Name: "draft", Threads: 1, Script: []Cmd{{Kind: model.CCreate, Thread: 1}},
 		Views: 2, IdleAfter: 1, Ticks: 2, MaxPending: 1, NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
+	// Archiving a shown draft releases its session and does not reopen it in a loop.
+	{Config{Name: "draft-archived", Threads: 1, Script: []Cmd{{Kind: model.CCreate, Thread: 1}, archive(1)},
+		Views: 2, IdleAfter: 1, Ticks: 1, MaxPending: 1, NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
 	// Its first message makes it a chat, whose session such an agent keeps.
 	{Config{Name: "draft-send", Threads: 1, Deliveries: 1, Script: []Cmd{{Kind: model.CCreate, Thread: 1}, send(1, 1)},
 		Views: 2, IdleAfter: 1, Ticks: 2, MaxPending: 1, NoResume: true, NaturalEnd: true, CheckProgress: true}, ""},
@@ -295,6 +301,7 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"warm-releases-newest", "warm-set"},
 	{"continue-archived", "archive-cut"},
 	{"archive-keeps-session", "archive-cut"},
+	{"send-keeps-archived", "archive-cut"},
 	{"depth-ignored", "orch-depth"},
 	{"running-ignored", "orch-running"},
 	{"hops-ignored", "orch-hops"},
@@ -325,12 +332,14 @@ var Mutants = []struct{ Mutation, Config string }{
 	{"failed-fork-holds", "fork"},
 	{"native-fork-unseen", "fork"},
 	{"draft-not-opened", "draft"},
+	{"draft-archived-opens", "draft-archived"},
 	{"draft-kept", "draft"},
 	{"draft-stays", "draft-send"},
 	{"lost-keeps-seen", "lost"},
 	{"lost-skips-own", "lost"},
 	{"lost-checked", "lost"},
 	{"title-while-draining", "v2-shared-stop-hung"},
+	{"title-lost-when-closed", "v2-shared-stop-hung"},
 	{"fork-ignores-caps", "fork-history"},
 	{"reply-to-first-agent", "orch-second-agent-spawns"},
 }

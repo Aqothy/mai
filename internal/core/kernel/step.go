@@ -29,8 +29,14 @@ func (s *State) StepAll(in model.Input) model.Batch {
 // step also returns the threads it changed.
 func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 	var b model.Batch
-	s.dirty = dirty{all: all, cur: -1}
+	s.dirty.reset(all)
 	s.begin()
+	if in.At > s.Now {
+		s.Now = in.At
+		if s.idx != nil && s.idx.wake > 0 && s.idx.wake <= s.Now {
+			s.idx.wakeValid = false
+		}
+	}
 	switch in.Kind {
 	case model.ICommand:
 		s.command(in, &b)
@@ -66,7 +72,9 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 			}
 		}
 	case model.ITick:
-		s.Now++
+		if in.At == 0 {
+			s.Now++
+		}
 		for _, p := range s.liveParts() {
 			if s.Parts[p].Refused {
 				s.part(p).Refused = false
@@ -80,19 +88,64 @@ func (s *State) step(in model.Input, all bool) (model.Batch, []int) {
 	case model.IPressure:
 		s.pressure(&b)
 	case model.IView:
-		th := s.thread(in.Thread)
-		th.Open, th.LastActive = in.Open, s.Now
-		s.touch(in.Thread)
+		if in.Thread >= 0 && int(in.Thread) < len(s.Threads) {
+			th := s.thread(in.Thread)
+			th.Open, th.LastActive = in.Open, s.Now
+			s.touch(in.Thread)
+		}
 	}
 	s.reconcile(&b)
-	if s.idx != nil {
+	isItemEv := in.Kind == model.IEvent && (in.Ev == model.EvItem || in.Ev == model.EvAppend)
+	if !isItemEv && s.idx != nil {
 		s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)
+		s.idx.wakeValid = false
 	}
 	s.changes(&b)
+	b.Wake = s.cachedWake()
 	changed := s.dirty.changed
-	s.dirty = dirty{}
 	s.undo.on = false
 	return b, changed
+}
+
+func (s *State) cachedWake() int64 {
+	if s.IdleAfter <= 0 {
+		return 0
+	}
+	x := s.index()
+	if !x.wakeValid {
+		x.wake = s.nextWake()
+		x.wakeValid = true
+	}
+	return x.wake
+}
+
+// nextWake returns the earliest Now at which a rule may fire on time alone (an idle release),
+// or 0 if no live session waits on the clock.
+func (s *State) nextWake() int64 {
+	if s.IdleAfter <= 0 {
+		return 0
+	}
+	var wake int64
+	for _, p := range s.index().live {
+		pt := s.Parts[p]
+		th := s.Threads[pt.Thread]
+		if !th.Exists || th.Open || th.Hold == model.HoldFrozen || pt.Session != model.SLive {
+			continue
+		}
+		// Include Refused sessions: their refusal clears on the next tick and their idle
+		// timer then runs from LastActive.
+		if !s.idle(p) && !pt.Refused {
+			continue
+		}
+		due := th.LastActive + s.IdleAfter
+		if pt.Refused && due <= s.Now {
+			due = s.Now + 1
+		}
+		if wake == 0 || due < wake {
+			wake = due
+		}
+	}
+	return wake
 }
 
 // stop applies a person's Stop to one thread: its queue waits, and the messages queued in it
@@ -200,10 +253,17 @@ func (s *State) event(in model.Input) {
 			s.part(e.Part).Session = model.SLive
 			s.answered(e.Part, e.Settings, in.Settings)
 			if e.Origin.Kind != model.OriginNew {
-				// The forked session has every copied turn, through its source's own last.
+				// The forked session has every copied turn through Origin.At (not turns
+				// another participant added to Log before this session opened).
 				s.thread(e.Thread).Origin.Via = model.ViaNative
 				if !mut("native-fork-unseen") {
-					s.part(e.Part).Seen, s.part(e.Part).Lost = len(s.Threads[e.Thread].Log), false
+					seen := len(s.Threads[e.Thread].Log)
+					if e.Origin.Kind == model.OriginFork {
+						if i := slices.Index(s.Threads[e.Thread].Log, e.Origin.At); i >= 0 {
+							seen = i + 1
+						}
+					}
+					s.part(e.Part).Seen, s.part(e.Part).Lost = seen, false
 				}
 			}
 		}
@@ -221,11 +281,24 @@ func (s *State) event(in model.Input) {
 		}
 	case model.EvRejected:
 		if e, ok := s.takeInflight(in.Effect, model.EPrompt); ok {
-			// Back to the head of the queue: a steer whose turn had ended starts the next
-			// one. A stale session is reopened first, which imports what ran outside.
-			s.delivery(e.Delivery).State = model.DQueued
-			if in.Stale && !mut("stale-keeps-session") {
-				s.part(e.Part).Stale = true
+			d := s.delivery(e.Delivery)
+			th := s.Threads[e.Thread]
+			switch {
+			case th.Deleted:
+				d.State, d.Held = model.DCanceled, model.HeldNo
+				s.popHead(e.Thread, e.Delivery)
+			case th.Hold == model.HoldStopped && d.Kind != model.DReply:
+				// A steer sent before Stop whose turn ended: hold it like any other
+				// pre-Stop instruction so it never leaks or overtakes the next message.
+				d.State, d.Held = model.DHeld, model.HeldStopped
+				s.popHead(e.Thread, e.Delivery)
+			default:
+				// Back to the head of the queue: a steer whose turn had ended starts the next
+				// one. A stale session is reopened first, which imports what ran outside.
+				d.State = model.DQueued
+				if in.Stale && !mut("stale-keeps-session") {
+					s.part(e.Part).Stale = true
+				}
 			}
 		}
 	case model.EvTurnStarted:
@@ -238,13 +311,18 @@ func (s *State) event(in model.Input) {
 			pt.AutoContinued = false // the provider ended a turn: the work went on
 		}
 	case model.EvTaskStarted:
-		pt.Tasks++
+		if in.Item < 0 {
+			return
+		}
 		s.upsert(in.Part, in.Item, in.Turn, model.ItemTask, model.ItemRunning, "")
 	case model.EvTaskEnded:
 		// Its session's end may have failed it already.
-		if it := s.Items[in.Item]; it.Kind == model.ItemTask && it.Status == model.ItemRunning {
-			pt.Tasks--
-			s.item(in.Item).Status = model.ItemDone
+		if in.Item >= 0 && int(in.Item) < len(s.Items) {
+			if it := s.Items[in.Item]; it.Exists && it.Part == in.Part && it.Kind == model.ItemTask && it.Status == model.ItemRunning {
+				s.setTaskRunning(in.Part, in.Item, false)
+				w := s.item(in.Item)
+				w.Status, w.Segs = model.ItemDone, nil
+			}
 		}
 		s.thread(pt.Thread).LastActive = s.Now
 	case model.EvDone, model.EvFailed:
@@ -280,6 +358,10 @@ func (s *State) event(in model.Input) {
 					s.openFailed(e.Thread)
 				}
 			}
+		case model.ETitle:
+			if e.Text == s.Threads[e.Thread].Title {
+				ept.PendingTitle = false
+			}
 		case model.ERelease:
 			if in.Ev == model.EvFailed {
 				// The provider kept the session: it had work after all, which the adapter may
@@ -305,11 +387,18 @@ func (s *State) event(in model.Input) {
 			}
 		}
 	case model.EvRequest:
+		if in.Request < 0 {
+			return
+		}
 		grow(&s.Requests, int(in.Request))
 		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
-		s.Asking = append(s.Asking, in.Request)
+		if !slices.Contains(s.Asking, in.Request) {
+			s.Asking = append(s.Asking, in.Request)
+		}
 	case model.EvTitle:
-		s.thread(pt.Thread).Title = in.Text
+		if !pt.PendingTitle {
+			s.thread(pt.Thread).Title = in.Text
+		}
 	case model.EvConfig:
 		// The person's pending change to the same setting reaches the agent after this one,
 		// so it still wins.
@@ -340,24 +429,58 @@ func (s *State) itemEvent(in model.Input) {
 		s.upsert(in.Part, in.Item, in.Turn, in.ItemKind, in.Status, in.Text)
 		return
 	}
-	if int(in.Item) >= len(s.Items) || !s.Items[in.Item].Exists || s.Items[in.Item].Part != in.Part {
+	if in.Item < 0 || int(in.Item) >= len(s.Items) || !s.Items[in.Item].Exists || s.Items[in.Item].Part != in.Part {
 		return // the adapter upserts an item before it appends to it
 	}
 	it := s.item(in.Item)
-	it.Segs = append(it.Segs, in.Text)
-	it.Len += len(in.Text)
+	if len(in.Text) > 0 {
+		if len(it.Segs) == 0 && it.Kind != model.ItemTask {
+			if tu := s.findTurn(it.Turn); tu != nil && tu.Running {
+				x := s.index()
+				x.turnItems[it.Turn] = insert(x.turnItems[it.Turn], in.Item)
+			}
+		}
+		it.Segs = append(it.Segs, in.Text)
+		it.Len += len(in.Text)
+	} else if in.TextLen > 0 {
+		it.Len += in.TextLen
+	}
 }
 
 // upsert creates item i of p's turn, or replaces its status and fields.
 func (s *State) upsert(p model.ParticipantID, i model.ItemID, turn model.TurnID, kind model.ItemKind, st model.ItemStatus, fields string) {
+	if i < 0 {
+		return
+	}
 	grow(&s.Items, int(i))
 	it := s.item(i)
+	wasRunningTask := it.Exists && it.Kind == model.ItemTask && it.Status == model.ItemRunning
 	if !it.Exists {
 		*it = model.Item{Exists: true, Thread: s.Parts[p].Thread, Part: p, Turn: turn, Kind: kind}
-		x := s.index()
-		x.items[p] = insert(x.items[p], i)
 	}
 	it.Status, it.Fields = st, fields
+	isRunningTask := it.Kind == model.ItemTask && it.Status == model.ItemRunning
+	if wasRunningTask != isRunningTask {
+		s.setTaskRunning(it.Part, i, isRunningTask)
+		if !isRunningTask {
+			it.Segs = nil
+		}
+	}
+}
+
+func (s *State) setTaskRunning(p model.ParticipantID, i model.ItemID, running bool) {
+	pt := s.part(p)
+	x := s.index()
+	if running {
+		pt.Tasks++
+		x.tasks[p] = insert(x.tasks[p], i)
+		return
+	}
+	pt.Tasks--
+	x.tasks[p] = slices.DeleteFunc(x.tasks[p], func(id model.ItemID) bool { return id == i })
+	if len(x.tasks[p]) == 0 {
+		delete(x.tasks, p)
+	}
 }
 
 // endSession ends what lives in p's session with it: its background tasks, and the requests
@@ -374,11 +497,14 @@ func (s *State) endSession(p model.ParticipantID) {
 		return
 	}
 	pt.Tasks = 0
-	for _, i := range s.index().items[p] {
+	x := s.index()
+	for _, i := range x.tasks[p] {
 		if it := s.Items[i]; it.Kind == model.ItemTask && it.Status == model.ItemRunning {
-			s.item(i).Status = model.ItemFailed
+			w := s.item(i)
+			w.Status, w.Segs = model.ItemFailed, nil
 		}
 	}
+	delete(x.tasks, p)
 }
 
 func (s *State) closeRequest(r model.RequestID) {
@@ -418,7 +544,8 @@ func merge(base, changes []model.Setting) []model.Setting {
 // openFailed: opening t's session failed, or its process ended first. Starting it again might
 // end the same way, so its person decides, by a message.
 func (s *State) openFailed(t model.ThreadID) {
-	if o := s.Threads[t].Origin; o.Kind == model.OriginImport && o.Via == model.ViaPending && !mut("failed-import-stays") {
+	th := s.Threads[t]
+	if o := th.Origin; !th.Deleted && o.Kind == model.OriginImport && o.Via == model.ViaPending && !mut("failed-import-stays") {
 		// An import that fails leaves nothing, as in Codex and Claude: the thread goes, and
 		// its hold tells its person why, not the Stop that deleting it makes.
 		s.delete(t)

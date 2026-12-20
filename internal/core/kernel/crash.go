@@ -26,7 +26,7 @@ func (s *State) procLost(slot int, restart bool) {
 		pt.ForceGen = 0
 		h := s.head(t)
 		mine := h != 0 && s.Deliveries[h].To == part
-		opening := pt.Session == model.SOpening || neverUp && (mine && !s.held(t) || s.opening(part))
+		opening := pt.Session == model.SOpening || neverUp && (mine && !s.held(t) || s.eager(part))
 		s.lose(part)
 		pt.Session, pt.Stale = model.SNone, false
 		s.endSession(part)
@@ -151,6 +151,9 @@ func (s *State) lose(p model.ParticipantID) {
 	pt := s.part(p)
 	if (pt.Session == model.SLive || pt.Session == model.SClosing) && !s.caps(p).Resumable && !mut("lost-keeps-seen") {
 		pt.Seen, pt.Lost = 0, true
+		if s.Threads[pt.Thread].Title != "" {
+			pt.PendingTitle = true
+		}
 	}
 }
 

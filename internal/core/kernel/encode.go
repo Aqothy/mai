@@ -21,13 +21,13 @@ func (s *State) Encode(e *model.Enc) {
 	encodeAll(e, s.Clients, e.Client)
 	encodeAll(e, s.Spawns, e.Spawn)
 	e.I(int(s.NextEffect))
-	e.I(s.IdleAfter)
+	e.I64(s.IdleAfter)
 	e.I(s.WarmMax)
-	e.I(s.ContinueWithin)
+	e.I64(s.ContinueWithin)
 	e.I(s.MaxDepth)
 	e.I(s.MaxRunning)
 	e.I(s.HopLimit)
-	e.I(s.Now)
+	e.I64(s.Now)
 	e.Rev(s.Rev)
 }
 

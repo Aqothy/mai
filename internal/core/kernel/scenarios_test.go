@@ -352,9 +352,33 @@ func TestTitleLatestWins(t *testing.T) {
 	if e := first(b, model.ETitle); s.Threads[0].Title != "mine" || e.Text != "mine" || e.Part != 0 {
 		t.Fatalf("title %q, rename sent %+v", s.Threads[0].Title, e)
 	}
-	// Nothing goes into a process a Force stop is killing.
+	// Nothing goes into a process a Force stop is killing, and once the next session opens
+	// the pending rename syncs to it so maiD and the provider never deviate.
 	s.Step(model.Input{Kind: model.ICommand, Seq: 3, Cmd: model.CStop, Thread: 0, Force: true})
 	if b := s.Step(model.Input{Kind: model.ICommand, Seq: 4, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "again"}); has(b, model.ETitle) {
 		t.Fatalf("rename sent while killing: %v", b.Effects)
+	}
+	s.Step(model.Input{Kind: model.IProcExited, Slot: 0, Gen: 1})
+	// Reopen on the next message: EvOpened triggers ETitle with "again".
+	boot(&s, 5, 0, 2)
+	b = s.Step(model.Input{Kind: model.IProcStarted, Slot: 0, Gen: 2})
+	b = s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 2, Part: 0, Ev: model.EvOpened, Effect: first(b, model.EOpen).ID})
+	if e := first(b, model.ETitle); e.Text != "again" || e.Part != 0 {
+		t.Fatalf("after reopen: rename sent %+v, want again", e)
+	}
+	// Stale EvTitle arriving while a newer rename is pending must not overwrite the person's title.
+	s.Step(model.Input{Kind: model.ICommand, Seq: 6, Cmd: model.CUpdate, Thread: 0, Fields: model.FieldTitle, Text: "newest"})
+	s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 2, Part: 0, Ev: model.EvTitle, Text: "stale-agent"})
+	if s.Threads[0].Title != "newest" {
+		t.Fatalf("stale EvTitle overwrote pending rename: %q", s.Threads[0].Title)
+	}
+	// Finishing the first ETitle ("again") leaves PendingTitle true and immediately sends "newest".
+	b = s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 2, Part: 0, Ev: model.EvDone, Effect: first(b, model.ETitle).ID})
+	if e := first(b, model.ETitle); e.Text != "newest" {
+		t.Fatalf("newer rename after first completed: %+v", e)
+	}
+	s.Step(model.Input{Kind: model.IEvent, Slot: 0, Gen: 2, Part: 0, Ev: model.EvDone, Effect: first(b, model.ETitle).ID})
+	if s.Parts[0].PendingTitle {
+		t.Fatal("PendingTitle still set after latest ETitle completed")
 	}
 }

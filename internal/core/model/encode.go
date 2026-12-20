@@ -16,8 +16,9 @@ func (e *Enc) Rev(r Rev) {
 	}
 }
 
-func (e *Enc) I(v int)   { e.B = binary.AppendVarint(e.B, int64(v)) }
-func (e *Enc) U(v uint8) { e.B = append(e.B, v) }
+func (e *Enc) I(v int)     { e.B = binary.AppendVarint(e.B, int64(v)) }
+func (e *Enc) I64(v int64) { e.B = binary.AppendVarint(e.B, v) }
+func (e *Enc) U(v uint8)   { e.B = append(e.B, v) }
 func (e *Enc) S(v string) {
 	e.I(len(v))
 	e.B = append(e.B, v...)
@@ -55,6 +56,7 @@ func (e *Enc) Effect(x Effect) {
 // Input writes the fields in declaration order; the journal's decoder reads them back.
 func (e *Enc) Input(in Input) {
 	e.U(uint8(in.Kind))
+	e.I64(in.At)
 	e.I(in.Client)
 	e.I(in.Seq)
 	e.U(uint8(in.Cmd))
@@ -78,6 +80,7 @@ func (e *Enc) Input(in Input) {
 	e.Bool(in.Pin)
 	e.U(uint8(in.Fields))
 	e.S(in.Text)
+	e.I(in.TextLen)
 	e.S(in.Path)
 	e.I(in.Index)
 	e.I(int(in.Instance))
@@ -102,6 +105,7 @@ func (e *Enc) Batch(b Batch) {
 		e.I(c.Key)
 		e.U(uint8(c.Op))
 		e.I(c.Offset)
+		e.S(c.Text)
 	}
 	e.I(len(b.Effects))
 	for _, x := range b.Effects {
@@ -112,7 +116,10 @@ func (e *Enc) Batch(b Batch) {
 		e.I(r.Client)
 		e.I(r.Seq)
 		e.U(uint8(r.Result))
+		e.Rev(r.Rev)
+		e.Bool(r.Replay)
 	}
+	e.I64(b.Wake)
 }
 
 func (e *Enc) Thread(th Thread) {
@@ -142,7 +149,7 @@ func (e *Enc) Thread(th Thread) {
 	e.Bool(th.Owes)
 	e.I(th.Hops)
 	e.Bool(th.Open)
-	e.I(th.LastActive)
+	e.I64(th.LastActive)
 	e.Bool(th.Archived)
 	e.I(len(th.Log))
 	for _, id := range th.Log {
@@ -166,10 +173,11 @@ func (e *Enc) Part(p Participant) {
 	e.Bool(p.Refused)
 	e.I(int(p.ForceGen))
 	e.U(uint8(p.Cut))
-	e.I(p.CutAt)
+	e.I64(p.CutAt)
 	e.Bool(p.AutoContinued)
 	e.Settings(p.Settings)
 	e.Settings(p.Pending)
+	e.Bool(p.PendingTitle)
 	e.Rev(p.Rev)
 }
 
@@ -201,6 +209,8 @@ func (e *Enc) Turn(t Turn) {
 }
 
 func (e *Enc) Proc(p Proc) {
+	e.I(int(p.Instance))
+	e.I(int(p.Project))
 	e.I(len(p.Parts))
 	for _, q := range p.Parts {
 		e.I(int(q))
@@ -215,6 +225,12 @@ func (e *Enc) Proc(p Proc) {
 
 func (e *Enc) Client(c Client) {
 	e.I(c.LastSeq)
+	e.I(len(c.Results))
+	for _, r := range c.Results {
+		e.I(r.Seq)
+		e.U(uint8(r.Result))
+		e.Rev(r.Rev)
+	}
 	e.Rev(c.Rev)
 }
 

@@ -24,8 +24,8 @@ func (s *State) Asserts(b model.Batch) error {
 			if !stopping {
 				return fmt.Errorf("stop issued on slot %d gen %d without StopGen", e.Slot, e.Gen)
 			}
-			for _, p := range s.onSlot(e.Slot) {
-				if o := s.Parts[p]; o.Session != model.SNone || o.Running != 0 {
+			for _, p := range s.slotView(e.Slot) {
+				if o := s.Parts[p]; o.Slot == e.Slot && (o.Session != model.SNone || o.Running != 0) {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
@@ -34,7 +34,7 @@ func (s *State) Asserts(b model.Batch) error {
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
 			}
-			if th.Hold == model.HoldFrozen {
+			if th.Hold == model.HoldFrozen && (e.Kind != model.ERespond || s.Requests[e.Request].Answer != model.Cancelled) {
 				return fmt.Errorf("%v sent for frozen t%d", e.Kind, e.Thread)
 			}
 			if e.Kind == model.ERespond {
@@ -405,7 +405,7 @@ func (s *State) threadOK(t model.ThreadID) error {
 	if th.Draft && (len(th.Log) > 0 || len(s.index().delivers[t]) > 0) {
 		return fmt.Errorf("thread %d has a message but is still a draft", t)
 	}
-	if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && s.Parts[th.Address].Session == model.SLive {
+	if th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && len(th.Parts) > 0 && s.Parts[th.Parts[0]].Session == model.SLive {
 		return fmt.Errorf("thread %d's session is open, but it still waits to open as a fork or import", t)
 	}
 	return nil
@@ -440,13 +440,19 @@ func (s *State) itemOK(i int, pre model.Item) error {
 	if !it.Exists {
 		return nil
 	}
+	if s.Parts[it.Part].Thread != it.Thread || it.Len < pre.Len {
+		return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d from %d", i, it.Thread, it.Part,
+			s.Parts[it.Part].Thread, it.Len, pre.Len)
+	}
+	if len(it.Segs) == 0 {
+		return nil // settled turn's text freed or redacted snapshot
+	}
 	n := pre.Len
 	for _, seg := range it.Segs[min(len(pre.Segs), len(it.Segs)):] {
 		n += len(seg)
 	}
-	if s.Parts[it.Part].Thread != it.Thread || len(it.Segs) < len(pre.Segs) || n != it.Len {
-		return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d of %d", i, it.Thread, it.Part,
-			s.Parts[it.Part].Thread, it.Len, n)
+	if len(it.Segs) < len(pre.Segs) || n != it.Len {
+		return fmt.Errorf("item %d: segments length %d != %d", i, n, it.Len)
 	}
 	return nil
 }
@@ -477,7 +483,8 @@ func (s *State) indexOK() error {
 	built := s.index()
 	s.idx = kept
 	if !reflect.DeepEqual(kept.turns, built.turns) || !reflect.DeepEqual(kept.spawns, built.spawns) ||
-		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.items, built.items) {
+		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.tasks, built.tasks) ||
+		!reflect.DeepEqual(kept.turnItems, built.turnItems) || !reflect.DeepEqual(kept.folderSlots, built.folderSlots) {
 		return fmt.Errorf("the kernel's index differs from its rows")
 	}
 	for _, p := range built.live {
