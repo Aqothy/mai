@@ -80,8 +80,6 @@ func (s *State) step(in model.Input, all bool, freeze []model.ThreadID) (model.B
 				s.release(&b, p, model.WhyIdle)
 			}
 		}
-	case model.IPressure:
-		s.pressure(&b)
 	case model.IView:
 		if inRange(s.Threads, in.Thread) && s.Threads[in.Thread].Exists {
 			th := s.thread(in.Thread)

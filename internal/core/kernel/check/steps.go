@@ -1,7 +1,6 @@
 package check
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 
@@ -251,9 +250,8 @@ func spare(c *Config, s *k.State, p model.ParticipantID) bool {
 		!slices.ContainsFunc(s.Inflight, func(e model.Effect) bool { return e.Part == p })
 }
 
-// sessionsOK checks which spare sessions are released: under memory pressure one, past WarmMax
-// the ones no client shows, and the idle ones once the time comes, for which the kernel asks to
-// be woken.
+// sessionsOK checks which spare sessions no client shows are released: those past WarmMax, and
+// the idle ones once the time comes, for which the kernel asks to be woken.
 func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch) error {
 	s := &n.K.State
 	var wake int64
@@ -289,22 +287,12 @@ func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch)
 			released[e.Part] = e.Why
 		}
 	}
-	// use orders sessions by how much their person would miss them.
-	use := func(s *k.State, p model.ParticipantID, open bool) [2]int64 {
-		th := s.Threads[s.Parts[p].Thread]
-		return [2]int64{int64(pick(open && th.Open, 1, 0)), th.LastActive}
-	}
-	// Memory pressure leaves a shown draft open: it would open again at once.
-	kept := func(p model.ParticipantID, why model.Why) bool {
-		th := old.Threads[old.Parts[p].Thread]
-		return th.Open && (why == model.WhyWarm || th.Draft)
-	}
 	for p, why := range released {
-		if th := old.Threads[old.Parts[p].Thread]; why == model.WhyIdle && (th.Open || s.Now-th.LastActive < c.IdleAfter) {
-			return fmt.Errorf("p%d's session was released as idle, though a client shows it or it was just used", p)
-		}
 		if why == model.WhyPerson || why == model.WhyStale {
 			continue
+		}
+		if s.Threads[s.Parts[p].Thread].Open {
+			return fmt.Errorf("p%d's session was released, though a client shows it", p)
 		}
 		if slices.ContainsFunc(s.Threads[s.Parts[p].Thread].Queue, func(d model.DeliveryID) bool {
 			return s.Threads[s.Parts[p].Thread].Hold == model.HoldNone && s.Deliveries[d].To == p
@@ -312,29 +300,20 @@ func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch)
 			return fmt.Errorf("p%d's session was released, though a message waits for it", p)
 		}
 		if why == model.WhyIdle {
+			if s.Now-old.Threads[old.Parts[p].Thread].LastActive < c.IdleAfter {
+				return fmt.Errorf("p%d's session was released as idle, though it was just used", p)
+			}
 			continue
 		}
 		for q := range model.ParticipantID(len(old.Parts)) {
 			// The step may have used either after the release.
 			less := func(s *k.State) bool {
-				u, v := use(s, p, why == model.WhyPressure), use(s, q, why == model.WhyPressure)
-				return cmp.Or(cmp.Compare(v[0], u[0]), cmp.Compare(v[1], u[1])) < 0
+				th := s.Threads[s.Parts[q].Thread]
+				return spare(c, s, q) && !th.Open && th.LastActive < s.Threads[s.Parts[p].Thread].LastActive
 			}
-			if spare(c, &old.State, q) && spare(c, s, q) && (why != model.WhyWarm || !s.Threads[s.Parts[q].Thread].Open) && !kept(q, why) &&
-				less(s) && less(&old.State) && spare(c, &old.State, p) {
+			if less(s) && less(&old.State) && spare(c, &old.State, p) {
 				return fmt.Errorf("p%d's session was released, though p%d's was used less", p, q)
 			}
-		}
-	}
-	if in.Kind == model.IPressure {
-		could := 0
-		for p := range model.ParticipantID(len(old.Parts)) {
-			if spare(c, &old.State, p) && !kept(p, model.WhyPressure) {
-				could = 1
-			}
-		}
-		if len(released) != could {
-			return fmt.Errorf("memory pressure released %d sessions", len(released))
 		}
 	}
 	return nil

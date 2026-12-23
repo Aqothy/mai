@@ -18,7 +18,7 @@ type index struct {
 	// live lists, ascending, every participant that may have a session or work pending, and
 	// maybe some that don't. A step adds the participants of each thread it touches and drops
 	// the dormant ones at its end. The rules that look across sessions (a shared process's,
-	// the warm set, pressure, the idle clock) read it instead of every participant.
+	// the warm set, the idle clock) read it instead of every participant.
 	live []model.ParticipantID
 }
 

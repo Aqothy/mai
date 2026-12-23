@@ -462,7 +462,7 @@ func TestContained(t *testing.T) {
 		t.Fatalf("err %v, batch %+v, want the call dropped", err, b)
 	}
 
-	// The threads the rules reached count too: one whose session pressure releases, and one that
+	// The threads the rules reached count too: one whose idle session is released, and one that
 	// answers its parent since its child settled.
 	r = newRig(t, 1)
 	r.run(0, 1, model.Caps{Resumable: true})
@@ -475,8 +475,8 @@ func TestContained(t *testing.T) {
 			return nil
 		}
 	}
-	if _, err = r.s.Contained(model.Input{Kind: model.IPressure}, unless(0)); err != seeded || r.s.Threads[0].Hold != model.HoldFrozen {
-		t.Fatalf("pressure: err %v, %+v, want t0 frozen", err, r.s.Threads[0])
+	if _, err = r.s.Contained(model.Input{Kind: model.ITick, At: r.s.IdleAfter}, unless(0)); err != seeded || r.s.Threads[0].Hold != model.HoldFrozen {
+		t.Fatalf("an idle session: err %v, %+v, want t0 frozen", err, r.s.Threads[0])
 	}
 	r = newRig(t, 1)
 	r.do(model.Input{Cmd: model.CSpawn, Thread: 1})
@@ -515,25 +515,10 @@ func TestContained(t *testing.T) {
 	}
 }
 
-// Past the warm set's bound the session used least goes, never one a client shows; under memory
-// pressure one goes at a time, one a client shows last.
+// Past the warm set's bound the session used least goes, never one a client shows.
 func TestWhichSessionGoes(t *testing.T) {
 	r := newRig(t, 5)
 	r.s.WarmMax = 3
-	released := func(b model.Batch) (ps []model.ParticipantID) {
-		for _, e := range b.Effects {
-			if e.Kind == model.ERelease {
-				ps = append(ps, e.Part)
-			}
-		}
-		return ps
-	}
-	want := func(when string, b model.Batch, ps ...model.ParticipantID) {
-		t.Helper()
-		if got := released(b); !slices.Equal(got, ps) {
-			t.Fatalf("%s: released %v, want %v", when, got, ps)
-		}
-	}
 	for p := range model.ParticipantID(5) {
 		r.run(p, model.DeliveryID(p+1), model.Caps{Resumable: true})
 	}
@@ -543,14 +528,12 @@ func TestWhichSessionGoes(t *testing.T) {
 		r.step(model.Input{Kind: model.ITick, At: int64(10 * (i + 1))})
 		b = r.ev(p, model.Input{Ev: model.EvTurnEnded, Turn: model.TurnID(p + 1)})
 	}
-	want("four unshown", b, 2)
+	if e := r.only(b, model.ERelease); e.Part != 2 {
+		t.Fatalf("p%d was released", e.Part)
+	}
 	if due := 30 + r.s.IdleAfter; b.Wake != due {
 		t.Fatalf("woken at %d, want when t1 has been idle long enough, %d", b.Wake, due)
 	}
-	for _, p := range []model.ParticipantID{1, 0, 4, 3} {
-		want("pressure", r.step(model.Input{Kind: model.IPressure}), p)
-	}
-	want("pressure", r.step(model.Input{Kind: model.IPressure}))
 }
 
 // A fork opens natively only if its source's session has every turn copied: here p1's turn ended
@@ -658,7 +641,7 @@ func TestReleases(t *testing.T) {
 	r.run(0, 1, model.Caps{})
 	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
 	r.ev(0, model.Input{Ev: model.EvRequest, Request: 1})
-	if b := r.step(model.Input{Kind: model.IPressure}); len(b.Effects) != 0 {
+	if b := r.idle(); len(b.Effects) != 0 {
 		t.Fatalf("released while its agent waits for an answer: %v", b.Effects)
 	}
 	e := r.only(r.do(archive), model.ERelease)

@@ -51,9 +51,6 @@ step.go step: `>=` for `in.At > s.Now`
 step.go nextWake: `<=` for `due < wake`
 	The bound's own value gives the same result either way.
 
-rules.go lessUsed: `<=` for `ta.LastActive < tb.LastActive`
-	Two sessions used equally long ago: either may go first.
-
 commands.go setup: `<=` for `in.Instance < 0`
 	Instance 0 is always there, so adding it is refused either way.
 commands.go send: zero for `Kind: model.DPerson`

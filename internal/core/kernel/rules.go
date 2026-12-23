@@ -175,27 +175,10 @@ func (s *State) waiting(p model.ParticipantID) bool {
 	})
 }
 
-// releasable reports whether p's session may go for idleness or memory.
+// releasable reports whether p's session may go without its person asking.
 func (s *State) releasable(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
 	return th.Hold != model.HoldFrozen && !th.Archived && s.idle(p)
-}
-
-// pressure releases one idle session: an unwatched one first, then the least recently
-// active. The edge polls the OS level and sends IPressure while it stays high.
-func (s *State) pressure(b *model.Batch) {
-	victim := model.NoPart
-	for _, p := range s.live() {
-		if th := s.Threads[s.Parts[p].Thread]; th.Draft && th.Open {
-			continue // it would open again at once
-		}
-		if s.releasable(p) && (victim == model.NoPart || s.lessUsed(p, victim)) {
-			victim = p
-		}
-	}
-	if victim != model.NoPart {
-		s.release(b, victim, model.WhyPressure)
-	}
 }
 
 // trimWarm releases the least recently active quiet sessions no client shows, past WarmMax.
@@ -220,14 +203,6 @@ func (s *State) trimWarm(b *model.Batch) {
 	for _, p := range warm[:len(warm)-s.WarmMax] {
 		s.release(b, p, model.WhyWarm)
 	}
-}
-
-func (s *State) lessUsed(a, b model.ParticipantID) bool {
-	ta, tb := s.Threads[s.Parts[a].Thread], s.Threads[s.Parts[b].Thread]
-	if ta.Open != tb.Open {
-		return !ta.Open
-	}
-	return ta.LastActive < tb.LastActive
 }
 
 func (s *State) release(b *model.Batch, p model.ParticipantID, why model.Why) {

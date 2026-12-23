@@ -165,8 +165,7 @@ type Participant struct {
 	// is sent; it waits for a running turn or background task to end first.
 	Stale bool
 	// Refused: the provider refused to release the session, so it had work maiD couldn't see.
-	// The warm set and memory pressure skip it until the provider next reports on the session
-	// or the clock ticks.
+	// The warm set skips it until the provider next reports on the session or the clock ticks.
 	Refused bool
 	// Settings: what its session runs with, as its agent last reported. Pending: the person's
 	// changes its agent hasn't confirmed, which a rule sends. Each setting stands alone, as in
@@ -244,11 +243,10 @@ func name[K ~uint8](names []string, k K) string {
 type Why uint8
 
 const (
-	WhyPerson   Why = iota // archive, delete, participant.release, Rebuild
-	WhyIdle                // unwatched and idle for IdleAfter
-	WhyPressure            // the OS reports memory pressure
-	WhyStale               // turns ran outside maiD on the open session: reopen it fresh
-	WhyWarm                // more quiet sessions nobody shows than WarmMax: the least recently active
+	WhyPerson Why = iota // archive, delete, participant.release, Rebuild
+	WhyIdle              // unwatched and idle for IdleAfter
+	WhyStale             // turns ran outside maiD on the open session: reopen it fresh
+	WhyWarm              // more quiet sessions nobody shows than WarmMax: the least recently active
 )
 
 // Effect is a command to the world. Every effect carries the generation it targets.
@@ -484,13 +482,12 @@ const (
 	IProcStarted
 	IProcExited
 	IRecovered
-	ITick     // the clock moved on to At
-	IPressure // the OS reports memory pressure (polled while it lasts)
-	IView     // a client opened or closed a thread (Open)
+	ITick // the clock moved on to At
+	IView // a client opened or closed a thread (Open)
 )
 
 var iKindNames = [...]string{ICommand: "Command", IAgent: "AgentCall", IEvent: "Event", IProcStarted: "ProcStarted",
-	IProcExited: "ProcExited", IRecovered: "Recovered", ITick: "Tick", IPressure: "Pressure", IView: "View"}
+	IProcExited: "ProcExited", IRecovered: "Recovered", ITick: "Tick", IView: "View"}
 
 func (k IKind) String() string { return name(iKindNames[:], k) }
 

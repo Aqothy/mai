@@ -18,6 +18,9 @@ func (r rig) tick(at int64) model.Batch {
 	return r.step(model.Input{Kind: model.ITick, At: at})
 }
 
+// idle moves the clock on until every idle session is due to be released.
+func (r rig) idle() model.Batch { return r.tick(r.s.Now + r.s.IdleAfter) }
+
 func (r rig) exits(p model.ParticipantID) model.Batch {
 	r.Helper()
 	return r.step(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[p].Slot})
@@ -517,17 +520,6 @@ func TestForkShownTurn(t *testing.T) {
 	r.do(model.Input{Cmd: model.CFork, Thread: 2, Turn: 1})
 }
 
-// Memory pressure leaves a draft a client shows open: it would open again at once.
-func TestPressureSparesDraft(t *testing.T) {
-	r := newRig(t, 0)
-	r.draft()
-	if b := r.step(model.Input{Kind: model.IPressure}); len(b.Effects) != 0 {
-		t.Fatalf("effects %v", b.Effects)
-	}
-	r.step(model.Input{Kind: model.IView})
-	r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease)
-}
-
 // A frozen thread answers at once, though its turn, on a process others share, still ends.
 func TestFrozenAnswers(t *testing.T) {
 	r := shared(t, resumable)
@@ -574,7 +566,7 @@ func TestRebuildReopens(t *testing.T) {
 	r := newRig(t, 1)
 	r.run(0, 1, resumable)
 	r.end(0)
-	release := r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease)
+	release := r.only(r.idle(), model.ERelease)
 	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
 	r.s.Procs[0].State = model.PUp // as on a process it shares
 	interrupt := r.only(r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 2}), model.EInterrupt)
@@ -588,7 +580,7 @@ func TestRebuildReopens(t *testing.T) {
 	r = newRig(t, 1) // its provider refused to close it while it was frozen
 	r.run(0, 1, resumable)
 	r.end(0)
-	release = r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease)
+	release = r.only(r.idle(), model.ERelease)
 	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
 	r.s.Procs[0].State = model.PUp
 	r.ev(0, model.Input{Ev: model.EvFailed, Effect: release.ID})
@@ -761,8 +753,8 @@ func TestHeldQueueReleases(t *testing.T) {
 	r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID})
 	r.end(0)
 	r.end(child) // its answer waits in t0
-	if e := r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease); e.Part != 0 {
-		t.Fatalf("p%d was released", e.Part)
+	if b := r.idle(); !sends(b, model.ERelease, 0) {
+		t.Fatalf("effects %v, want p0 released", b.Effects)
 	}
 }
 
@@ -967,7 +959,7 @@ func TestDeletedNeighbour(t *testing.T) {
 	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Instance: 1, Project: model.NoProject})
 	r.ev(2, model.Input{Ev: model.EvOpened, Effect: r.only(show(true), model.EOpen).ID})
 	show(false)
-	release := r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease)
+	release := r.only(r.idle(), model.ERelease)
 	show(true)
 	r.only(r.do(model.Input{Cmd: model.CDelete}), model.EInterrupt)
 	r.only(r.ev(2, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)

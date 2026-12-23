@@ -118,7 +118,7 @@ func Swarm(pick func(n int) int) Config {
 
 var budgetNames = [budgets]string{Crashes: "crash", ProcDeaths: "death", Hangs: "hang", SelfTurns: "self turn",
 	Retries: "retry", Persons: "answer", Free: "command", ProcHangs: "process hang", Fails: "refusal", Faults: "fault",
-	Tasks: "task", Ticks: "tick", Pressures: "pressure", Outside: "outside turn", Views: "view", Items: "item",
+	Tasks: "task", Ticks: "tick", Outside: "outside turn", Views: "view", Items: "item",
 	Requests: "request", Configs: "setting", Titles: "title", Gone: "gone"}
 
 // send is a new message to thread t's first participant, in a config with no Extra ones.

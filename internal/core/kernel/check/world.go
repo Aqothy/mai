@@ -290,7 +290,6 @@ func (ms *moves) kernelTakes() {
 		return func(m *Node) error { return m.step(c, in, false) }
 	}
 	ms.spend(Ticks, labelf("the clock ticks"), step(model.Input{Kind: model.ITick, At: n.K.Now + 1}))
-	ms.spend(Pressures, labelf("the OS reports memory pressure"), step(model.Input{Kind: model.IPressure}))
 	for t, th := range n.D.Threads {
 		if th.Exists {
 			ms.spend(Views, labelf("a client shows t%d: %v", t, !th.Open),

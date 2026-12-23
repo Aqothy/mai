@@ -1,6 +1,6 @@
 // Package check explores the kernel together with a simulated world: a client that retries, a
 // person who may give any command at any moment, a provider that may hang, refuse, take a
-// message and die, or start work by itself, a supervisor, a clock, memory pressure, a disk the
+// message and die, or start work by itself, a supervisor, a clock, a disk the
 // kernel may run ahead of, steps that fail their self-checks, and daemon crashes at any point.
 //
 // Every reachable state is checked against the invariants and every terminal state against the
@@ -29,7 +29,6 @@ const (
 	Faults            // a kernel step fails its self-checks, which freezes the threads it touched
 	Tasks             // a turn starts a background task, which ends by itself or only when stopped
 	Ticks             // the clock moves on, alone or with any input
-	Pressures         // the OS reports memory pressure
 	Outside           // a turn runs on an open session outside maiD (`claude --resume` in a terminal)
 	Views             // a client starts or stops showing a thread
 	Items             // a running turn starts an item, or an item's text grows
