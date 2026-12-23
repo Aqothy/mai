@@ -31,9 +31,9 @@ type Segment struct {
 	Inputs   []model.Input
 }
 
-// Check is an assertion over one step: the state after it, the input and what it produced.
-// It may keep memory across steps (a closure), as an assertion about a sequence does.
-type Check func(s *k.State, in model.Input, b model.Batch) error
+// Check is an assertion over one step: the state after it and what it produced, as the kernel's
+// own (State.Asserts).
+type Check func(s *k.State, b model.Batch) error
 
 // Violation says where a replay first broke a check.
 type Violation struct {
@@ -47,27 +47,16 @@ func (v *Violation) Error() string {
 
 // Replay steps every segment from its snapshot and returns the first violation, or nil. A
 // kernel panic is a violation too: it is the kernel's own fail-stop assertion.
-func Replay(segs []Segment, check Check) (v *Violation) {
+func Replay(segs []Segment, check Check) *Violation {
 	for si, seg := range segs {
 		s := seg.Snapshot.Clone()
 		for i, in := range seg.Inputs {
-			err := step(&s, in, check)
-			if err != nil {
+			if _, err := s.Contained(in, check); err != nil {
 				return &Violation{si, i, err}
 			}
 		}
 	}
 	return nil
-}
-
-func step(s *k.State, in model.Input, check Check) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("kernel panic: %v", r)
-		}
-	}()
-	b := s.Step(in)
-	return check(s, in, b)
 }
 
 // Fingerprints replays the segments and hashes the canonical state after every step. Two
@@ -80,7 +69,7 @@ func Fingerprints(segs []Segment) []uint64 {
 	for _, seg := range segs {
 		s := seg.Snapshot.Clone()
 		for _, in := range seg.Inputs {
-			if step(&s, in, func(*k.State, model.Input, model.Batch) error { return nil }) != nil {
+			if _, err := s.Contained(in, func(*k.State, model.Batch) error { return nil }); err != nil {
 				return out
 			}
 			var e model.Enc
@@ -98,10 +87,10 @@ func Fingerprints(segs []Segment) []uint64 {
 // Input", IEEE TSE 2002). The result is 1-minimal: removing any one input makes the failure go
 // away. A subsequence that fails otherwise doesn't count: dropping an input can leave one that
 // names a row no longer made, which no daemon would step.
-func Minimize(seg Segment, newCheck func() Check) Segment {
-	want := Replay([]Segment{seg}, newCheck())
+func Minimize(seg Segment, check Check) Segment {
+	want := Replay([]Segment{seg}, check)
 	fails := func(in []model.Input) bool {
-		v := Replay([]Segment{{seg.Snapshot, in}}, newCheck())
+		v := Replay([]Segment{{seg.Snapshot, in}}, check)
 		return v != nil && want != nil && v.Err.Error() == want.Err.Error()
 	}
 	in := seg.Inputs

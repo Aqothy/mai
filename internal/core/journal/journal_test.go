@@ -5,8 +5,6 @@ import (
 	"errors"
 	"hash/fnv"
 	"math/rand/v2"
-	"os"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -15,12 +13,6 @@ import (
 	"github.com/Aqothy/maiD/internal/core/kernel/check"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
-
-// TestMain caps the heap as the checker's own tests do (check.MaxHeap).
-func TestMain(m *testing.M) {
-	debug.SetMemoryLimit(int64(check.MaxHeap))
-	os.Exit(m.Run())
-}
 
 // recorded walks a scope at random, its daemon crashing after the first run took 20 inputs, if
 // it may, and returns the journal of its runs with the kernel's last state.
@@ -51,7 +43,7 @@ func TestReplayAcrossCrash(t *testing.T) {
 	if len(segs) != 2 {
 		t.Fatalf("a journal of %d runs, want 2", len(segs))
 	}
-	if v := Replay(segs, func(s *k.State, _ model.Input, b model.Batch) error { return s.Asserts(b) }); v != nil {
+	if v := Replay(segs, (*k.State).Asserts); v != nil {
 		t.Fatal(v)
 	}
 	var e model.Enc
@@ -72,15 +64,13 @@ func TestReplayAcrossCrash(t *testing.T) {
 func TestReportAndMinimize(t *testing.T) {
 	segs, _ := recorded("codex/one+view+tick+answer")
 	bug := errors.New("a turn ended")
-	newCheck := func() Check {
-		return func(s *k.State, _ model.Input, b model.Batch) error {
-			if len(s.Threads[0].Log) > 0 {
-				return bug
-			}
-			return s.Asserts(b)
+	check := func(s *k.State, b model.Batch) error {
+		if len(s.Threads[0].Log) > 0 {
+			return bug
 		}
+		return s.Asserts(b)
 	}
-	v := Replay(segs, newCheck())
+	v := Replay(segs, check)
 	if v == nil {
 		t.Fatal("no turn ended")
 	}
@@ -89,12 +79,12 @@ func TestReportAndMinimize(t *testing.T) {
 	if err != nil || got.Check != r.Check || !slices.Equal(got.Frozen, r.Frozen) {
 		t.Fatalf("the report didn't survive its file format: %+v, %v", got, err)
 	}
-	if w := Replay([]Segment{got.Journal}, newCheck()); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {
+	if w := Replay([]Segment{got.Journal}, check); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {
 		t.Fatalf("the report replays to %v, want %v", w, v)
 	}
-	small := Minimize(got.Journal, newCheck).Inputs
+	small := Minimize(got.Journal, check).Inputs
 	for i := range small {
-		if v := Replay([]Segment{{segs[0].Snapshot, slices.Delete(slices.Clone(small), i, i+1)}}, newCheck()); v != nil && errors.Is(v.Err, bug) {
+		if v := Replay([]Segment{{segs[0].Snapshot, slices.Delete(slices.Clone(small), i, i+1)}}, check); v != nil && errors.Is(v.Err, bug) {
 			t.Fatalf("input %d of %d isn't needed", i, len(small))
 		}
 	}

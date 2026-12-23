@@ -53,7 +53,6 @@ func (e *Enc) Effect(x Effect) {
 	e.Settings(x.Settings)
 }
 
-// Input writes the fields in declaration order; the journal's decoder reads them back.
 func (e *Enc) Input(in Input) {
 	e.U(uint8(in.Kind))
 	e.I64(in.At)
