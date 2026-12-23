@@ -80,7 +80,7 @@ func (r rig) only(b model.Batch, kind model.EKind) model.Effect {
 
 func newRig(t *testing.T, threads int) rig {
 	s := New(threads, 0, 1, false)
-	s.IdleAfter, s.ContinueWithin = 1<<40, 1<<40
+	s.IdleAfter = 1 << 40
 	return rig{t, &s}
 }
 
@@ -111,7 +111,7 @@ func TestCommandPayloads(t *testing.T) {
 	r.step(model.Input{Kind: model.ITick, At: 1000})
 	r.do(model.Input{Cmd: model.CSend, Part: model.NoPart, Delivery: 5, Steer: true})
 	r.do(model.Input{Cmd: model.CSendNow, Delivery: 3})
-	if th := s.Threads[0]; !slices.Equal(th.Queue, []model.DeliveryID{3, 5, 1, 2, 4}) || th.LastActive != 1000 {
+	if th := s.Threads[0]; !slices.Equal(th.Queue, []model.DeliveryID{3, 1, 5, 2, 4}) || th.LastActive != 1000 {
 		t.Fatalf("%+v after steering with d5, then sending d3 now", th)
 	}
 	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldTitle | model.FieldPin, Text: "Fixed", Pin: true})
@@ -460,7 +460,7 @@ func TestContained(t *testing.T) {
 			}
 			return s.Invariants()
 		}
-		c.Procs[in.Slot].KillGen = 0
+		c.Procs[in.Slot].State = model.PUp
 		if _, err := c.Contained(in, check); err == nil || c.Threads[0].Hold != model.HoldFrozen {
 			t.Errorf("%s: err %v, hold %d, want t0 frozen", name, err, c.Threads[0].Hold)
 		}
@@ -536,8 +536,8 @@ func TestContained(t *testing.T) {
 // Past the warm set's bound the session used least goes, never one a client shows; under memory
 // pressure one goes at a time, one a client shows last.
 func TestWhichSessionGoes(t *testing.T) {
-	r := newRig(t, 4)
-	r.s.WarmMax = 2
+	r := newRig(t, 5)
+	r.s.WarmMax = 3
 	released := func(b model.Batch) (ps []model.ParticipantID) {
 		for _, e := range b.Effects {
 			if e.Kind == model.ERelease {
@@ -552,22 +552,22 @@ func TestWhichSessionGoes(t *testing.T) {
 			t.Fatalf("%s: released %v, want %v", when, got, ps)
 		}
 	}
-	for p := range model.ParticipantID(4) {
+	for p := range model.ParticipantID(5) {
 		r.run(p, model.DeliveryID(p+1), model.Caps{Resumable: true})
 	}
 	r.step(model.Input{Kind: model.IView, Thread: 3, Open: true})
 	var b model.Batch
-	for i, p := range []model.ParticipantID{3, 2, 0, 1} { // t3 was used first, but is shown
+	for i, p := range []model.ParticipantID{3, 2, 1, 0, 4} { // t3 was used first, but is shown
 		r.step(model.Input{Kind: model.ITick, At: int64(10 * (i + 1))})
 		b = r.ev(p, model.Input{Ev: model.EvTurnEnded, Turn: model.TurnID(p + 1)})
 	}
-	want("three unshown", b, 2)
+	want("four unshown", b, 2)
 	if due := 30 + r.s.IdleAfter; b.Wake != due {
-		t.Fatalf("woken at %d, want when t0 has been idle long enough, %d", b.Wake, due)
+		t.Fatalf("woken at %d, want when t1 has been idle long enough, %d", b.Wake, due)
 	}
-	want("pressure", r.step(model.Input{Kind: model.IPressure}), 0)
-	want("pressure", r.step(model.Input{Kind: model.IPressure}), 1)
-	want("pressure", r.step(model.Input{Kind: model.IPressure}), 3)
+	for _, p := range []model.ParticipantID{1, 0, 4, 3} {
+		want("pressure", r.step(model.Input{Kind: model.IPressure}), p)
+	}
 	want("pressure", r.step(model.Input{Kind: model.IPressure}))
 }
 
@@ -635,33 +635,6 @@ func TestForkGap(t *testing.T) {
 	}
 	if e = r.only(r.ev(e.Part, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt); e.Lo != 0 || e.Hi != 3 {
 		t.Fatalf("the fork's first message hands over turns %d to %d, want all three", e.Lo, e.Hi)
-	}
-}
-
-// Two of a chat's agents are cut at once, one in a turn and one with a message on its way in:
-// each check answers for its own.
-func TestTwoCuts(t *testing.T) {
-	r := newRig(t, 1)
-	caps := model.Caps{Resumable: true}
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.run(1, 1, caps)
-	r.ev(1, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
-	r.ev(0, model.Input{Ev: model.EvOpened, Effect: r.only(r.started(0, caps), model.EOpen).ID})
-	r.ev(1, model.Input{Ev: model.EvTurnStarted, Turn: 2})
-	r.step(model.Input{Kind: model.IRecovered})
-	probe := r.only(r.started(1, caps), model.EProbe)
-	if probe.Delivery != 0 {
-		t.Fatalf("p1's check asks about d%d, which went to p0", probe.Delivery)
-	}
-	r.ev(1, model.Input{Ev: model.EvProbed, Effect: probe.ID, Probe: model.ProbeNotTaken, Finished: true})
-	if st := r.s.Deliveries[2].State; st != model.DUncertain {
-		t.Fatalf("p1's check settled p0's message: state %d", st)
-	}
-	probe = r.only(r.started(0, caps), model.EProbe)
-	r.ev(0, model.Input{Ev: model.EvProbed, Effect: probe.ID, Probe: model.ProbeNotTaken})
-	if d := r.s.Deliveries[2]; probe.Delivery != 2 || d.State != model.DHeld || d.Held != model.HeldNotArrived {
-		t.Fatalf("checked d%d: %+v", probe.Delivery, d)
 	}
 }
 
@@ -841,7 +814,7 @@ func TestOpenFailedLate(t *testing.T) {
 	r.do(model.Input{Cmd: model.CImport, Project: model.NoProject, Text: "k"})
 	e = r.only(r.started(0, model.Caps{}), model.EOpen)
 	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.s.Procs[r.s.Parts[0].Slot].KillGen = 0 // as on a process it shares
+	r.s.Procs[r.s.Parts[0].Slot].State = model.PUp // as on a process it shares
 	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
 	if th := r.s.Threads[0]; th.Deleted || th.Hold != model.HoldFrozen {
 		t.Fatalf("a frozen import's failed open left %+v", th)
@@ -873,13 +846,13 @@ func TestDraftOpensOne(t *testing.T) {
 	}
 }
 
-// A call of a process that ended does nothing.
-func TestCallOfAnOlderProcess(t *testing.T) {
+// A call of a process that ended makes nothing.
+func TestOldCall(t *testing.T) {
 	r := newRig(t, 1)
 	r.run(0, 1, model.Caps{})
 	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
 	if len(r.s.Threads) != 1 {
-		t.Fatal("it made a thread")
+		t.Fatal("a call of an older process made a thread")
 	}
 }
 

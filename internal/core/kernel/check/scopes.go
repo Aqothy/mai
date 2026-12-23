@@ -15,11 +15,11 @@ func Scopes() []Config {
 	shapes := []Config{
 		{Name: "claude", Steer: true, Fork: true},
 		{Name: "codex", Shared: true, Steer: true, Fork: true},
-		{Name: "acp", Shared: true, NoHistory: true, NoResume: true},
+		{Name: "acp", Shared: true, NoResume: true},
 	}
 	var out []Config
 	for _, sh := range shapes {
-		sh.MaxPending, sh.NaturalEnd, sh.IdleAfter, sh.ContinueWithin = 1, true, 1, 1
+		sh.MaxPending, sh.NaturalEnd, sh.IdleAfter = 1, true, 1
 		add := func(c Config, name string, troubles ...int) {
 			c.Name += "/" + name
 			for _, b := range troubles {
@@ -31,21 +31,17 @@ func Scopes() []Config {
 			out = append(out, c)
 		}
 
-		// One thread, and any two troubles, a command its person gives at any moment among them:
-		// with its person answering what a trouble leaves to them, and one trouble without.
 		one := sh
 		one.Threads, one.Script = 1, []model.Input{send(0)}
-		for a := range budgets {
-			add(one, "one", a)
-			for b := range a + 1 {
-				add(one, "one", a, b, Persons)
-			}
-		}
 
-		// Situations one thread doesn't make by itself, each with any trouble.
+		// Situations one thread doesn't make by itself, each with any trouble: first, since the
+		// largest scopes are here, and a run is as long as the one that ends last.
 		tree := one // a subagent, with one of its own, under every ceiling
 		tree.Spawns = []SpawnCall{{0, 1}, {1, 2}}
 		tree.MaxDepth, tree.MaxRunning = 1, 1
+		if sh.Shared { // with a process each, a third agent has too many states to exhaust
+			tree.MaxDepth, tree.MaxRunning = 2, 2
+		}
 		chat := one // a chat between two agents
 		chat.Extra = []model.ThreadID{0}
 		chat.Script = []model.Input{send(0), {Cmd: model.CSend, Thread: 0, Part: 1, Delivery: newDelivery}}
@@ -56,22 +52,28 @@ func Scopes() []Config {
 		fork.Script = []model.Input{send(0), {Cmd: model.CFork, Thread: 1, Turn: 1, Delivery: newDelivery}}
 		imported := one // an import, then its first message
 		imported.Script = []model.Input{{Cmd: model.CImport, Thread: 1, Project: model.NoProject, Text: "k"}, send(1)}
-		// Another agent works in a fork, or an import, that hasn't opened.
-		forkChat, importChat := fork, imported
+		forkChat := fork // another agent works in a fork that hasn't opened
 		add2 := model.Input{Cmd: model.CPartAdd, Thread: 1}
 		speak := model.Input{Cmd: model.CSend, Thread: 1, Part: 2, Delivery: newDelivery}
 		forkChat.Script = []model.Input{send(0), {Cmd: model.CFork, Thread: 1, Turn: 1}, add2, speak, send(1)}
-		importChat.Script = []model.Input{imported.Script[0], add2, speak}
-		importChat.Spawns = []SpawnCall{{2, 1}}
 		draft := one // a draft, shown or not, then its first message
 		draft.Script = []model.Input{{Cmd: model.CCreate, Thread: 1, Project: model.NoProject}, send(1)}
 		draft.Budget[Views] = 1
 		for _, s := range []struct {
 			name string
 			cfg  Config
-		}{{"tree", tree}, {"chat", chat}, {"two", two}, {"fork", fork}, {"import", imported}, {"fork chat", forkChat}, {"import chat", importChat}, {"draft", draft}} {
+		}{{"tree", tree}, {"chat", chat}, {"two", two}, {"fork", fork}, {"import", imported}, {"fork chat", forkChat}, {"draft", draft}} {
 			for b := range budgets {
 				add(s.cfg, s.name, b, Persons)
+			}
+		}
+
+		// One thread, and any two troubles, a command its person gives at any moment among them:
+		// with its person answering what a trouble leaves to them, and one trouble without.
+		for a := range budgets {
+			add(one, "one", a)
+			for b := range a + 1 {
+				add(one, "one", a, b, Persons)
 			}
 		}
 	}
@@ -104,7 +106,8 @@ func Swarm(pick func(n int) int) Config {
 	if pick(2) == 0 {
 		c.WarmMax, c.MaxRunning = pick(3), pick(3)
 	}
-	c.IdleAfter, c.ContinueWithin = int64(1+pick(2)), int64(1+pick(2))
+	c.Mixed = pick(2) == 0
+	c.IdleAfter = int64(1 + pick(2))
 	if pick(2) == 0 {
 		c.Spawns = [][]SpawnCall{{{0, 1}, {0, 2}, {1, 3}}, {{0, 1}, {1, 2}, {1, 3}}}[pick(2)]
 		c.MaxDepth = pick(3)
@@ -115,7 +118,7 @@ func Swarm(pick func(n int) int) Config {
 var budgetNames = [budgets]string{Crashes: "crash", ProcDeaths: "death", Hangs: "hang", SelfTurns: "self turn",
 	Retries: "retry", Persons: "answer", Free: "command", ProcHangs: "process hang", Fails: "refusal", Faults: "fault",
 	Tasks: "task", Ticks: "tick", Pressures: "pressure", Outside: "outside turn", Views: "view", Items: "item",
-	Requests: "request", Configs: "setting", Titles: "title"}
+	Requests: "request", Configs: "setting", Titles: "title", Gone: "gone"}
 
 // send is a new message to thread t's first participant, in a config with no Extra ones.
 func send(t model.ThreadID) model.Input {

@@ -14,65 +14,62 @@ func (s *State) hold(t model.ThreadID, h model.Hold) {
 	}
 }
 
-// held reports whether t's queue waits: for its person (a hold), or for the one check of a
-// cut, whose answer decides whether maiD continues by itself.
-func (s *State) held(t model.ThreadID) bool {
-	return s.Threads[t].Hold != model.HoldNone || s.checking(t)
-}
-
-// stopped reports whether whatever runs in t is to end. A failed import's thread is deleted with
-// a hold that says why, not a Stop.
-func (s *State) stopped(t model.ThreadID) bool {
-	th := s.Threads[t]
-	return th.Hold >= model.HoldStopped || th.Deleted
-}
-
-// checking reports whether one of t's sessions has a cut turn whose check decides what's next.
-// A cut message holds the queue by itself, at its head.
-func (s *State) checking(t model.ThreadID) bool {
-	return slices.ContainsFunc(s.Threads[t].Parts, func(p model.ParticipantID) bool { return s.Parts[p].Cut == model.CutTurn })
-}
+// stopped reports whether whatever runs in t is to end.
+func (s *State) stopped(t model.ThreadID) bool { return s.Threads[t].Hold >= model.HoldStopped }
 
 // proceed is a person's go-ahead on t (a message, or sending one now): it clears its hold and
-// unarchives it. It replaces maiD's own Continue. A pending kill is the process's, so it still
-// happens.
+// unarchives it. A pending kill is the process's, so it still happens.
 func (s *State) proceed(t model.ThreadID) {
 	th := s.thread(t)
 	th.Hold, th.Archived, th.LastActive = model.HoldNone, false, s.Now
-	for _, d := range th.Queue {
-		if s.Deliveries[d].Kind == model.DContinue {
-			s.delivery(d).Replaced = true
-			s.cancel(t, d)
-		}
-	}
 	for _, p := range th.Parts {
 		s.part(p).Refused = false // a session to reopen before the message goes is asked again
 	}
-	s.settleOnly(t)
 }
 
-// settleOnly records that the person acted after a cut in t, so nothing is continued or held
-// for it. A message cut on its way in is still checked, so it is neither lost nor sent twice.
-func (s *State) settleOnly(t model.ThreadID) {
-	h := s.head(t)
-	for _, p := range s.Threads[t].Parts {
-		pt := s.part(p)
-		pt.AutoContinued, pt.Cut = false, model.CutNone
-		if s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p {
-			pt.Cut = model.CutCheckOnly
+// place returns where in t's queue a person's new message goes. A steer goes behind their earlier
+// steers and what is on its way in or about to start a turn, or first of all if it takes up work
+// that was cut; any other message goes behind all of theirs. An agent's answer goes last: a person
+// who changes course isn't kept waiting by it.
+func (s *State) place(t model.ThreadID, steer bool) int {
+	th := &s.Threads[t]
+	if steer && th.Hold == model.HoldCut {
+		return 0
+	}
+	i, idle := len(th.Queue), s.running(t) == 0
+	for ; i > 0; i-- {
+		d := s.Deliveries[th.Queue[i-1]]
+		if (d.Kind != model.DReply || d.Steer) && (!steer || d.Steer || d.State == model.DDispatching || idle && i == 1) {
+			break
 		}
 	}
+	return i
 }
 
-// enqueue adds d to t's queue: at the back, or, for a steer, at the front, behind a message
-// already on its way in or being checked.
-func (s *State) enqueue(t model.ThreadID, d model.DeliveryID, front bool) {
-	th := s.thread(t)
-	at := len(th.Queue)
-	if front {
-		at = s.taken(th.Queue)
+// next returns the message in t's queue that can go now, or 0: with no turn running only the
+// first, and otherwise the first that may join its agent's turn.
+func (s *State) next(t model.ThreadID) model.DeliveryID {
+	th := &s.Threads[t]
+	if th.Hold != model.HoldNone || th.Sending != 0 {
+		return 0
 	}
-	th.Queue = slices.Insert(slices.Clone(th.Queue), at, d)
+	idle := s.running(t) == 0
+	for _, id := range th.Queue {
+		d := s.Deliveries[id]
+		if s.takes(d.To) && (idle || (d.Steer || d.Kind == model.DReply) && s.steerable(d.To)) {
+			return id
+		}
+		if idle {
+			break
+		}
+	}
+	return 0
+}
+
+// enqueue adds d to t's queue at index at.
+func (s *State) enqueue(t model.ThreadID, d model.DeliveryID, at int) {
+	th := s.thread(t)
+	th.Queue = slices.Insert(slices.Clip(th.Queue), at, d)
 }
 
 func (s *State) unqueue(t model.ThreadID, d model.DeliveryID) {
@@ -80,20 +77,13 @@ func (s *State) unqueue(t model.ThreadID, d model.DeliveryID) {
 	th.Queue = slices.DeleteFunc(slices.Clone(th.Queue), func(x model.DeliveryID) bool { return x == d })
 }
 
-// taken counts the messages at q's front that have left it for their agent: at most one.
-func (s *State) taken(q []model.DeliveryID) int {
-	if len(q) > 0 && s.Deliveries[q[0]].State != model.DQueued {
-		return 1
-	}
-	return 0
-}
-
-// settle takes the message at t's head, which was on its way in, out of the queue.
+// settle takes the message on its way in to t out of the queue.
 func (s *State) settle(t model.ThreadID, st model.DState, why model.HeldWhy) {
-	th := s.thread(t)
-	d := s.delivery(th.Queue[0])
+	id := s.Threads[t].Sending
+	s.unqueue(t, id)
+	s.thread(t).Sending = 0
+	d := s.delivery(id)
 	d.State, d.Held = st, why
-	th.Queue = slices.Clone(th.Queue[1:])
 }
 
 func (s *State) root(t model.ThreadID) model.ThreadID {
@@ -122,11 +112,9 @@ func (s *State) procEffect(kind model.EKind, slot int) model.Effect {
 	return model.Effect{Kind: kind, Slot: slot, Gen: s.Procs[slot].Gen, Part: model.NoPart, Thread: model.NoThread}
 }
 
-// ready reports whether p's process takes anything: it is up, and neither a Force stop nor a
-// polite shutdown is ending it. Everything sent to a session asks this first.
+// ready reports whether p's process takes anything: it is up, and nothing is ending it. Everything sent to a session asks this first.
 func (s *State) ready(p model.ParticipantID) bool {
-	pr := s.Procs[s.slot(p)]
-	return pr.State == model.PUp && pr.KillGen != pr.Gen && pr.StopGen != pr.Gen
+	return s.Procs[s.slot(p)].State == model.PUp
 }
 
 // reachable reports whether p's session takes anything: it is open, not on its way out.
@@ -170,14 +158,6 @@ func (s *State) takeInflight(id model.EffectID) model.Effect {
 
 func (s *State) dropInflight(match func(model.Effect) bool) {
 	s.Inflight = slices.DeleteFunc(slices.Clone(s.Inflight), match)
-}
-
-// head is t's next message, or 0, whose state is none a message has.
-func (s *State) head(t model.ThreadID) model.DeliveryID {
-	if q := s.Threads[t].Queue; len(q) > 0 {
-		return q[0]
-	}
-	return 0
 }
 
 // running returns a turn running in t, if any.

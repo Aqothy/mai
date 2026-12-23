@@ -68,8 +68,7 @@ func (e *Enc) Input(in Input) {
 	e.U(uint8(in.Ev))
 	e.I(int(in.Effect))
 	e.I(int(in.Turn))
-	e.U(uint8(in.Probe))
-	e.Bool(in.Finished)
+	e.Bool(in.New)
 	e.Bool(in.Stale)
 	e.I(in.Key)
 	e.Bool(in.Open)
@@ -141,6 +140,7 @@ func (e *Enc) Thread(th Thread) {
 	for _, d := range th.Queue {
 		e.I(int(d))
 	}
+	e.I(int(th.Sending))
 	e.I(len(th.Children))
 	for _, c := range th.Children {
 		e.I(int(c))
@@ -172,9 +172,6 @@ func (e *Enc) Part(p Participant) {
 	e.I(p.Tasks)
 	e.Bool(p.Stale)
 	e.Bool(p.Refused)
-	e.U(uint8(p.Cut))
-	e.I64(p.CutAt)
-	e.Bool(p.AutoContinued)
 	e.Settings(p.Settings)
 	e.Settings(p.Pending)
 	e.Bool(p.PendingTitle)
@@ -189,7 +186,6 @@ func (e *Enc) Delivery(d Delivery) {
 	e.U(uint8(d.Held))
 	e.Bool(d.Steer)
 	e.Bool(d.Stopping)
-	e.Bool(d.Replaced)
 	e.I(d.Resends)
 	e.I(int(d.Turn))
 	e.U(uint8(d.Kind))
@@ -206,6 +202,7 @@ func (e *Enc) Turn(t Turn) {
 	e.Bool(t.Running)
 	e.Bool(t.Stopping)
 	e.Bool(t.Interrupted)
+	e.Bool(t.NoSteer)
 	e.I(t.Seen)
 	e.Rev(t.Rev)
 }
@@ -219,8 +216,6 @@ func (e *Enc) Proc(p Proc) {
 	}
 	e.U(uint8(p.State))
 	e.I(int(p.Gen))
-	e.I(int(p.KillGen))
-	e.I(int(p.StopGen))
 	e.Caps(p.Caps)
 	e.Rev(p.Rev)
 }
@@ -254,7 +249,6 @@ func (e *Enc) Instance(in Instance) {
 func (e *Enc) Caps(c Caps) {
 	e.Bool(c.Steer)
 	e.Bool(c.Resumable)
-	e.Bool(c.NoHistory)
 	e.Bool(c.StopTask)
 	e.Bool(c.Fork)
 }

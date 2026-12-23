@@ -27,7 +27,10 @@ func (s *State) command(in model.Input, b *model.Batch, refuse bool) {
 		if !refuse {
 			r.Result = s.apply(in, b)
 		}
-		s.recordClientResult(in.Client, in.Seq, r.Result)
+		c.Results = append(c.Results, model.ClientResult{Seq: in.Seq, Result: r.Result})
+		if len(c.Results) > model.ClientResultWindow {
+			c.Results = c.Results[1:] // not moved down in place: the step's undo has the old slice
+		}
 	}
 	b.Replies = append(b.Replies, r)
 }
@@ -64,8 +67,7 @@ func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 		}
 	}
 	switch {
-	case !ok || !inRange(s.Threads, t) || !s.Threads[t].Exists ||
-		s.Threads[t].Deleted && in.Cmd != model.CStop: // an agent that ignores its interrupt outlives a delete until a Force stop
+	case !ok || !inRange(s.Threads, t) || !s.Threads[t].Exists || s.Threads[t].Deleted:
 		return model.RInvalid
 	case s.Threads[t].Hold == model.HoldFrozen && in.Cmd != model.CRebuild && in.Cmd != model.CDelete:
 		return model.RFrozen
@@ -81,16 +83,11 @@ func (s *State) threadOf(p model.ParticipantID) (model.ThreadID, bool) {
 	return s.Parts[p].Thread, true
 }
 
-func (s *State) recordClientResult(client, seq int, res model.Result) {
-	c := s.client(client)
-	c.Results = append(c.Results, model.ClientResult{Seq: seq, Result: res})
-	if len(c.Results) > model.ClientResultWindow {
-		c.Results = c.Results[1:] // not moved down in place: the step's undo has the old slice
-	}
-}
-
 func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) model.Result {
 	th := s.thread(t)
+	if (in.Cmd == model.CPartAdd || in.Cmd == model.CSpawn) && th.Origin.Kind == model.OriginImport && s.opening(th.Parts[0]) {
+		return model.RInvalid // an import that fails leaves nothing, so nothing else may start in it
+	}
 	switch in.Cmd {
 	case model.CSend:
 		return s.send(t, in.Part, in.Delivery, in.Steer)
@@ -100,7 +97,9 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			stopped = s.subtree(t)
 		}
 		for _, u := range stopped {
-			s.stop(u, in.Force)
+			if !s.Threads[u].Deleted { // nobody sees one, so a Force stop doesn't end its process either
+				s.stop(u, in.Force)
+			}
 		}
 	case model.CSendNow:
 		d := s.delivery(in.Delivery)
@@ -115,10 +114,8 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		default:
 			return model.RInvalid
 		}
-		if d.Steer = true; d.Kind == model.DContinue {
-			d.Kind, d.Replaced = model.DPerson, false // they continue it themselves
-		}
-		s.enqueue(t, in.Delivery, true)
+		d.Steer = true
+		s.enqueue(t, in.Delivery, 0)
 		s.proceed(t)
 	case model.CCancel:
 		if !s.cancel(t, in.Delivery) {
@@ -128,10 +125,8 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if s.Deliveries[in.Delivery].State != model.DQueued {
 			return model.RInvalid
 		}
-		// Messages on their way in or being checked stay ahead of it.
-		q := slices.DeleteFunc(slices.Clone(th.Queue), func(x model.DeliveryID) bool { return x == in.Delivery })
-		lo := s.taken(q)
-		th.Queue = slices.Insert(q, lo+min(max(in.Index, 0), len(q)-lo), in.Delivery)
+		s.unqueue(t, in.Delivery)
+		th.Queue = slices.Insert(th.Queue, min(max(in.Index, 0), len(th.Queue)), in.Delivery)
 	case model.CUpdate:
 		if in.Fields&model.FieldTitle != 0 {
 			th.Title = in.Text
@@ -191,11 +186,11 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			return model.RInvalid
 		}
 		// The daemon re-imports the thread from the agent's own history: a session it has is
-		// reopened once its interrupted turn has ended.
+		// reopened once its interrupted turn has ended, if its agent can.
 		th.Hold = model.HoldNone
 		for _, p := range th.Parts {
 			if s.Parts[p].Session != model.SNone {
-				s.part(p).Stale, s.part(p).Refused = true, false
+				s.part(p).Stale, s.part(p).Refused = s.caps(p).Resumable, false
 			}
 		}
 	}
@@ -208,7 +203,7 @@ func (s *State) send(t model.ThreadID, p model.ParticipantID, id model.DeliveryI
 		return model.RInvalid
 	}
 	s.newDelivery(id, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer})
-	s.enqueue(t, id, steer)
+	s.enqueue(t, id, s.place(t, steer))
 	s.proceed(t)
 	return model.ROK
 }
@@ -231,8 +226,7 @@ func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 	return true
 }
 
-// unused reports whether a new thread may take ID t: no thread ever had it. The daemon picks
-// IDs, and one it gave a call that hasn't been stepped yet may be below a later one's.
+// unused reports whether a new thread may take ID t: no thread ever had it.
 func (s *State) unused(t model.ThreadID) bool {
 	return t >= 0 && (!inRange(s.Threads, t) || !s.Threads[t].Exists)
 }
@@ -303,8 +297,8 @@ func (s *State) inUse(p model.Participant) bool {
 }
 
 // delete tombstones root and every thread under it: what runs in them is stopped, their
-// messages are canceled except one on its way in or being checked, and their sessions are
-// released once quiet. Their parents get no reply.
+// messages are canceled except one on its way in, and their sessions are released
+// once quiet, or end with a process no other chat uses. Their parents get no reply.
 func (s *State) delete(root model.ThreadID) {
 	for _, t := range s.subtree(root) {
 		th := s.thread(t)
@@ -320,15 +314,14 @@ func (s *State) delete(root model.ThreadID) {
 	}
 }
 
-// removePart takes p out of t once it has no turn running, no pending cut check, fork or
-// import, and no message on its way in. Its session is released once quiet, and messages to it
-// are canceled, except a child's answer, which goes to the thread's next agent.
+// removePart takes p out of t once it has no turn running, no pending fork or import, and no
+// message on its way in. Its session is released once quiet, and messages to it are canceled,
+// except a child's answer, which goes to the thread's next agent.
 func (s *State) removePart(t model.ThreadID, p model.ParticipantID) model.Result {
 	pt, th := s.part(p), s.thread(t)
 	next := slices.IndexFunc(th.Parts, func(q model.ParticipantID) bool { return q != p && !s.Parts[q].Removed })
-	if h := s.head(t); next < 0 || // a thread keeps one agent; delete it instead
-		pt.Running != 0 || pt.Cut != model.CutNone || s.opening(p) ||
-		h != 0 && s.Deliveries[h].To == p && s.Deliveries[h].State != model.DQueued {
+	if next < 0 || // a thread keeps one agent; delete it instead
+		pt.Running != 0 || s.opening(p) || th.Sending != 0 && s.Deliveries[th.Sending].To == p {
 		return model.RInvalid
 	}
 	pt.Removed, pt.PendingTitle = true, false

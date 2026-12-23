@@ -226,15 +226,13 @@ func sameClient(a, b *model.Client) bool {
 
 func sameProc(a, b *model.Proc) bool {
 	return a.Instance == b.Instance && a.Project == b.Project && len(a.Parts) == len(b.Parts) &&
-		a.State == b.State && a.Gen == b.Gen && a.KillGen == b.KillGen && a.StopGen == b.StopGen &&
-		a.Caps == b.Caps && a.Rev == b.Rev
+		a.State == b.State && a.Gen == b.Gen && a.Caps == b.Caps && a.Rev == b.Rev
 }
 
 func samePart(a, b *model.Participant) bool {
 	return a.Thread == b.Thread && a.Instance == b.Instance && a.Slot == b.Slot && a.Removed == b.Removed &&
 		a.Session == b.Session && a.Running == b.Running && a.Seen == b.Seen && a.Lost == b.Lost &&
 		a.Tasks == b.Tasks && a.Stale == b.Stale && a.Refused == b.Refused &&
-		a.Cut == b.Cut && a.CutAt == b.CutAt && a.AutoContinued == b.AutoContinued &&
 		a.PendingTitle == b.PendingTitle && a.SessionTitle == b.SessionTitle && a.Rev == b.Rev &&
 		slices.Equal(a.Settings, b.Settings) && slices.Equal(a.Pending, b.Pending)
 }
@@ -244,7 +242,7 @@ func samePart(a, b *model.Participant) bool {
 func sameThread(a, b *model.Thread) bool {
 	return a.Exists == b.Exists && a.Deleted == b.Deleted && a.Draft == b.Draft && a.Title == b.Title &&
 		a.Pinned == b.Pinned && a.Project == b.Project && len(a.Parts) == len(b.Parts) && a.Address == b.Address &&
-		slices.Equal(a.Queue, b.Queue) && a.Hold == b.Hold && a.Parent == b.Parent &&
+		slices.Equal(a.Queue, b.Queue) && a.Sending == b.Sending && a.Hold == b.Hold && a.Parent == b.Parent &&
 		len(a.Children) == len(b.Children) && a.By == b.By && a.Owes == b.Owes &&
 		a.Open == b.Open && a.LastActive == b.LastActive && a.Archived == b.Archived &&
 		len(a.Log) == len(b.Log) && a.Origin == b.Origin && a.Rev == b.Rev

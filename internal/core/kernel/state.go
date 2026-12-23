@@ -29,9 +29,6 @@ type State struct {
 	NextEffect model.EffectID
 	IdleAfter  int64 // release an unwatched idle session after this many ticks/ms
 	WarmMax    int   // quiet sessions no client shows kept open at most; 0 = no bound
-	// ContinueWithin: a cut older than this many ticks/ms isn't continued by itself (Claude's
-	// app uses 24 hours).
-	ContinueWithin int64
 	// What an agent may spawn, 0 = no limit: how many levels below its tree's root, and while how
 	// many agents in the tree still owe an answer.
 	MaxDepth, MaxRunning int

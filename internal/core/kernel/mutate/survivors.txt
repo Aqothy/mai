@@ -32,6 +32,7 @@ index.go onSlot: true for `s.dirty.all || len(ps) <= 1`
 index.go onSlot: false for `len(ps) <= 1`
 index.go onSlot: `<` for `len(ps) <= 1`
 rules.go trimWarm: `<` for `count <= s.WarmMax`
+rules.go abandoned: true for `starting`
 step.go step: true for `!content(in)`
 step.go step: without `s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)`
 step.go content: true for `in.Kind == model.IEvent`
@@ -63,12 +64,6 @@ step.go step: true for `s.Procs[slot].State != model.PDown`
 step.go step: true for `s.Threads[t].Open`
 step.go step: true for `s.Parts[p].Refused`
 	The guard saves writing a row that already says so, or going through a process nothing runs on.
-
-step.go stopWork: true for `s.Deliveries[h].State == model.DDispatching`
-	The mark is cleared when a message is sent, and means nothing before.
-
-step.go stopping: true for `h.State == model.DDispatching`
-	A message back in the queue may keep the mark until it is sent again. Only a call made outside any turn could meet it.
 
 undo.go item: true for `!slices.Contains(u.items.ids, int(i))`
 	No step writes an item twice today. If one does, its undo needs the first pre-image.

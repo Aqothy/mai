@@ -123,7 +123,7 @@ func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 	upsert := false
 	if in.Kind == model.IEvent && in.Ev == model.EvItem {
 		pr, th := before.Procs[in.Slot], after.Threads[after.Parts[in.Part].Thread]
-		upsert = in.Gen == pr.Gen && pr.State == model.PUp && (in.ItemKind == model.ItemTask || th.Hold != model.HoldFrozen)
+		upsert = in.Gen == pr.Gen && pr.State >= model.PUp && (in.ItemKind == model.ItemTask || th.Hold != model.HoldFrozen)
 		if upsert {
 			ids = append(ids, in.Item)
 		}

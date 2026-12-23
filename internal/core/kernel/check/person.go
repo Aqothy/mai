@@ -24,27 +24,23 @@ type person struct {
 }
 
 type threadP struct {
-	Stop   bool // the person's Stop applies, until they next act on the thread
-	Frozen bool // a step that touched it failed its self-checks
+	Stop    bool // the person's Stop applies, until they next act on the thread
+	Frozen  bool // a step that touched it failed its self-checks
+	Deleted bool // by its person, or an import that failed
 	// MustWait: since the person last acted on the thread, something happened that only they
-	// can decide: a message didn't arrive or may not have, a cut couldn't be checked or its
-	// check was cut, or work maiD had already continued was cut again.
+	// can decide: a process ended under a turn or a message on its way in, or the agent refused
+	// a message.
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool
 }
 
 type partP struct {
-	AutoPending bool // maiD continued its work by itself, and no turn has ended since nor has the person acted
-	// CutWork: a cut left its work unfinished, by the agent's own record, since the person last
-	// acted on the thread, and the person neither stopped nor ended it.
-	CutWork bool
-	Opening bool         // its fork or import, which the provider can do, is to open its session
-	CutAt   int64        // its latest cut, or, by a restart, the thread's last activity before
-	Waived  model.TurnID // a cut turn the person left unfinished by acting on its thread
-	Named   bool         // its agent is to have the thread's name, which a person chose after its own
-	Untold  bool         // its agent refused that name
-	Heard   string       // the name its session last reported, or was given
+	Key     int    // which of the empty sessions made for it maiD has on record
+	Opening bool   // its fork or import, which the provider can do, is to open its session
+	Named   bool   // its agent is to have the thread's name, which a person chose after its own
+	Untold  bool   // its agent refused that name
+	Heard   string // the name its session last reported, or was given
 	Want    [len(settingIDs)]want
 }
 
@@ -57,12 +53,20 @@ type want struct {
 }
 
 type deliveryP struct {
+	Steer    bool // its person sent it as a steer, or sent it now
+	Now      bool // it went before all that waited: sent now, moved there, or a steer after a cut
+	Top      bool // it still does: no steer came since, nor did another go before all
 	Held     bool // queued when its person pressed Stop: only send now sends it
 	Stopped  bool // on its way in when its person pressed Stop: the turn it starts must end
 	Canceled bool // by its person
+	// After is a message this one, a steer, goes behind: when it came, that one was on its way in
+	// or about to start a turn.
+	After model.DeliveryID
+	Leads bool // a steer went behind it that way
 }
 
 type turnP struct {
+	NoSteer     bool // its agent refused a steer
 	Stopped     bool // a Stop applies to it
 	Interrupted bool // its interrupt went out
 }
@@ -123,14 +127,12 @@ func choices(c *Config, n *Node) []*model.Input {
 	s := &n.D.State
 	out := make([]*model.Input, 0, 64)
 	add := func(in model.Input) { out = append(out, &in) }
+	inst := c.instance(len(s.Parts))
 	value := func(prefix string) string { return fmt.Sprintf("%s%d", prefix, n.NextValue+1) }
 	newThread := model.ThreadID(len(s.Threads))
-	room := len(s.Threads) < c.Threads+len(c.Setup)+2
+	room := len(s.Threads) < c.Threads+2
 	for t, th := range s.Threads {
 		t := model.ThreadID(t)
-		if th.Deleted {
-			add(model.Input{Cmd: model.CStop, Thread: t, Force: true})
-		}
 		if !th.Exists || th.Deleted {
 			continue
 		}
@@ -158,11 +160,11 @@ func choices(c *Config, n *Node) []*model.Input {
 				add(model.Input{Cmd: model.CHandoff, Thread: t, Part: p})
 			}
 			if room {
-				add(model.Input{Cmd: model.CSpawn, Part: p, Thread: newThread})
+				add(model.Input{Cmd: model.CSpawn, Part: p, Thread: newThread, Instance: inst})
 			}
 		}
 		if len(th.Parts) < 2 {
-			add(model.Input{Cmd: model.CPartAdd, Thread: t})
+			add(model.Input{Cmd: model.CPartAdd, Thread: t, Instance: inst})
 		}
 		for _, tree := range []bool{false, true}[:1+min(1, len(th.Children))] {
 			add(model.Input{Cmd: model.CStop, Thread: t, Tree: tree})
@@ -172,7 +174,7 @@ func choices(c *Config, n *Node) []*model.Input {
 		add(model.Input{Cmd: model.CUpdate, Thread: t, Fields: model.FieldArchive | model.FieldPin, Archive: !th.Archived, Pin: !th.Archived})
 		add(model.Input{Cmd: model.CDelete, Thread: t})
 		if room && len(th.Log) > 0 {
-			fork := model.Input{Cmd: model.CFork, Thread: newThread, Turn: th.Log[len(th.Log)-1], Text: value("n")}
+			fork := model.Input{Cmd: model.CFork, Thread: newThread, Turn: th.Log[len(th.Log)-1], Instance: inst, Text: value("n")}
 			add(fork)
 			fork.Delivery = newDelivery
 			add(fork)
@@ -198,12 +200,12 @@ func choices(c *Config, n *Node) []*model.Input {
 		}
 	}
 	if room {
-		create := model.Input{Cmd: model.CCreate, Thread: newThread, Project: model.NoProject}
+		create := model.Input{Cmd: model.CCreate, Thread: newThread, Instance: inst, Project: model.NoProject}
 		add(create)
 		create.Text = value("n")
 		create.Delivery, create.Settings = newDelivery, []model.Setting{{ID: settingIDs[0], Value: value("c")}}
 		add(create)
-		add(model.Input{Cmd: model.CImport, Thread: newThread, Project: model.NoProject, Text: "k"})
+		add(model.Input{Cmd: model.CImport, Thread: newThread, Instance: inst, Project: model.NoProject, Text: "k"})
 	}
 	for p, pr := range s.Projects {
 		if pr.Exists {
@@ -227,14 +229,15 @@ func choices(c *Config, n *Node) []*model.Input {
 			add(model.Input{Cmd: model.CInstanceRemove, Instance: model.InstanceID(i)})
 		}
 	}
-	if !hasInstance(s, 1) {
-		add(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstanceFolder})
+	if i := c.instance(1) + 1; !hasInstance(s, i) {
+		add(model.Input{Cmd: model.CInstanceAdd, Instance: i, Scope: model.ScopeInstanceFolder})
 	}
 	return out
 }
 
 // answers are what the person does about what waits for them: they send a held message now,
-// answer a request, or continue a thread that waits, by a message of their own.
+// answer a request, continue a thread that waits, by a message of their own, or Force stop or
+// delete one whose agent ignored their Stop.
 func answers(n *Node) []*model.Input {
 	var out []*model.Input
 	s := n.D
@@ -265,32 +268,68 @@ func answers(n *Node) []*model.Input {
 			}
 			out = append(out, &model.Input{Cmd: model.CSend, Thread: model.ThreadID(t), Part: to, Delivery: newDelivery, Steer: true})
 		}
+		if hung(n, model.ThreadID(t)) {
+			out = append(out, &model.Input{Cmd: model.CStop, Thread: model.ThreadID(t), Force: true},
+				&model.Input{Cmd: model.CDelete, Thread: model.ThreadID(t)})
+		}
 	}
 	return out
 }
 
-// proceed records a person's go-ahead on t, by a message or by sending one now: what waited
-// for them goes on, and a cut turn is theirs to leave unfinished, so it replaces a Continue the
-// agent hasn't taken.
-func (n *Node) proceed(old *kstate, t model.ThreadID) {
-	pk := n.PK
-	for _, d := range old.Threads[t].Queue {
-		if n.K.Deliveries[d].Kind == model.DContinue && old.Deliveries[d].State <= model.DDispatching {
-			pk.Deliveries[d].Canceled = true
-		}
+// sent records the message a person sent with in, to a thread that was there.
+func (n *Node) sent(old *kstate, in model.Input) {
+	t := n.K.Parts[in.Part].Thread
+	th, tk, d := old.Threads[t], n.PK.Threads[t], &n.PK.Deliveries[in.Delivery]
+	if !in.Steer {
+		return
 	}
-	pk.Threads[t] = threadP{Frozen: pk.Threads[t].Frozen}
-	for _, p := range n.K.Threads[t].Parts {
-		pk.Parts[p].AutoPending, pk.Parts[p].CutWork = false, false
-		n.waive(p)
+	n.first(t, in.Delivery)
+	cut := tk.MustWait && !tk.Stop
+	d.Steer, d.Now, d.Top = true, cut, cut
+	works := slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return old.Parts[p].Running != 0 })
+	switch {
+	case cut:
+	case th.Sending != 0:
+		d.After = th.Sending
+	case !works && len(th.Queue) > 0 && (old.Deliveries[th.Queue[0]].Kind != model.DReply || n.PK.Deliveries[th.Queue[0]].Steer):
+		d.After = th.Queue[0]
+	}
+	if d.After != 0 {
+		n.PK.Deliveries[d.After].Leads = true
 	}
 }
 
-// waive records that the person leaves p's cut turn unfinished, if it has one.
-func (n *Node) waive(p model.ParticipantID) {
-	if w := n.Parts[p]; w.Rec.Turn != 0 && !w.Rec.Done && w.Turn == 0 {
-		n.PK.Parts[p].Waived = w.Rec.Turn
+// first records that d went before all that waited in t.
+func (n *Node) first(t model.ThreadID, d model.DeliveryID) {
+	for _, x := range n.K.Threads[t].Queue {
+		n.PK.Deliveries[x].Top = false
 	}
+	pk := &n.PK.Deliveries[d]
+	pk.Now, pk.Top, pk.After = true, true, 0
+}
+
+// overtaken returns a message still waiting in e's thread that was to go before the one e sends,
+// or 0: a steer, unless e's led one; one its person sent earlier, unless only e's is a steer; and any
+// of theirs before an agent's answer. One that joins a turn passes those that can't.
+func (n *Node) overtaken(e model.Effect) model.DeliveryID {
+	s, pk := n.K, n.PK.Deliveries
+	d := pk[e.Delivery]
+	// report is an agent's answer that its person hasn't sent themselves.
+	report := func(x model.DeliveryID) bool { return s.Deliveries[x].Kind == model.DReply && !pk[x].Steer }
+	for _, x := range s.Threads[e.Thread].Queue {
+		o := pk[x]
+		switch {
+		case x == e.Delivery, report(x), d.Now && !o.Top, e.Steer && (!o.Steer || s.Deliveries[x].To != e.Part):
+		case report(e.Delivery), o.Top, x == d.After, !d.Steer && (o.Steer && !d.Leads || x < e.Delivery), d.Steer && o.Steer && x < e.Delivery:
+			return x
+		}
+	}
+	return 0
+}
+
+// proceed records a person's go-ahead on t, by a message or by sending one now.
+func (n *Node) proceed(t model.ThreadID) {
+	n.PK.Threads[t] = threadP{Frozen: n.PK.Threads[t].Frozen}
 }
 
 // stopped records that t's work must end: what runs in it, and what is on its way in. A Stop
@@ -300,16 +339,14 @@ func (n *Node) stopped(old *kstate, t model.ThreadID, hold bool) {
 		return
 	}
 	for _, d := range old.Threads[t].Queue {
-		switch dl := old.Deliveries[d]; {
-		case dl.State != model.DQueued:
+		switch {
+		case d == old.Threads[t].Sending:
 			n.PK.Deliveries[d].Stopped = true
-		case hold && dl.Kind != model.DReply:
+		case hold && old.Deliveries[d].Kind != model.DReply:
 			n.PK.Deliveries[d].Held = true
 		}
 	}
 	for _, p := range old.Threads[t].Parts {
-		n.PK.Parts[p].CutWork = false
-		n.waive(p)
 		if r := old.Parts[p].Running; r != 0 {
 			n.PK.Turns[r].Stopped = true
 		}
@@ -324,10 +361,10 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.
 		if t := model.ThreadID(t); n.K.Threads[t].Hold == model.HoldFrozen && old.Threads[t].Hold != model.HoldFrozen {
 			n.stopped(old, t, false)
 			tk := &pk.Threads[t]
-			*tk = threadP{Frozen: true, Stop: tk.Stop, Archived: tk.Archived}
+			*tk = threadP{Frozen: true, Stop: tk.Stop, Archived: tk.Archived, Deleted: tk.Deleted}
 		}
 	}
-	n.noteCuts(c, old, in)
+	n.noteCuts(old, in)
 	switch in.Kind {
 	case model.ICommand:
 		if r := b.Replies[0]; !r.Replay && r.Result != model.ROutOfOrder {
@@ -339,14 +376,14 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.
 			}
 		}
 	case model.IEvent:
-		if p := old.Procs[in.Slot]; in.Gen == p.Gen && p.State == model.PUp {
+		if n.taken(&old.State, in) {
 			if in.Ev == model.EvAppend && old.Items[in.Item] == nil && c.Budget[Faults] == 0 {
 				return fmt.Errorf("text for item %d, which maiD forgot", in.Item)
 			}
 			n.noteEvent(old, in)
 		}
 	}
-	if err := n.noteNew(c, old); err != nil {
+	if err := n.noteNew(c, old, in); err != nil {
 		return err
 	}
 	for p := range pk.Parts {
@@ -369,23 +406,20 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 	pk := n.PK
 	switch in.Cmd {
 	case model.CSend:
-		n.proceed(old, n.K.Parts[in.Part].Thread)
+		n.sent(old, in)
+		n.proceed(n.K.Parts[in.Part].Thread)
 	case model.CSendNow:
-		n.proceed(old, n.K.Deliveries[in.Delivery].Thread)
-		pk.Deliveries[in.Delivery] = deliveryP{}
+		n.proceed(n.K.Deliveries[in.Delivery].Thread)
+		pk.Deliveries[in.Delivery] = deliveryP{Steer: true}
+		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
+	case model.CMove:
+		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
 	case model.CCancel:
 		pk.Deliveries[in.Delivery].Canceled = true
-		if d := old.Deliveries[in.Delivery]; d.Kind == model.DContinue {
-			n.waive(d.To)
-		}
-	case model.CPartRemove:
-		n.waive(in.Part)
 	case model.CRebuild:
-		n.checkAgain(old, in.Thread)
 		pk.Threads[in.Thread] = threadP{Archived: pk.Threads[in.Thread].Archived}
 		for _, p := range n.K.Threads[in.Thread].Parts {
-			pk.Parts[p].AutoPending = false
-			n.Parts[p].Told = n.Parts[p].Open // the open that brings back what the thread missed is still to come
+			n.Parts[p].Told = n.Parts[p].Open && !c.NoResume // the open that brings back what the thread missed is still to come
 		}
 	case model.CUpdate:
 		if in.Fields&model.FieldArchive != 0 {
@@ -435,23 +469,12 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 	}
 }
 
-// checkAgain allows a frozen thread's cut message another check once the person acts: the freeze
-// may have come between the first and its answer.
-func (n *Node) checkAgain(old *kstate, t model.ThreadID) {
-	if old.Threads[t].Hold == model.HoldFrozen {
-		for _, d := range old.Threads[t].Queue {
-			n.Deliveries[d].Probes = 0
-		}
-	}
-}
-
 func (n *Node) deleted(old *kstate, t model.ThreadID) {
 	if old.Threads[t].Deleted {
 		return
 	}
 	n.stopped(old, t, true)
-	n.checkAgain(old, t)
-	n.PK.Threads[t] = threadP{Stop: true, Archived: true}
+	n.PK.Threads[t] = threadP{Stop: true, Archived: true, Deleted: true}
 }
 
 func (n *Node) noteEvent(old *kstate, in model.Input) {
@@ -463,13 +486,16 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	}
 	has := n.K.Parts[p].Settings
 	switch in.Ev {
+	case model.EvOpened:
+		if in.New {
+			pk.Parts[p].Key = n.Parts[p].Key
+		}
 	case model.EvAccepted:
 		if d := n.K.Deliveries[in.Delivery]; d.Turn != in.Turn {
 			push(&n.Violations, fmt.Sprintf("d%d went into turn %d, not %d", in.Delivery, in.Turn, d.Turn))
 		}
-		if e.ID != 0 && !e.Steer {
-			at(&pk.Turns, in.Turn).Stopped = pk.Deliveries[in.Delivery].Stopped || pk.Threads[pt.Thread].Stop
-		}
+		tu := at(&pk.Turns, in.Turn)
+		tu.Stopped = tu.Stopped || pk.Deliveries[in.Delivery].Stopped || pk.Threads[pt.Thread].Stop
 	case model.EvDone:
 		if e.Kind == model.ETitle {
 			pk.Parts[p].Heard = e.Text
@@ -477,43 +503,33 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	case model.EvTurnStarted:
 		// What starts on a process being killed ends with it.
 		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Frozen ||
-			old.Procs[in.Slot].KillGen == in.Gen
+			old.Procs[in.Slot].State == model.PKilling
 	case model.EvRequest:
 		if r := n.K.Requests[in.Request]; r.Thread != pt.Thread || r.Part != p || r.Turn != in.Turn || r.Kind != in.ReqKind {
 			push(&n.Violations, fmt.Sprintf("request %d is recorded as %+v", in.Request, r))
-		}
-	case model.EvTurnEnded:
-		if pt.Running == in.Turn {
-			pk.Parts[p].AutoPending = false
 		}
 	case model.EvFailed:
 		switch {
 		case e.Kind == model.EOpen && e.Origin.Kind == model.OriginFork:
 			pk.Parts[p].Opening = false // the provider can't fork it, so a new session is maiD's to open
-		case e.Kind == model.EOpen && !pt.Removed && !pk.Threads[pt.Thread].Frozen && !old.Threads[pt.Thread].Deleted:
+		case e.Kind == model.EOpen && !pt.Removed && !pk.Threads[pt.Thread].Frozen && !old.Threads[pt.Thread].Deleted &&
+			(e.Origin.Kind == model.OriginImport && !pk.Threads[pt.Thread].Stop || n.awaited(old, p)):
 			pk.Threads[e.Thread].OpenFailed = true
 			if e.Origin.Kind == model.OriginImport { // an import that fails leaves nothing
 				n.deletedTree(old, e.Thread)
 			}
-		case e.Kind == model.EProbe:
-			n.undecided(old, p)
 		case e.Kind == model.ETitle && e.Text == th.Title:
 			pk.Parts[p].Untold = true
-		}
-	case model.EvProbed:
-		if in.Finished && in.Probe != model.ProbeUnknown {
-			pk.Parts[p].AutoPending = false
-		}
-		if c := pt.Cut; pk.Parts[p].CutWork && pk.Threads[pt.Thread].Archived && (c == model.CutTurn || c == model.CutMessage) {
-			pk.Threads[pt.Thread].MustWait = true // it isn't continued while archived
 		}
 	case model.EvRejected:
 		if e.ID != 0 {
 			d := &pk.Deliveries[e.Delivery]
+			if e.Steer {
+				pk.Turns[e.Turn].NoSteer = true
+			}
 			switch {
 			case d.Stopped:
 				d.Held = d.Held || old.Deliveries[e.Delivery].Kind != model.DReply
-			case d.Canceled:
 			case !e.Steer && !in.Stale && pt.Running == 0:
 				pk.Threads[e.Thread].MustWait = true // the provider refused it: sent again, it would again
 			}
@@ -567,116 +583,66 @@ func (n *Node) deletedTree(old *kstate, t model.ThreadID) {
 	n.PK.Threads[t].OpenFailed = true
 }
 
-// undecided records that p's one check gave no answer: its person decides, unless they acted
-// since the cut.
-func (n *Node) undecided(old *kstate, p model.ParticipantID) {
-	if c := old.Parts[p].Cut; c == model.CutTurn || c == model.CutMessage {
-		n.PK.Threads[old.Parts[p].Thread].MustWait = true
+// noteCuts records what a process's end left for the person to decide: the work it cut that
+// they hadn't stopped, or an agent that ended by itself with nothing running, while something
+// waited for it.
+func (n *Node) noteCuts(old *kstate, in model.Input) {
+	lost := func(slot int) bool {
+		if in.Kind == model.IRecovered {
+			return true
+		}
+		return in.Kind == model.IProcExited && in.Slot == slot && in.Gen == old.Procs[slot].Gen
 	}
-}
-
-// noteCuts records, from the world's truth and the state before the kernel took a process's
-// end, what was cut and what only the person can decide now.
-func (n *Node) noteCuts(c *Config, old *kstate, in model.Input) {
-	var lost []int
-	switch {
-	case in.Kind == model.IProcExited && in.Gen == old.Procs[in.Slot].Gen:
-		lost = []int{in.Slot}
-	case in.Kind == model.IRecovered:
-		for slot := range old.Procs {
-			if old.Procs[slot].State != model.PDown {
-				lost = append(lost, slot)
-			}
+	worked := func(p model.ParticipantID) (works, cut bool) {
+		pt := old.Parts[p]
+		if r := pt.Running; r != 0 {
+			works, cut = true, !n.PK.Turns[r].Stopped && !pt.Removed
+		}
+		if d := old.Threads[pt.Thread].Sending; d != 0 && old.Deliveries[d].To == p {
+			works, cut = true, cut || !n.PK.Deliveries[d].Stopped
+		}
+		return works, cut
+	}
+	for p, pt := range old.Parts {
+		tk := &n.PK.Threads[pt.Thread]
+		if _, cut := worked(model.ParticipantID(p)); lost(pt.Slot) && cut && !tk.Frozen && !old.Threads[pt.Thread].Deleted {
+			tk.MustWait = true
 		}
 	}
-	for _, slot := range lost {
-		proc := old.Procs[slot]
-		died := in.Kind == model.IProcExited && proc.KillGen != proc.Gen && proc.StopGen != proc.Gen
-		for p := range model.ParticipantID(len(old.Parts)) {
-			pt := old.Parts[p]
-			t, pk := pt.Thread, &n.PK.Parts[p]
-			th, tk := old.Threads[t], &n.PK.Threads[t]
-			if pt.Slot != slot {
-				continue
-			}
-			// Whether a session was opening, or the process starting for one.
-			var head model.Delivery
-			if len(th.Queue) > 0 {
-				head = old.Deliveries[th.Queue[0]]
-			}
-			importing := pk.Opening && th.Origin.Kind == model.OriginImport && !th.Deleted && (!tk.Stop || pt.Session == model.SOpening)
-			opening := pt.Session == model.SOpening || proc.State == model.PStarting && (importing ||
-				th.Hold == model.HoldNone && !checking(&old.State, t) && (head.State == model.DQueued && head.To == p ||
-					len(th.Queue) == 0 && th.Draft && th.Open && !th.Archived && th.Address == p))
-			if died && opening && !pt.Removed && !tk.Frozen && !th.Deleted {
-				tk.OpenFailed = true
-				if importing {
-					n.deletedTree(old, t)
-				}
-			}
-			if tk.Stop || tk.Frozen || pt.Removed {
-				continue
-			}
-			if died && pt.Session == model.SLive && n.idleWork(old, slot, p) {
-				// One that dies whenever it is idle isn't started forever.
-				tk.OpenFailed, pk.AutoPending = tk.OpenFailed || pk.AutoPending, true
-			}
-			// The world's truth: whether the agent's record has the message on its way in, and
-			// whether its last turn is unfinished. What the person stopped isn't cut.
-			var d model.DeliveryID
-			if head.To == p && head.State == model.DDispatching && !n.PK.Deliveries[th.Queue[0]].Stopped {
-				d = th.Queue[0]
-			}
-			running := pt.Running != 0 && !n.PK.Turns[pt.Running].Stopped
-			untaken := d != 0 && n.Deliveries[d].Taken == 0
-			rec := n.Parts[p].Rec
-			work := (running || d != 0 && !untaken) && rec.Turn != 0 && !rec.Done
-			n.undecided(old, p) // the check's own process ended
-			if untaken || (running || d != 0) && c.NoHistory || work && pk.AutoPending {
-				tk.MustWait = true
-			}
-			if running || d != 0 {
-				if pk.CutAt = n.K.Now; in.Kind == model.IRecovered {
-					pk.CutAt = th.LastActive
-				}
-			}
-			if work {
-				pk.CutWork = true
+	for i, pt := range old.Parts {
+		p, th, tk, proc := model.ParticipantID(i), old.Threads[pt.Thread], &n.PK.Threads[pt.Thread], old.Procs[pt.Slot]
+		if in.Kind != model.IProcExited || !lost(pt.Slot) || proc.State == model.PKilling || pt.Removed || th.Deleted || tk.Frozen || tk.Stop {
+			continue
+		}
+		if works, _ := worked(p); works || proc.State != model.PStarting && pt.Session != model.SOpening && pt.Session != model.SLive {
+			continue
+		}
+		importing := n.PK.Parts[p].Opening && th.Origin.Kind == model.OriginImport
+		if importing || n.awaited(old, p) {
+			tk.OpenFailed = true
+			if importing {
+				n.deletedTree(old, pt.Thread)
 			}
 		}
 	}
 }
 
-// idleWork reports whether p, idle as slot's process ends, is to be started again: for a message
-// next in its thread, or as a draft a client shows.
-func (n *Node) idleWork(old *kstate, slot int, p model.ParticipantID) bool {
-	th := old.Threads[old.Parts[p].Thread]
-	cut := slices.ContainsFunc(th.Parts, func(q model.ParticipantID) bool {
-		r := old.Parts[q].Running
-		return r != 0 && (q == p || old.Parts[q].Slot == slot && !n.PK.Turns[r].Stopped && !old.Parts[q].Removed)
-	})
-	if cut || th.Hold != model.HoldNone || checking(&old.State, old.Parts[p].Thread) {
+// awaited reports whether something is to happen once p's session opens: a message goes, or a
+// shown draft has its options.
+func (n *Node) awaited(old *kstate, p model.ParticipantID) bool {
+	th, tk := old.Threads[old.Parts[p].Thread], n.PK.Threads[old.Parts[p].Thread]
+	if tk.Stop || tk.MustWait || tk.OpenFailed {
 		return false
 	}
-	if len(th.Queue) == 0 {
-		return th.Draft && th.Open && !th.Archived && th.Address == p
+	if len(th.Queue) > 0 {
+		return old.Deliveries[th.Queue[0]].To == p
 	}
-	d := old.Deliveries[th.Queue[0]]
-	return d.To == p && d.State == model.DQueued
+	return th.Draft && th.Open && !th.Archived && th.Address == p
 }
 
-// checking reports whether one of t's sessions has cut work waiting for its check.
-func checking(s *k.State, t model.ThreadID) bool {
-	return slices.ContainsFunc(s.Threads[t].Parts, func(p model.ParticipantID) bool {
-		return s.Parts[p].Cut == model.CutTurn || s.Parts[p].Cut == model.CutMessage
-	})
-}
-
-// noteNew records the messages and threads the kernel made, and checks them: maiD's own
-// Continue only once, only for unfinished work, never after a Stop, and never for a cut older
-// than ContinueWithin; a child's answer to the agent that asked, once; and no message gone
-// that nobody canceled.
-func (n *Node) noteNew(c *Config, old *kstate) error {
+// noteNew records the messages and threads the kernel made, and checks them: a child's answer to
+// the agent that asked, once; and no message gone that nobody canceled.
+func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 	s := &n.K.State
 	for d := 1; d < len(s.Deliveries); d++ {
 		dl := s.Deliveries[d]
@@ -685,27 +651,33 @@ func (n *Node) noteNew(c *Config, old *kstate) error {
 			was = old.Deliveries[d].State
 		}
 		p := &n.PK.Deliveries[d]
-		if dl.State == model.DCanceled && was != model.DCanceled && dl.Kind == model.DContinue && !p.Canceled && !s.Parts[dl.To].Removed && n.outdated(c, dl.Thread, dl.To) {
-			p.Canceled, n.PK.Threads[dl.Thread].MustWait = true, true
-		}
 		if dl.State == model.DCanceled && was != model.DCanceled && !p.Canceled && !s.Threads[dl.Thread].Deleted &&
 			(!s.Parts[dl.To].Removed || dl.Kind == model.DReply) {
 			return fmt.Errorf("d%d to p%d is gone, though nobody canceled it", d, dl.To)
 		}
-		if dl.State == model.DHeld && was != model.DHeld && dl.Held == model.HeldStopped && !p.Held {
-			return fmt.Errorf("d%d is held as stopped, though no Stop held it", d)
+		if dl.State == model.DHeld && was != model.DHeld {
+			// Its process ended as it was on its way in, or an agent at rest refused it.
+			why, ok := model.HeldMaybe, was == model.DDispatching
+			if in.Kind == model.IEvent {
+				why = model.HeldNotArrived
+				ok = ok && !in.Stale && old.Parts[dl.To].Running == 0 && !slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
+					return e.ID == in.Effect && e.Steer
+				})
+			}
+			if dl.Held == model.HeldStopped {
+				why, ok = dl.Held, p.Held
+			}
+			if !ok || dl.Held != why {
+				return fmt.Errorf("d%d is held for reason %d after %v", d, dl.Held, in.Kind)
+			}
 		}
 		if was != model.DNone || dl.State == model.DNone {
 			continue
 		}
-		if !dl.Steer && (dl.Kind == model.DReply || dl.Kind == model.DContinue) {
-			return fmt.Errorf("d%d, a reply or a Continue, isn't a steer", d)
-		}
 		if s.Threads[dl.Thread].LastActive != s.Now {
 			return fmt.Errorf("d%d came to t%d, which wasn't active then", d, dl.Thread)
 		}
-		switch dl.Kind {
-		case model.DReply:
+		if dl.Kind == model.DReply {
 			if u := works(s, dl.From); u != model.NoThread && s.Threads[dl.From].Hold != model.HoldFrozen {
 				return fmt.Errorf("t%d replied, though t%d under it still works", dl.From, u)
 			}
@@ -716,16 +688,6 @@ func (n *Node) noteNew(c *Config, old *kstate) error {
 			if dl.To != by {
 				return fmt.Errorf("t%d's reply goes to p%d, not p%d", dl.From, dl.To, by)
 			}
-		case model.DContinue:
-			if err := n.mayContinue(c, dl.Thread, dl.To); err != nil {
-				return err
-			}
-			n.PK.Parts[dl.To].AutoPending, n.PK.Parts[dl.To].CutWork = true, false
-		}
-	}
-	for d := len(old.Deliveries); d < len(s.Deliveries); d++ {
-		if err := n.answerJoins(model.DeliveryID(d)); err != nil {
-			return err
 		}
 	}
 	for _, sp := range s.Spawns[len(old.Spawns):] {
@@ -736,29 +698,12 @@ func (n *Node) noteNew(c *Config, old *kstate) error {
 	return nil
 }
 
-// answerJoins checks that a child's answer d waits behind no message meant for after a turn
-// it could join.
-func (n *Node) answerJoins(d model.DeliveryID) error {
-	s := n.K
-	dl := s.Deliveries[d]
-	r := s.Parts[dl.To].Running
-	if dl.Kind != model.DReply || dl.State != model.DQueued || r == 0 || n.PK.Turns[r].Stopped || !s.Procs[s.Parts[dl.To].Slot].Caps.Steer {
-		return nil
-	}
-	for _, x := range s.Threads[dl.Thread].Queue {
-		if x == d {
-			break
-		}
-		if o := s.Deliveries[x]; o.State == model.DQueued && !o.Steer {
-			return fmt.Errorf("d%d, an answer for the turn that runs, waits behind d%d, which is for after it", d, x)
-		}
-	}
-	return nil
-}
-
 // works returns a thread under t that still owes its answer or runs a turn, or NoThread.
 func works(s *k.State, t model.ThreadID) model.ThreadID {
 	for _, c := range s.Threads[t].Children {
+		if s.Threads[c].Deleted {
+			continue
+		}
 		if s.Threads[c].Owes || s.Threads[c].Hold != model.HoldFrozen && slices.ContainsFunc(s.Threads[c].Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 }) {
 			return c
 		}
@@ -769,33 +714,6 @@ func works(s *k.State, t model.ThreadID) model.ThreadID {
 		}
 	}
 	return model.NoThread
-}
-
-// outdated reports whether p's cut work is no longer maiD's to continue.
-func (n *Node) outdated(c *Config, t model.ThreadID, p model.ParticipantID) bool {
-	return n.PK.Threads[t].Archived || n.K.Now-n.PK.Parts[p].CutAt >= c.ContinueWithin
-}
-
-func (n *Node) mayContinue(c *Config, t model.ThreadID, p model.ParticipantID) error {
-	tk, pk, rec := n.PK.Threads[t], n.PK.Parts[p], n.Parts[p].Rec
-	why := ""
-	switch {
-	case tk.Stop || tk.Frozen:
-		why = "which its person stopped or a failed step froze"
-	case tk.Archived:
-		why = "which its person archived"
-	case !pk.CutWork:
-		why = "though no unfinished work of it was cut since its person last acted"
-	case pk.AutoPending:
-		why = "again before the continued work ended or its person acted"
-	case rec.Turn == 0 || rec.Done:
-		why = "whose agent had finished its turn"
-	case n.K.Now-pk.CutAt >= c.ContinueWithin:
-		why = "after a cut older than ContinueWithin"
-	default:
-		return nil
-	}
-	return fmt.Errorf("maiD continued t%d by itself, %s", t, why)
 }
 
 // allowed checks an effect against the person's record: nothing goes to an agent that its
@@ -810,7 +728,7 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	}
 	why := ""
 	switch {
-	case n.K.Parts[e.Part].Removed && (e.Kind == model.EPrompt || e.Kind == model.EOpen || e.Kind == model.EProbe):
+	case n.K.Parts[e.Part].Removed && (e.Kind == model.EPrompt || e.Kind == model.EOpen):
 		why = "whose agent its person removed"
 	case tk.Frozen && (e.Kind != model.ERelease || !n.K.Threads[e.Thread].Deleted) && e.Kind != model.EInterrupt && e.Kind != model.ERespond:
 		why = "which is frozen"
@@ -822,12 +740,16 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		why = "while a turn runs in it"
 	case (e.Kind == model.EPrompt || e.Kind == model.EOpen && e.Origin.Kind != model.OriginImport) && (tk.MustWait || tk.OpenFailed):
 		why = "before its person decided what a cut or a failed open left"
-	case e.Kind == model.EPrompt && e.Steer && !n.K.Deliveries[e.Delivery].Steer:
+	case e.Kind == model.EPrompt && e.Steer && !dk.Steer && n.K.Deliveries[e.Delivery].Kind != model.DReply:
 		why = "into its running turn, with a message that was to wait for the next"
+	case e.Kind == model.EPrompt && e.Steer && n.PK.Turns[e.Turn].NoSteer:
+		why = "into its running turn, which takes none"
+	case e.Kind == model.EPrompt && n.overtaken(e) != 0:
+		why = fmt.Sprintf("with d%d, ahead of d%d", e.Delivery, n.overtaken(e))
+	case e.Kind == model.EPrompt && n.untold(e.Part):
+		why = "before the settings its person chose"
 	case e.Kind == model.EPrompt && dk.Canceled:
-		why = "with a message its person canceled or replaced"
-	case e.Kind == model.EPrompt && n.K.Deliveries[e.Delivery].Kind == model.DContinue && n.outdated(c, e.Thread, e.Part):
-		why = "with a Continue, though it is archived or was cut too long ago"
+		why = "with a message its person canceled"
 	case e.Kind == model.EPrompt && dk.Held:
 		why = "with a message that was queued when its person pressed Stop"
 	case e.Kind == model.EPrompt && n.Parts[e.Part].Told:
@@ -848,19 +770,43 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	return nil
 }
 
+// untold reports whether a setting p's person chose hasn't gone to its session.
+func (n *Node) untold(p model.ParticipantID) bool {
+	for k, id := range settingIDs {
+		if w := n.PK.Parts[p].Want[k]; w.Pending && !slices.ContainsFunc(n.K.Inflight, func(e model.Effect) bool {
+			v, ok := setting(e.Settings, id)
+			return e.Part == p && ok && v == w.Value
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // stopEnforced checks that a stopped thread shows it is, and that everything a Stop applies to
 // is being ended, as soon as its process can take it: each turn interrupted, and none left
 // waiting on an answer.
 func (n *Node) stopEnforced() error {
 	for t, th := range n.K.Threads {
-		if n.PK.Threads[t].Stop && th.Hold < model.HoldStopped && !th.Deleted {
-			return fmt.Errorf("t%d's person stopped it, and nothing since, but its hold is %d", t, th.Hold)
+		tk, want := n.PK.Threads[t], model.HoldNone
+		switch {
+		case tk.Stop:
+			want = model.HoldStopped
+		case tk.MustWait:
+			want = model.HoldCut
+		case tk.OpenFailed:
+			want = model.HoldOpenFailed
+		}
+		if th.Deleted != tk.Deleted {
+			return fmt.Errorf("t%d is deleted: %v, want %v", t, th.Deleted, tk.Deleted)
+		}
+		if th.Hold < want && !th.Deleted {
+			return fmt.Errorf("t%d is to wait for its person (hold %d), but its hold is %d", t, want, th.Hold)
 		}
 	}
 	for p, pt := range n.K.Parts {
 		proc := n.K.Procs[pt.Slot]
-		if pt.Running == 0 || !n.PK.Turns[pt.Running].Stopped || proc.State != model.PUp ||
-			proc.KillGen == proc.Gen || proc.StopGen == proc.Gen {
+		if pt.Running == 0 || !n.PK.Turns[pt.Running].Stopped || proc.State != model.PUp {
 			continue
 		}
 		if !n.PK.Turns[pt.Running].Interrupted {

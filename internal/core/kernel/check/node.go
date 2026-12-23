@@ -66,8 +66,10 @@ type partW struct {
 	Rec recW
 	Ctx []model.TurnID // the thread's turns its provider was given, in order
 	// LostAt is the thread's log length when its provider last opened a session after losing
-	// one (NoResume): its own turns before it are gone, and are handed over.
+	// one (NoResume, Gone): its own turns before it are gone, and are handed over.
 	LostAt int
+	Made   bool // it has had a session
+	Key    int  // which of the empty sessions made for it this is
 }
 
 // sessW is what ends with a session.
@@ -90,7 +92,7 @@ type sessW struct {
 	// Fresh: the provider couldn't fork this participant's source, so the session that opens
 	// next is new, without what a fork maiD lost in a crash was given.
 	Fresh bool
-	// Lost: the session ended on a provider that can't reopen one, so the next one is empty.
+	// Lost: the provider can't reopen its session, or no longer has it, so the next one is empty.
 	Lost bool
 }
 
@@ -98,7 +100,7 @@ type sessW struct {
 func (w *sessW) asks() bool { return w.Req != 0 && w.Turn != 0 && w.ReqTurn == w.Turn }
 
 // recW is the agent's own record of a session's last turn (Claude Code's session file, Codex's
-// rollout): it survives the process, and the check after a cut reads it.
+// rollout): it survives the process.
 type recW struct {
 	Turn     model.TurnID
 	Delivery model.DeliveryID // the message that started it
@@ -110,7 +112,6 @@ type recW struct {
 type deliveryW struct {
 	Taken   int8 // times the provider took it
 	Resends int8 // times a person approved sending it again, as committed
-	Probes  int8 // checks the provider answered
 }
 
 func (n *Node) clone() *Node {
@@ -182,10 +183,10 @@ func (n *Node) key(e *model.Enc) uint64 {
 	}
 	for i := range n.Parts {
 		p := &n.Parts[i]
-		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Rec.Done, p.Rec.Self} {
+		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Made, p.Rec.Done, p.Rec.Self} {
 			e.Bool(b)
 		}
-		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Task), int(p.Req), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, len(p.Ctx)} {
+		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Task), int(p.Req), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
 			e.I(x)
 		}
 		e.Settings(p.Settings)
@@ -198,7 +199,6 @@ func (n *Node) key(e *model.Enc) uint64 {
 	for _, d := range n.Deliveries {
 		e.I(int(d.Taken))
 		e.I(int(d.Resends))
-		e.I(int(d.Probes))
 	}
 	small(e, n.Responds)
 	small(e, n.Had)
@@ -227,22 +227,23 @@ func small[T ~int | ~int8](e *model.Enc, xs []T) {
 	}
 }
 
-// Initial is c's first state: its Setup applied, and nothing in motion.
+// Initial is c's first state, with nothing in motion.
 func Initial(c *Config) *Node {
 	s := k.New(c.Threads, 0, 1, c.Shared)
-	s.IdleAfter, s.WarmMax, s.ContinueWithin = c.IdleAfter, c.WarmMax, c.ContinueWithin
+	s.IdleAfter, s.WarmMax = c.IdleAfter, c.WarmMax
 	s.MaxDepth, s.MaxRunning = c.MaxDepth, c.MaxRunning
 	for t, open := range c.Open {
 		s.Threads[t].Open = open
 	}
-	for _, t := range c.Extra {
-		s.AddPart(t, 0)
-	}
-	for i, in := range c.Setup {
-		in.Client, in.Seq = 1, i+1
-		if b := s.Step(in); b.Replies[0].Result != model.ROK || len(b.Effects) > 0 {
-			panic("check: a setup command was refused or had effects")
+	if c.Mixed {
+		scope := model.ScopeInstance
+		if c.Shared {
+			scope = model.ScopeSession
 		}
+		s.Step(model.Input{Client: 1, Seq: 1, Cmd: model.CInstanceAdd, Instance: 1, Scope: scope})
+	}
+	for _, t := range c.Extra {
+		s.AddPart(t, c.instance(1))
 	}
 	start := newState(s.Clone(), 0)
 	n := &Node{K: start, D: start, Script: c.Script, Left: c.Budget, NextChild: model.ThreadID(len(s.Threads))}

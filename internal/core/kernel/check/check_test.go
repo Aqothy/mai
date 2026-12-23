@@ -21,6 +21,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestScopes(t *testing.T) {
+	t.Parallel()
 	for _, c := range Scopes() {
 		if testing.Short() && c.Budget[Free] > 0 {
 			continue // these hold most of the states, and the walks give any command too
@@ -40,7 +41,7 @@ func TestScopes(t *testing.T) {
 // what commit-then-act is for.
 func TestActBeforeCommit(t *testing.T) {
 	r := Run(Config{Threads: 1, Script: []model.Input{send(0)}, MaxPending: 2, ActBeforeCommit: true,
-		IdleAfter: 1, ContinueWithin: 1, Budget: Budget{Crashes: 1}})
+		IdleAfter: 1, Budget: Budget{Crashes: 1}})
 	if !strings.Contains(r.Violation, "exactly-once") {
 		t.Fatal(r)
 	}
@@ -49,6 +50,7 @@ func TestActBeforeCommit(t *testing.T) {
 // The walks also reach every kind of input and effect, and every command both done and refused:
 // a kind added to the model that the world never makes fails here, not in use.
 func TestSwarm(t *testing.T) {
+	t.Parallel() // its walks fill the cores the last scopes leave idle
 	seeds := 40_000
 	if testing.Short() {
 		seeds = 2_000
@@ -91,9 +93,7 @@ func TestSwarm(t *testing.T) {
 	}
 	for k := model.CKind(0); known(k); k++ {
 		want(answered{k, model.ROK})
-		if k != model.CStop { // any thread takes one, also deleted
-			want(answered{k, model.RInvalid})
-		}
+		want(answered{k, model.RInvalid})
 	}
 }
 

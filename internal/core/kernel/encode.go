@@ -32,7 +32,6 @@ func (s *State) Encode(e *model.Enc) {
 	e.I(int(s.NextEffect))
 	e.I64(s.IdleAfter)
 	e.I(s.WarmMax)
-	e.I64(s.ContinueWithin)
 	e.I(s.MaxDepth)
 	e.I(s.MaxRunning)
 	e.I64(s.Now)

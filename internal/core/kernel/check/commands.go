@@ -26,7 +26,7 @@ func (n *Node) answered(old *kstate, in model.Input, fault bool, b model.Batch) 
 	if got := b.Replies[0].Result; got != want {
 		return fmt.Errorf("%v is answered %d, want %d", in.Cmd, got, want)
 	}
-	if want == model.ROK && !did(&old.State, &n.K.State, in, b) {
+	if want == model.ROK && !n.did(&old.State, &n.K.State, in, b) {
 		return fmt.Errorf("%v was answered as done, but it wasn't", in.Cmd)
 	}
 	return nil
@@ -64,9 +64,7 @@ func named(s *k.State, in model.Input) (model.ThreadID, bool) {
 			return 0, false
 		}
 		t = s.Items[in.Item].Thread
-	case model.CStop:
-		return t, t >= 0 && int(t) < len(s.Threads) && s.Threads[t].Exists // deleted too: it may still run
-	case model.CHandoff, model.CRebuild, model.CUpdate, model.CDelete, model.CPartAdd:
+	case model.CStop, model.CHandoff, model.CRebuild, model.CUpdate, model.CDelete, model.CPartAdd:
 	default:
 		return model.NoThread, true
 	}
@@ -83,8 +81,7 @@ func hasProject(s *k.State, p model.ProjectID) bool {
 
 // takes reports whether p's process takes what it is sent: it is up, and nothing is ending it.
 func takes(s *k.State, p model.ParticipantID) bool {
-	pr := s.Procs[s.Parts[p].Slot]
-	return pr.State == model.PUp && pr.KillGen != pr.Gen && pr.StopGen != pr.Gen
+	return s.Procs[s.Parts[p].Slot].State == model.PUp
 }
 
 // open reports whether p's session takes what it is sent.
@@ -113,11 +110,11 @@ func valid(s *k.State, in model.Input) bool {
 	case model.CRebuild:
 		return s.Threads[in.Thread].Hold == model.HoldFrozen
 	case model.CSpawn:
-		return newThread && hasInstance(s, in.Instance)
+		return newThread && hasInstance(s, in.Instance) && !importing(s, s.Parts[in.Part].Thread)
 	case model.CHandoff:
 		return s.Parts[in.Part].Thread == in.Thread && !s.Parts[in.Part].Removed
 	case model.CPartAdd:
-		return hasInstance(s, in.Instance)
+		return hasInstance(s, in.Instance) && !importing(s, in.Thread)
 	case model.CPartRelease:
 		return open(s, in.Part) && s.Parts[in.Part].Running == 0 && !busy(in.Part)
 	case model.CPartRemove:
@@ -125,10 +122,8 @@ func valid(s *k.State, in model.Input) bool {
 		pt := s.Parts[in.Part]
 		th := s.Threads[pt.Thread]
 		return slices.ContainsFunc(th.Parts, func(q model.ParticipantID) bool { return q != in.Part && !s.Parts[q].Removed }) &&
-			pt.Running == 0 && pt.Cut == model.CutNone && (!pendingOrigin(th) || th.Parts[0] != in.Part) &&
-			!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool {
-				return s.Deliveries[d].To == in.Part && s.Deliveries[d].State != model.DQueued
-			})
+			pt.Running == 0 && (!pendingOrigin(th) || th.Parts[0] != in.Part) &&
+			(th.Sending == 0 || s.Deliveries[th.Sending].To != in.Part)
 	case model.CAnswer:
 		return s.Requests[in.Request].State == model.ReqOpen && open(s, s.Requests[in.Request].Part)
 	case model.CItemStop:
@@ -160,16 +155,18 @@ func valid(s *k.State, in model.Input) bool {
 	return true
 }
 
+// importing reports whether t still waits for the session it adopts to open.
+func importing(s *k.State, t model.ThreadID) bool {
+	return s.Threads[t].Origin.Kind == model.OriginImport && pendingOrigin(s.Threads[t])
+}
+
 // did reports whether a command took old to s as it says.
-func did(old, s *k.State, in model.Input, b model.Batch) bool {
+func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 	sent := func(match func(e model.Effect) bool) bool { return slices.ContainsFunc(b.Effects, match) }
-	// next reports whether d is on its way in, or waits ahead of every other queued message
-	// (first) or behind them.
-	next := func(d model.DeliveryID, first bool) bool {
-		q := slices.DeleteFunc(slices.Clone(s.Threads[s.Deliveries[d].Thread].Queue), func(x model.DeliveryID) bool {
-			return s.Deliveries[x].State != model.DQueued
-		})
-		return s.Deliveries[d].State == model.DDispatching || len(q) > 0 && (first && q[0] == d || !first && q[len(q)-1] == d)
+	// next reports whether d waits ahead of every other message, or no longer does.
+	next := func(d model.DeliveryID) bool {
+		q := s.Threads[s.Deliveries[d].Thread].Queue
+		return !slices.Contains(q, d) || q[0] == d
 	}
 	goesOn := func(t model.ThreadID) bool {
 		th := s.Threads[t]
@@ -177,7 +174,7 @@ func did(old, s *k.State, in model.Input, b model.Batch) bool {
 	}
 	message := func(t model.ThreadID, p model.ParticipantID) bool {
 		d := s.Deliveries[in.Delivery]
-		return d.Thread == t && d.To == p && d.Kind == model.DPerson && d.Steer == in.Steer && next(in.Delivery, in.Steer) && goesOn(t)
+		return d.Thread == t && d.To == p && d.Kind == model.DPerson && d.Steer == in.Steer && goesOn(t)
 	}
 	th := func() model.Thread { return s.Threads[in.Thread] }
 	switch in.Cmd {
@@ -189,11 +186,11 @@ func did(old, s *k.State, in model.Input, b model.Batch) bool {
 	case model.CSendNow:
 		was, d := old.Deliveries[in.Delivery], s.Deliveries[in.Delivery]
 		again := was.State == model.DHeld && was.Held != model.HeldStopped
-		return d.Steer && d.Kind != model.DContinue && next(in.Delivery, true) && goesOn(d.Thread) && (d.Resends > was.Resends) == again
+		return d.Steer && next(in.Delivery) && goesOn(d.Thread) && (d.Resends > was.Resends) == again
 	case model.CCancel:
 		return s.Deliveries[in.Delivery].State == model.DCanceled
 	case model.CMove:
-		return in.Index != 0 || next(in.Delivery, true)
+		return in.Index != 0 || next(in.Delivery)
 	case model.CUpdate:
 		has := func(f model.Fields) bool { return in.Fields&f != 0 }
 		was := old.Threads[in.Thread]
@@ -232,7 +229,8 @@ func did(old, s *k.State, in model.Input, b model.Batch) bool {
 		return sent(func(e model.Effect) bool { return e.Kind == model.EStopTask && e.Item == in.Item })
 	case model.CRebuild:
 		return th().Hold != model.HoldFrozen && !slices.ContainsFunc(th().Parts, func(p model.ParticipantID) bool {
-			return old.Parts[p].Session == model.SLive && s.Parts[p].Session == model.SLive && !s.Parts[p].Stale
+			is := s.Parts[p]
+			return old.Parts[p].Session == model.SLive && is.Session == model.SLive && is.Stale != s.Procs[is.Slot].Caps.Resumable
 		})
 	case model.CSpawn:
 		child := s.Threads[in.Thread]
@@ -289,9 +287,7 @@ func imported(s *k.State, in model.Input) bool {
 
 // gone reports whether th is deleted, and no message waits in it.
 func gone(s *k.State, th model.Thread) bool {
-	return th.Deleted && th.Archived && !th.Owes && !slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool {
-		return s.Deliveries[d].State == model.DQueued
-	})
+	return th.Deleted && th.Archived && !th.Owes && !slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return d != th.Sending })
 }
 
 func pick[T any](cond bool, a, b T) T {

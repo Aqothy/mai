@@ -199,16 +199,16 @@ func (ms *moves) clients() {
 		}
 		return ins
 	})
-	// Agents call spawn while their turn runs; a retry repeats the call's key.
+	// Agents call spawn in a turn or from a background task; a retry repeats the call's key.
 	for i, sc := range c.Spawns {
-		if int(sc.Caller) >= len(n.Parts) || n.Parts[sc.Caller].Turn == 0 { // a child not spawned yet, or no turn
+		if int(sc.Caller) >= len(n.Parts) || !n.Parts[sc.Caller].Open { // a child not spawned yet, or no session
 			continue
 		}
 		slot := n.K.Parts[sc.Caller].Slot
 		call := func(m *Node) error {
 			// The daemon gives every call a new thread ID, a retry too: the key is what makes it one.
 			push(&m.Slots[slot].FromMCP, model.Input{Kind: model.IAgent, Cmd: model.CSpawn, Part: sc.Caller,
-				Key: sc.Key, Thread: m.NextChild, Slot: slot, Gen: n.Slots[slot].Gen})
+				Key: sc.Key, Instance: c.instance(int(m.NextChild)), Thread: m.NextChild, Slot: slot, Gen: n.Slots[slot].Gen})
 			m.NextChild++
 			return nil
 		}
@@ -244,7 +244,7 @@ func (ms *moves) kernelTakes() {
 		// Any input may be the first to tell of time gone by: the machine slept.
 		ms.spend(Ticks, labelf("the clock moves, and kernel takes %v", &in), func(m *Node) error {
 			late := pop(q(m))
-			late.Delivery, late.At = in.Delivery, m.K.Now+max(c.IdleAfter, c.ContinueWithin)
+			late.Delivery, late.At = in.Delivery, m.K.Now+c.IdleAfter
 			return m.step(c, late, false)
 		})
 		ms.spend(Faults, labelf("kernel takes %v, which fails its self-checks", &in), do(true))
@@ -255,6 +255,14 @@ func (ms *moves) kernelTakes() {
 		take(func(m *Node) *[]model.Input { return &m.Slots[s].FromSup })
 	}
 	take(func(m *Node) *[]model.Input { return &m.FromClient })
+	for p, w := range n.Parts {
+		if w.Made && !w.Open && !w.Lost {
+			ms.spend(Gone, labelf("the provider deletes p%d's session", p), func(m *Node) error {
+				m.Parts[p].Lost = true
+				return nil
+			})
+		}
+	}
 	step := func(in model.Input) func(m *Node) error {
 		return func(m *Node) error { return m.step(c, in, false) }
 	}
@@ -368,7 +376,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		}
 		return
 	}
-	if w.Task == 0 && !ms.c.NoHistory { // ACP reports none
+	if w.Task == 0 && !ms.c.NoResume { // ACP reports none
 		for _, serves := range []bool{false, true} {
 			ms.join = serves
 			ms.spend(Tasks, labelf("turn %d starts a background task, which ends only when stopped: %v", w.Turn, serves), func(m *Node) error {
@@ -552,7 +560,9 @@ func commit(m *Node) error {
 		m.Journaled = len(m.Segs[len(m.Segs)-1].Inputs)
 	}
 	for s, p := range m.D.Procs {
-		m.Slots[s].Forced = max(m.Slots[s].Forced, p.KillGen)
+		if p.State == model.PKilling {
+			m.Slots[s].Forced = p.Gen
+		}
 	}
 	for d, dl := range m.D.Deliveries {
 		m.Deliveries[d].Resends = max(m.Deliveries[d].Resends, int8(dl.Resends))
@@ -615,7 +625,7 @@ func (n *Node) die(c *Config, slot int) {
 	for p := range n.Parts {
 		if n.K.Parts[p].Slot == slot {
 			w := &n.Parts[p]
-			w.sessW = sessW{Lost: c.NoResume && (w.Open || w.Lost), Fresh: w.Fresh}
+			w.sessW = sessW{Lost: w.Lost || c.NoResume && w.Open, Fresh: w.Fresh}
 		}
 	}
 }
@@ -649,10 +659,17 @@ func promptTakeable(n *Node, e model.Effect) bool {
 	if !s.Alive || s.Hung || s.Gen != e.Gen || !w.Open {
 		return false
 	}
-	if e.Steer {
-		return w.Turn == e.Turn
+	if w.Turn == 0 {
+		return !w.Stale && (!e.Steer || folds(n, e.Part))
 	}
-	return w.Turn == 0 && !w.Stale
+	return w.Turn == e.Turn || folds(n, e.Part)
+}
+
+// folds reports whether p's agent takes a message at any time, as Claude Code does: into the turn
+// that runs, or as one of its own.
+func folds(n *Node, p model.ParticipantID) bool {
+	pt := n.K.Parts[p]
+	return n.K.Procs[pt.Slot].Caps.Steer && n.K.Instances[pt.Instance].Scope == model.ScopeSession
 }
 
 // takePrompt gives e's message to its agent, and returns the turn it starts or joins.
@@ -669,9 +686,9 @@ func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 			push(&w.Ctx, id)
 		}
 	}
-	if e.Steer {
-		*at(&n.Had, e.Turn) = int8(len(w.Ctx))
-		return e.Turn
+	if w.Turn != 0 {
+		*at(&n.Had, w.Turn) = int8(len(w.Ctx))
+		return w.Turn
 	}
 	n.NextTurn++
 	*at(&n.Had, n.NextTurn) = int8(len(w.Ctx))
@@ -691,10 +708,9 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		if !s.Alive || s.Gen != e.Gen {
 			return
 		}
-		// Only a Force stop or a freeze ends a process, and only the generation it named, as
-		// committed before the kill left.
-		if e.Kind == model.EKill && n.D.Procs[e.Slot].KillGen != e.Gen {
-			push(&n.Violations, fmt.Sprintf("kill of slot %d gen %d, which no committed Force stop named", e.Slot, e.Gen))
+		// A kill ends only the generation it named, as committed before it left.
+		if e.Kind == model.EKill && n.D.Procs[e.Slot].State != model.PKilling {
+			push(&n.Violations, fmt.Sprintf("kill of slot %d gen %d, which nothing committed named", e.Slot, e.Gen))
 		}
 		n.exit(c, e.Slot)
 		return
@@ -717,6 +733,20 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			n.exit(c, e.Slot)
 			return
 		}
+		if o := e.Origin; o.Kind == model.OriginFork {
+			src := &n.Parts[o.From]
+			if log := n.D.Threads[n.D.Parts[o.From].Thread].Log; src.Lost || slices.Index(log, o.At) < src.LostAt {
+				worldRefuses(n, e) // the source's session no longer has the turn
+				return
+			}
+		}
+		if e.Origin.Kind == model.OriginImport && w.Lost && !c.NoResume {
+			worldRefuses(n, e)
+			return
+		}
+		if e.Origin.Kind == model.OriginNew && w.Key != n.PD.Parts[e.Part].Key {
+			w.Lost = true // maiD never recorded the last one: a crash came first
+		}
 		if w.Fresh || w.Lost {
 			w.Ctx = nil
 		}
@@ -724,7 +754,11 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			w.LostAt = len(n.D.Threads[e.Thread].Log)
 			w.Rec.Title = ""
 		}
-		w.sessW = sessW{Open: true}
+		opened := model.Input{Ev: model.EvOpened, New: e.Origin.Kind == model.OriginNew && (w.Lost || w.Fresh || !w.Made)}
+		if opened.New {
+			w.Key++
+		}
+		w.sessW, w.Made = sessW{Open: true}, true
 		if o := e.Origin; o.Kind == model.OriginFork {
 			// The forked session holds what its source's did through turn At: the source's own
 			// turns and the turns handed to it.
@@ -741,7 +775,8 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			}
 			w.Settings = setSetting(w.Settings, st)
 		}
-		answer(model.Input{Ev: model.EvOpened, Settings: w.Settings})
+		opened.Settings = w.Settings
+		answer(opened)
 		if w.Rec.Title != "" {
 			n.emit(e.Part, model.Input{Ev: model.EvTitle, Text: w.Rec.Title})
 		}
@@ -801,7 +836,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERelease:
-		// A session with work keeps it: Codex unloads only an idle thread, and Claude Code at
+		// A session with work keeps it: Claude Code at
 		// stdin EOF finishes its work first. The kernel learns it by the failure. A person who ends
 		// the session ends its task with it.
 		if w.Turn != 0 || w.Task != 0 && e.Why != model.WhyPerson {
@@ -814,15 +849,6 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			s.Released = e.Gen
 			n.exit(c, e.Slot)
 		}
-	case model.EProbe:
-		in := model.Input{Ev: model.EvProbed, Probe: model.ProbeNotTaken, Finished: w.Rec.Turn == 0 || w.Rec.Done}
-		if e.Delivery != 0 {
-			d := &n.Deliveries[e.Delivery]
-			if d.Probes++; d.Taken > 0 {
-				in.Probe = model.ProbeTaken
-			}
-		}
-		answer(in)
 	}
 }
 
@@ -858,8 +884,11 @@ func worldRefuses(n *Node, e model.Effect) {
 	}
 }
 
-// had is the others' turns o's source had been given when the turn forked at began.
-func (n *Node) had(o model.Origin) []model.TurnID { return n.Parts[o.From].Ctx[:n.Had[o.At]] }
+// had is the others' turns o's source had been given when the turn forked at began, and still has.
+func (n *Node) had(o model.Origin) []model.TurnID {
+	ctx := n.Parts[o.From].Ctx
+	return ctx[:min(len(ctx), int(n.Had[o.At]))]
+}
 
 func findTurn(s *k.State, id model.TurnID) *model.Turn {
 	for i := range s.Turns {

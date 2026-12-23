@@ -50,14 +50,15 @@ func goals(c *Config, n *Node) error {
 	return nil
 }
 
-// quiet reports whether p's session is open with nothing in motion, as releasing it needs.
+// quiet reports whether p's session is open with nothing in motion, as releasing it needs. A
+// message in a held thread waits for its person, not for the session.
 func quiet(s *k.State, p model.ParticipantID) bool {
 	pt := s.Parts[p]
 	th := s.Threads[pt.Thread]
-	return pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && pt.Tasks == 0 &&
-		pt.Cut == model.CutNone && !pt.Refused &&
+	return pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && pt.Tasks == 0 && !pt.Refused &&
 		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
-		!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return s.Deliveries[d].To == p })
+		(th.Sending == 0 || s.Deliveries[th.Sending].To != p) &&
+		!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return s.Deliveries[d].To == p && th.Hold == model.HoldNone })
 }
 
 // sessionGoals: maiD's record of p's session is its provider's, and nothing it should have
@@ -118,17 +119,11 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 			return fmt.Errorf("p%d's quiet session outlived the idle time with no client showing it", p)
 		}
 	}
-	if pt.Cut != model.CutNone && !tk.Frozen {
-		return fmt.Errorf("p%d: a cut was never checked (cut %d)", p, pt.Cut)
-	}
-	if !mayRepeat(n, p) && pt.Seen > 0 && !tk.Frozen {
-		if want := given(s, p, pt.Seen, w.LostAt); !slices.Equal(want, w.Ctx) {
+	if pt.Seen > 0 && !tk.Frozen && w.Key == pk.Key { // not one maiD never heard of
+		want := given(s, p, pt.Seen, w.LostAt)
+		if unheard(n, p) == 0 && len(w.Ctx) != len(want) || slices.ContainsFunc(want, func(id model.TurnID) bool { return count(w.Ctx, id) == 0 }) {
 			return fmt.Errorf("handoff: p%d's provider has %v, but maiD records it saw %v", p, w.Ctx, want)
 		}
-	}
-	if r := w.Rec; r.Turn != 0 && !r.Done && !r.Self && w.Turn == 0 && !pt.Removed && !excused(c, n, pt.Thread) &&
-		pk.Waived != r.Turn && (int(r.Turn) >= len(n.PK.Turns) || !n.PK.Turns[r.Turn].Stopped) && !n.PK.Deliveries[r.Delivery].Stopped {
-		return fmt.Errorf("p%d: turn %d was cut and neither continued nor left to its person", p, r.Turn)
 	}
 	return nil
 }
@@ -153,14 +148,12 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 		return fmt.Errorf("t%d: archived is %v, want %v", t, th.Archived, tk.Archived)
 	case th.Owes && !waits(c, n, t):
 		return fmt.Errorf("t%d settled but never replied to its parent", t)
-	case len(th.Queue) > 0 && s.Deliveries[th.Queue[0]].State == model.DUncertain:
-		return fmt.Errorf("t%d: a cut message was never checked (queue %v)", t, th.Queue)
 	case len(th.Queue) > 0 && !excused(c, n, t):
 		// Every message reaches the provider unless the person stopped the thread, or something
 		// only they can decide waits for them.
 		return fmt.Errorf("t%d: %v never delivered", t, th.Queue)
 	case th.Hold == model.HoldStopped && !tk.Stop,
-		th.Hold == model.HoldCut && !tk.MustWait && !stale(c, n, t),
+		th.Hold == model.HoldCut && !tk.MustWait,
 		th.Hold == model.HoldOpenFailed && !tk.OpenFailed:
 		return fmt.Errorf("t%d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
 	}
@@ -175,14 +168,7 @@ func pendingOrigin(th model.Thread) bool {
 // not the kernel's flags.
 func excused(c *Config, n *Node, t model.ThreadID) bool {
 	tk := n.PK.Threads[t]
-	return tk.Stop || tk.Frozen || tk.MustWait || tk.OpenFailed || stale(c, n, t) || waits(c, n, t)
-}
-
-// stale reports whether a cut in t is too old for maiD to continue.
-func stale(c *Config, n *Node, t model.ThreadID) bool {
-	return slices.ContainsFunc(n.D.Threads[t].Parts, func(p model.ParticipantID) bool {
-		return n.D.Now-n.PK.Parts[p].CutAt >= c.ContinueWithin
-	})
+	return tk.Stop || tk.Frozen || tk.MustWait || tk.OpenFailed || waits(c, n, t)
 }
 
 // waits reports whether t may wait for a person to answer or stop an agent: one of its own, or
@@ -191,7 +177,7 @@ func waits(c *Config, n *Node, t model.ThreadID) bool {
 	for p, w := range n.Parts {
 		// A stale session reopens once its task ends, which may take the person.
 		stuck := w.Req != 0 || w.Serves && n.K.Parts[p].Stale || w.Hung || n.slot(model.ParticipantID(p)).Alive && n.slot(model.ParticipantID(p)).Hung
-		if u := n.K.Parts[p].Thread; stuck && inTree(&n.K.State, u, t) {
+		if u := n.K.Parts[p].Thread; stuck && !n.K.Threads[u].Deleted && (inTree(&n.K.State, u, t)) {
 			return true
 		}
 	}
@@ -226,9 +212,6 @@ func invariants(c *Config, n *Node) error {
 		if w.Taken > 1+w.Resends {
 			return fmt.Errorf("exactly-once: provider took d%d %d times with %d person-approved resends", d, w.Taken, w.Resends)
 		}
-		if w.Probes > 1+w.Resends {
-			return fmt.Errorf("d%d was checked %d times: a cut is checked once", d, w.Probes)
-		}
 	}
 	for r, c := range n.Responds {
 		if c > 1 {
@@ -244,7 +227,8 @@ func invariants(c *Config, n *Node) error {
 		}
 	}
 	// Handoff: what each provider was given is a prefix of the others' turns in its thread,
-	// in order, with nothing skipped and nothing twice (unless a person chose a resend).
+	// in order, with nothing skipped, and nothing twice but what went with a message its agent took
+	// unheard.
 	for i := range n.D.Parts {
 		p := model.ParticipantID(i)
 		w := &n.Parts[p]
@@ -252,7 +236,9 @@ func invariants(c *Config, n *Node) error {
 			continue
 		}
 		want := given(&n.D.State, p, len(n.D.Threads[n.D.Parts[p].Thread].Log), w.LostAt)
-		if (len(w.Ctx) > len(want) || !slices.Equal(w.Ctx, want[:len(w.Ctx)])) && !mayRepeat(n, p) {
+		again := unheard(n, p)
+		if again == 0 && (len(w.Ctx) > len(want) || !slices.Equal(w.Ctx, want[:len(w.Ctx)])) ||
+			slices.ContainsFunc(w.Ctx, func(id model.TurnID) bool { return count(w.Ctx, id) > 1+again }) {
 			return fmt.Errorf("handoff: p%d was given turns %v, but the turns it lacks are %v", p, w.Ctx, want)
 		}
 	}
@@ -272,15 +258,27 @@ func given(s *k.State, p model.ParticipantID, hi, lost int) []model.TurnID {
 	return out
 }
 
-// mayRepeat reports whether p's handoff context may legitimately repeat: a person sent a
-// message again, or the check couldn't confirm one the agent had in fact taken. Repeating
-// context is the safe side of not knowing; skipping it would leave the agent without it.
-func mayRepeat(n *Node, p model.ParticipantID) bool {
+// unheard counts the messages p's agent took without maiD hearing of it: a process ended first.
+// Each may be sent again, with the same turns: repeating them is the safe side of not knowing.
+func unheard(n *Node, p model.ParticipantID) int {
+	c := 0
 	for d, dl := range n.D.Deliveries {
-		unconfirmed := (dl.State == model.DHeld || dl.State == model.DCanceled) && n.Deliveries[d].Taken > 0
-		if dl.State != model.DNone && dl.To == p && (n.Deliveries[d].Resends > 0 || unconfirmed) {
-			return true
+		if taken := int(n.Deliveries[d].Taken); dl.To == p && taken > 0 {
+			c += taken
+			if dl.State == model.DAccepted || dl.State == model.DDispatching && dl.Resends == 0 {
+				c-- // maiD heard of this time, or is about to
+			}
 		}
 	}
-	return false
+	return c
+}
+
+func count(ids []model.TurnID, id model.TurnID) int {
+	c := 0
+	for _, x := range ids {
+		if x == id {
+			c++
+		}
+	}
+	return c
 }

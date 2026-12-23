@@ -26,7 +26,6 @@ type provider struct {
 // released, as after a day's use.
 func history(tb testing.TB, n int, shared bool) *provider {
 	s := New(n, 0, 1, shared)
-	s.ContinueWithin = 1 << 40
 	s.IdleAfter, s.WarmMax = 60, 8
 	w := &provider{tb: tb, s: &s}
 	for t := range n {
@@ -150,7 +149,6 @@ func BenchmarkDelta(b *testing.B) {
 // BenchmarkTreeSend measures sending into a 16-thread subagent tree.
 func BenchmarkTreeSend(b *testing.B) {
 	s := New(1, 0, 1, true)
-	s.ContinueWithin = 1 << 40
 	s.IdleAfter, s.WarmMax = 60, 8
 	w := &provider{tb: b, s: &s}
 	for child := model.ThreadID(1); child < 16; child++ {
@@ -172,7 +170,7 @@ func BenchmarkTreeSend(b *testing.B) {
 func BenchmarkFanOut(b *testing.B) {
 	for range b.N {
 		s := New(1, 0, 1, true)
-		s.IdleAfter, s.ContinueWithin, s.WarmMax = 60, 1<<40, 8
+		s.IdleAfter, s.WarmMax = 60, 8
 		w := &provider{tb: b, s: &s, keep: true}
 		w.send(0)
 		for child := model.ThreadID(1); child <= 100; child++ {

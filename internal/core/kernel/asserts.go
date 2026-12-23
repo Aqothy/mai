@@ -13,23 +13,23 @@ import (
 // (Contained); the checker and a journal replay run the same ones.
 func (s *State) Asserts(b model.Batch) error {
 	for _, e := range b.Effects {
-		killing := s.Procs[e.Slot].KillGen == e.Gen
-		stopping := s.Procs[e.Slot].StopGen == e.Gen
+		killing := s.Procs[e.Slot].State == model.PKilling
+		stopping := s.Procs[e.Slot].State == model.PStopping
 		switch e.Kind {
 		case model.EKill:
 			if !killing {
-				return fmt.Errorf("kill issued on slot %d gen %d, which no Force stop named", e.Slot, e.Gen)
+				return fmt.Errorf("kill issued on slot %d gen %d, which nothing is to kill", e.Slot, e.Gen)
 			}
 		case model.EStop:
 			if !stopping {
-				return fmt.Errorf("stop issued on slot %d gen %d without StopGen", e.Slot, e.Gen)
+				return fmt.Errorf("stop issued on slot %d gen %d which stays up", e.Slot, e.Gen)
 			}
 			for _, p := range s.onSlot(e.Slot) {
 				if o := s.Parts[p]; o.Slot == e.Slot && (o.Session != model.SNone || o.Running != 0) {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
 			}
-		case model.EOpen, model.EPrompt, model.EProbe, model.EStopTask, model.ERespond, model.EConfigure, model.ETitle:
+		case model.EOpen, model.EPrompt, model.EStopTask, model.ERespond, model.EConfigure, model.ETitle:
 			th := s.Threads[e.Thread]
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
@@ -40,7 +40,7 @@ func (s *State) Asserts(b model.Batch) error {
 			if e.Kind != model.EPrompt {
 				break
 			}
-			if s.held(e.Thread) {
+			if th.Hold != model.HoldNone {
 				return fmt.Errorf("prompt issued on held thread %d", e.Thread)
 			}
 			if e.Steer {
@@ -66,27 +66,19 @@ func (s *State) Asserts(b model.Batch) error {
 		}
 	}
 	for d := s.undo.deliveries.n; d < len(s.Deliveries); d++ {
-		dl := s.Deliveries[d]
-		switch dl.Kind {
-		case model.DReply:
+		if dl := s.Deliveries[d]; dl.Kind == model.DReply {
 			// A reply carries the child's answer, so it may only appear once the child is quiet.
 			ch := s.Threads[dl.From]
 			if ch.Hold == model.HoldFrozen {
-				break
+				continue
 			}
-			busy := s.running(dl.From) != 0 || s.checking(dl.From) || s.taken(ch.Queue) > 0 ||
-				len(ch.Queue) > 0 && !s.held(dl.From)
-			if busy {
+			if s.running(dl.From) != 0 || len(ch.Queue) > 0 && (ch.Hold == model.HoldNone || ch.Sending != 0) {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
 			for _, x := range s.index().delivers[dl.Thread] {
 				if o := s.Deliveries[x]; int(x) != d && o.Kind == model.DReply && o.From == dl.From {
 					return fmt.Errorf("t%d replied twice", dl.From)
 				}
-			}
-		case model.DContinue:
-			if th := s.Threads[dl.Thread]; th.Hold >= model.HoldStopped {
-				return fmt.Errorf("Continue created on t%d, which is stopped or frozen", dl.Thread)
 			}
 		}
 	}
@@ -227,11 +219,10 @@ func (s *State) stepInvariants(b model.Batch) error {
 			return err
 		}
 	}
-	// A message taken out of a queue must have left the queued states with it; the message
-	// itself may be untouched.
+	// A message that left its queue may itself be untouched.
 	for j, t := range u.threads.ids {
 		for _, d := range u.threads.rows[j].Queue {
-			if !slices.Contains(s.Threads[t].Queue, d) && queued(s.Deliveries[d].State) {
+			if !s.kept(d) {
 				return fmt.Errorf("thread %d: open d%d left its queue", t, d)
 			}
 		}
@@ -262,10 +253,6 @@ func touched[T any](l *saved[T], n int) []int {
 	return ids
 }
 
-func queued(st model.DState) bool {
-	return st == model.DQueued || st == model.DDispatching || st == model.DUncertain
-}
-
 func (s *State) partOK(p model.ParticipantID) error {
 	pt := s.Parts[p]
 	if pt.Running != 0 {
@@ -280,11 +267,6 @@ func (s *State) partOK(p model.ParticipantID) error {
 		if pt.Session == st.s && !s.inFlight(st.e, p) {
 			return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
 		}
-	}
-	h := s.head(pt.Thread)
-	uncertain := s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
-	if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain {
-		return fmt.Errorf("p%d: cut %d with no message of its own on its way in to check", p, pt.Cut)
 	}
 	return nil
 }
@@ -303,24 +285,19 @@ func (s *State) threadOK(t model.ThreadID) error {
 	th := s.Threads[t]
 	for i, d := range th.Queue {
 		dl := s.Deliveries[d]
-		if slices.Contains(th.Queue[:i], d) || dl.Thread != t || s.Parts[dl.To].Thread != t {
-			return fmt.Errorf("thread %d: queue %v malformed", t, th.Queue)
+		want := model.DQueued
+		if d == th.Sending {
+			want = model.DDispatching
 		}
-		switch dl.State {
-		case model.DQueued:
-		case model.DDispatching, model.DUncertain:
-			if i != 0 {
-				return fmt.Errorf("thread %d: d%d is %d but not at the head", t, d, dl.State)
-			}
-		default:
-			return fmt.Errorf("thread %d: d%d in queue with state %d", t, d, dl.State)
+		if slices.Contains(th.Queue[:i], d) || dl.State != want || dl.Thread != t || s.Parts[dl.To].Thread != t {
+			return fmt.Errorf("thread %d: queue %v malformed, with d%d on its way in", t, th.Queue, th.Sending)
 		}
 	}
-	if dl := s.Deliveries[s.head(t)]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
-		return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, s.head(t))
+	if th.Sending != 0 && !slices.Contains(th.Queue, th.Sending) {
+		return fmt.Errorf("thread %d: d%d is on its way in, but not in the queue", t, th.Sending)
 	}
 	for _, c := range th.Children {
-		if s.Threads[c].Parent != t {
+		if s.Threads[c].Parent != t || c < t { // rules run in thread order, and count on a parent's going first
 			return fmt.Errorf("thread %d lists child %d, whose parent is %d", t, c, s.Threads[c].Parent)
 		}
 	}
@@ -333,10 +310,16 @@ func (s *State) threadOK(t model.ThreadID) error {
 	return nil
 }
 
+// kept reports whether d is in its thread's queue, if it is to be.
+func (s *State) kept(d model.DeliveryID) bool {
+	dl := &s.Deliveries[d]
+	return dl.State != model.DQueued && dl.State != model.DDispatching || slices.Contains(s.Threads[dl.Thread].Queue, d)
+}
+
 func (s *State) deliveryOK(d model.DeliveryID) error {
 	dl := s.Deliveries[d]
-	if queued(dl.State) && !slices.Contains(s.Threads[dl.Thread].Queue, d) {
-		return fmt.Errorf("thread %d: open d%d missing from queue", dl.Thread, d)
+	if !s.kept(d) {
+		return fmt.Errorf("thread %d: open d%d is lost", dl.Thread, d)
 	}
 	if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
 		return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)

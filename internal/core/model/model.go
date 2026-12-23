@@ -37,7 +37,6 @@ const (
 	DQueued                    // waiting in the thread's queue
 	DDispatching               // a Prompt is out; committed before it left
 	DAccepted                  // the provider took it
-	DUncertain                 // on its way in when its process ended; checked once
 	DHeld                      // out of the queue until a person sends it now or deletes it
 	DCanceled                  // a person deleted it
 )
@@ -48,18 +47,17 @@ type HeldWhy uint8
 const (
 	HeldNo         HeldWhy = iota
 	HeldStopped            // it was queued when the person pressed Stop
-	HeldNotArrived         // the check found it missing from the agent's own record, or the agent refused it
-	HeldMaybe              // it may not have arrived: the agent can't show its history, or the check was cut too
+	HeldNotArrived         // the agent refused it
+	HeldMaybe              // it was on its way in when the process ended
 )
 
 // DKind says who a delivery is from.
 type DKind uint8
 
 const (
-	DPerson   DKind = iota // a person's message
-	DBrief                 // a spawn's brief, the child's first message
-	DReply                 // a settled child's answer to its parent
-	DContinue              // maiD's own Continue after a cut
+	DPerson DKind = iota // a person's message
+	DBrief               // a spawn's brief, the child's first message
+	DReply               // a settled child's answer to its parent
 )
 
 type Delivery struct {
@@ -67,21 +65,18 @@ type Delivery struct {
 	To     ParticipantID // fixed when it is queued
 	State  DState
 	Held   HeldWhy
-	// Steer: go next. It joins the running turn where the agent can steer and the turn isn't
-	// being stopped; otherwise it goes to the front of the queue.
+	// Steer: its person wants it next. It joins the running turn where the agent can steer, as an
+	// answer does, and otherwise goes before the messages that aren't.
 	Steer bool
 	// Stopping: a Stop came while it was on its way in, so it applies to the turn it starts.
 	Stopping bool
-	// Replaced: the person acted before the agent took this Continue, so it isn't sent again.
-	Replaced bool
-	Resends  int // times a person sent it again after it was held as missing or unsure
+	Resends  int // times a person sent it again after it was held as refused or unsure
 	Turn     TurnID
 	Kind     DKind
 	From     ThreadID // DReply: the child thread
 	// Lo and Hi are the thread's turns (Thread.Log) rendered into the Prompt as handoff
-	// context, fixed when it is dispatched and committed with it: if the provider took it, the
-	// participant has seen through Hi, whichever way the kernel learns that (acceptance or the
-	// check).
+	// context, fixed when it is dispatched: once the provider takes it, the participant has seen
+	// through Hi.
 	Lo, Hi int
 	Rev    Rev
 }
@@ -93,6 +88,7 @@ type Turn struct {
 	Running     bool
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
+	NoSteer     bool // its agent refused a steer: it takes none (Codex's review and compact turns)
 	Seen        int  // the thread's turns its agent had been given or made when it last took a message for it
 	Rev         Rev
 }
@@ -113,22 +109,9 @@ type Hold uint8
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
-	HoldCut             // work was cut and maiD won't continue it by itself, or a message didn't arrive
+	HoldCut             // a process ended under a turn or a message on its way in, or the agent refused a message
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
 	HoldFrozen          // a self-check failed on a step that touched it; only a rebuild or a delete clears it
-)
-
-// Cut is a cut waiting for its one check: whether the agent took the message that was on its
-// way in, and whether its last turn finished.
-type Cut uint8
-
-const (
-	CutNone    Cut = iota
-	CutMessage     // a message on its way in was cut; if the agent took it, its turn was cut too
-	CutTurn        // a running turn was cut
-	// CutCheckOnly: settle the message on its way in, but continue and hold nothing: the
-	// person acted after the cut, or had stopped what was cut.
-	CutCheckOnly
 )
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
@@ -144,7 +127,8 @@ type Thread struct {
 	Project  ProjectID
 	Parts    []ParticipantID // its agents, each with its own session
 	Address  ParticipantID   // the participant a message goes to unless it names one
-	Queue    []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
+	Queue    []DeliveryID    // the messages no agent has taken yet, in order
+	Sending  DeliveryID      // the one in Queue on its way in, or 0: until its agent answers, no other goes
 	Hold     Hold
 	Parent   ThreadID
 	Children []ThreadID    // the threads its agents spawned, in order
@@ -155,7 +139,7 @@ type Thread struct {
 	// with the daemon.
 	Open       bool
 	LastActive int64    // State.Now when the thread last did or got anything
-	Archived   bool     // its sessions are released once quiet, and a cut there waits for its person
+	Archived   bool     // its sessions are released once quiet
 	Log        []TurnID // ended turns, in order: what participants hand off to each other
 	Origin     Origin   // how its first session opens; its messages wait until it has
 	Rev        Rev
@@ -185,11 +169,6 @@ type Participant struct {
 	// The warm set and memory pressure skip it until the provider next reports on the session
 	// or the clock ticks.
 	Refused bool
-	Cut     Cut
-	CutAt   int64 // when it was cut, or, by a daemon restart, the thread's last activity before (State.ContinueWithin)
-	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
-	// hasn't acted. A second cut then waits for the person.
-	AutoContinued bool
 	// Settings: what its session runs with, as its agent last reported. Pending: the person's
 	// changes its agent hasn't confirmed, which a rule sends. Each setting stands alone, as in
 	// Codex (thread/settings/update) and ACP (session/set_config_option): the last change to
@@ -217,6 +196,8 @@ const (
 	PDown PState = iota
 	PStarting
 	PUp
+	PStopping // ending politely: nothing new is sent to it
+	PKilling  // ending now, whatever its threads do meanwhile
 )
 
 // Proc is one process slot. The kernel owns generations: it picks the next one when it
@@ -227,15 +208,8 @@ type Proc struct {
 	Parts    []ParticipantID // the sessions it hosts; only appended to
 	State    PState
 	Gen      Gen
-	// KillGen is a Force stop's intent: end generation KillGen. It names a generation, not
-	// threads, so nothing a thread does afterwards (a new message, a new turn, a message on
-	// its way in) can cancel it or redirect it to the next process.
-	KillGen Gen
-	// StopGen is a graceful shutdown's intent: end generation StopGen once no session needs
-	// it (or after a per-session ERelease closed stdin). Nothing new is sent to StopGen.
-	StopGen Gen
-	Caps    Caps // as the generation reported them when it started
-	Rev     Rev
+	Caps     Caps // as the generation reported them when it started
+	Rev      Rev
 }
 
 type EKind uint8
@@ -248,7 +222,6 @@ const (
 	EPrompt          // a message: a new turn, or Steer into the running turn
 	EInterrupt       // end the running turn
 	ERelease         // end one session gracefully (stdin EOF, thread/unsubscribe, session/close)
-	EProbe           // the one check after a cut, against the agent's own record
 	EStopTask        // end one background task (Item) without ending the session
 	ERespond         // answer Request with its row's Answer
 	EConfigure       // set the session's settings to Settings
@@ -256,7 +229,7 @@ const (
 )
 
 var eKindNames = [...]string{EStart: "Start", EKill: "Kill", EStop: "Stop", EOpen: "Open", EPrompt: "Prompt",
-	EInterrupt: "Interrupt", ERelease: "Release", EProbe: "Probe", EStopTask: "StopTask", ERespond: "Respond",
+	EInterrupt: "Interrupt", ERelease: "Release", EStopTask: "StopTask", ERespond: "Respond",
 	EConfigure: "Configure", ETitle: "Title"}
 
 func (k EKind) String() string { return name(eKindNames[:], k) }
@@ -440,7 +413,6 @@ const (
 type Caps struct {
 	Steer     bool // takes a message into its running turn (Claude Code, Codex)
 	Resumable bool // reopens a released session (resume, load)
-	NoHistory bool // can't show its history (ACP v1), so a cut can't be checked
 	StopTask  bool // ends one background task without ending its session
 	Fork      bool // copies a session through a given turn (Codex thread/fork, Claude fork_session)
 }
@@ -583,7 +555,6 @@ const (
 	EvTurnEnded
 	EvDone
 	EvFailed
-	EvProbed
 	EvItem          // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
 	EvAppend        // ItemAppend: Text extends Item's text
 	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
@@ -593,20 +564,11 @@ const (
 )
 
 var evKindNames = [...]string{EvOpened: "Opened", EvAccepted: "Accepted", EvRejected: "Rejected",
-	EvTurnStarted: "TurnStarted", EvTurnEnded: "TurnEnded", EvDone: "Done", EvFailed: "Failed", EvProbed: "Probed",
+	EvTurnStarted: "TurnStarted", EvTurnEnded: "TurnEnded", EvDone: "Done", EvFailed: "Failed",
 	EvItem: "Item", EvAppend: "Append", EvRequest: "Request",
 	EvRequestClosed: "RequestClosed", EvConfig: "Config", EvTitle: "Title"}
 
 func (k EvKind) String() string { return name(evKindNames[:], k) }
-
-type Probe uint8
-
-// The check's answer about the message on its way in, from the agent's own record.
-const (
-	ProbeUnknown  Probe = iota // the check gave no answer
-	ProbeTaken                 // the record has the message
-	ProbeNotTaken              // the record doesn't
-)
 
 type Input struct {
 	Kind     IKind
@@ -622,8 +584,7 @@ type Input struct {
 	Ev       EvKind
 	Effect   EffectID
 	Turn     TurnID
-	Probe    Probe
-	Finished bool // EvProbed: the agent's record shows its last turn ended
+	New      bool // EvOpened: the session starts empty, also if one the provider lost was to be reopened
 	Stale    bool // EvRejected: the session changed outside maiD since its last turn here
 	Key      int
 	Open     bool // IView

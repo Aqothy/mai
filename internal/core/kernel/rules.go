@@ -10,18 +10,17 @@ import (
 func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) {
 	th := s.thread(t)
 	// Reply: a child that owes its parent an answer sends it once it settles. Owes is
-	// cleared in the same step, so the reply exists exactly once, whatever crashes. It is a
-	// steer: it joins the parent's running turn where the agent can steer, ahead of messages
-	// meant for after that turn, as Codex delivers an agent's mail into the running turn.
+	// cleared in the same step, so the reply exists exactly once, whatever crashes. It joins the
+	// parent's running turn where the agent can steer, as Codex delivers an agent's mail into the
+	// running turn.
 	if th.Owes && s.settled(t) {
 		th.Owes = false
 		par, to := th.Parent, th.By
 		if s.Parts[to].Removed {
 			to = s.Threads[par].Address
 		}
-		d := s.newDelivery(0, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t,
-			Steer: true})
-		s.enqueue(par, d, s.steerable(to))
+		d := s.newDelivery(0, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t})
+		s.enqueue(par, d, len(s.Threads[par].Queue))
 		s.noteChanged(t)
 		s.touch(par)
 	}
@@ -31,14 +30,17 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) {
 	s.dispatch(t, b)
 }
 
-// reconcilePart runs the rules of one session: Stop, release, open, what the session is to be
-// told, and the one check after a cut.
+// reconcilePart runs the rules of one session: Stop, release, open, and what the session is to
+// be told.
 func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 	if !s.ready(p) {
 		return
 	}
 	pt := s.part(p)
 	th := s.Threads[pt.Thread]
+	if th.Deleted && s.abandoned(pt.Slot) {
+		return // its process is ended
+	}
 	s.endWork(p, b)
 	if th.Deleted && s.free(p) {
 		s.release(b, p, model.WhyPerson) // whatever waits in it, since nobody can reach it anymore
@@ -64,26 +66,13 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 		s.release(b, p, model.WhyStale)
 	}
 
-	// An import opens at once, so its history shows before anyone sends, and a draft a client
-	// shows does, so its options are live; a fork, like any thread, opens with its first message.
-	if s.eager(p) {
+	if pt.Session == model.SNone && s.wants(p) {
 		s.open(b, p)
 	}
 
 	if len(pt.Pending) > 0 && pt.Session == model.SLive && !s.inFlight(model.EConfigure, p) {
 		e := s.effect(model.EConfigure, p)
 		e.Settings = pt.Pending
-		s.issue(b, e)
-	}
-
-	// The one check after a cut. It reads the agent's own record; it opens no session and
-	// sends nothing, so it runs on a held thread too, and nothing the agent might start by
-	// itself can come of it.
-	if pt.Cut != model.CutNone && !s.inFlight(model.EProbe, p) {
-		e := s.effect(model.EProbe, p)
-		if h := s.head(pt.Thread); s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p {
-			e.Delivery = h
-		}
 		s.issue(b, e)
 	}
 }
@@ -122,58 +111,41 @@ func (s *State) answer(b *model.Batch, r model.RequestID, text string) {
 // dispatch sends t's next message to its participant: one turn at a time per thread, so the
 // next speaker waits for the one that has the floor, then is handed what was said.
 func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
-	head := s.head(t)
-	if s.held(t) || s.Deliveries[head].State != model.DQueued {
-		return // a message on its way in, or being checked, decides what goes next
+	id := s.next(t)
+	if id == 0 {
+		return
 	}
-	d := s.delivery(head)
+	d := s.delivery(id)
 	p := d.To
 	pt := s.part(p)
-	if !s.ready(p) {
-		return
-	}
-	if pt.Session == model.SNone {
-		s.open(b, p)
-		return
-	}
-	if pt.Session != model.SLive || pt.Stale {
-		return // a stale session is reopened first, which imports the turns that ran outside
-	}
-	var join model.TurnID
-	switch {
-	case pt.Running != 0:
-		// A steer joins the running turn, unless the agent can't steer or the turn is
-		// being stopped: a message that joined it would end with it, unanswered. It then
-		// starts the next turn instead.
-		if !d.Steer || !s.steerable(p) {
-			return
-		}
-		join = pt.Running
-	case s.running(t) != 0:
-		return // another participant has the floor
-	}
-	if d.Kind == model.DContinue && !s.mayContinue(p) {
-		// Its thread was archived, or the daemon was down for long, before it could go.
-		s.cancel(t, head)
-		s.hold(t, model.HoldCut)
-		s.touch(t)
-		return
-	}
+	join := pt.Running
 	// Committed as Dispatching before the Prompt can leave (commit, then act). The thread's
 	// turns this participant hasn't seen go with it as handoff context.
-	d.State, d.Stopping = model.DDispatching, false
 	th := s.thread(t)
+	th.Sending, d.State, d.Stopping = id, model.DDispatching, false
 	d.Lo, d.Hi = pt.Seen, len(th.Log)
 	th.LastActive = s.Now
 	e := s.effect(model.EPrompt, p)
-	e.Delivery, e.Turn, e.Steer, e.Lo, e.Hi, e.Own = head, join, join != 0, d.Lo, d.Hi, pt.Lost
+	e.Delivery, e.Turn, e.Steer, e.Lo, e.Hi, e.Own = id, join, join != 0, d.Lo, d.Hi, pt.Lost
 	s.issue(b, e)
 }
 
-// steerable reports whether p runs a turn that a message can join.
+// takes reports whether p's session takes a message: it is open, and not to be reopened first, which
+// imports the turns that ran outside maiD; and it has been sent every setting its person chose. One
+// they changed again before the agent answered goes out after that answer, and what they send next
+// after it.
+func (s *State) takes(p model.ParticipantID) bool {
+	pt := &s.Parts[p]
+	return s.reachable(p) && !pt.Stale && (len(pt.Pending) == 0 || s.hasInflight(func(e model.Effect) bool {
+		return e.Part == p && slices.Equal(e.Settings, pt.Pending)
+	}))
+}
+
+// steerable reports whether p runs a turn that a message can join. One that joined a turn being
+// stopped would end with it, unanswered.
 func (s *State) steerable(p model.ParticipantID) bool {
 	r := s.Parts[p].Running
-	return r != 0 && s.caps(p).Steer && !s.findTurn(r).Stopping
+	return r != 0 && s.caps(p).Steer && !s.findTurn(r).Stopping && !s.findTurn(r).NoSteer
 }
 
 // free reports whether p's session is open with no turn, background task or effect in motion
@@ -196,8 +168,10 @@ func (s *State) idle(p model.ParticipantID) bool {
 	return (s.caps(p).Resumable || s.Threads[s.Parts[p].Thread].Draft) && s.quiet(p)
 }
 
+// waiting reports whether a message is to go to p without its person doing anything more.
 func (s *State) waiting(p model.ParticipantID) bool {
-	return slices.ContainsFunc(s.Threads[s.Parts[p].Thread].Queue, func(d model.DeliveryID) bool {
+	th := s.Threads[s.Parts[p].Thread]
+	return th.Hold == model.HoldNone && slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool {
 		return s.Deliveries[d].To == p
 	})
 }
@@ -264,18 +238,17 @@ func (s *State) release(b *model.Batch, p model.ParticipantID, why model.Why) {
 	s.part(p).Session = model.SClosing
 }
 
-// settled reports whether t has nothing left in motion: no turn, no Prompt or check out,
-// no cut awaiting its check, no message it will still dispatch, and every child settled
-// with its reply sent: an answer still owed to t is work t must take in before it answers.
-// A held thread's queued messages wait for a person, so they don't hold its answer back; a
-// message on its way in or being checked does. A frozen thread is settled: its parent is
-// told, and can act on it.
+// settled reports whether t has nothing left in motion: no turn, no Prompt out, no
+// message it will still dispatch, and every child settled with its reply sent: an answer still
+// owed to t is work t must take in before it answers. A held thread's queued messages wait for
+// a person, so they don't hold its answer back; a message on its way in does. A frozen thread is
+// settled: its parent is told, and can act on it. So is a deleted one, whose agent nobody can stop.
 func (s *State) settled(t model.ThreadID) bool {
 	th := s.Threads[t]
-	if th.Hold == model.HoldFrozen {
+	if th.Hold == model.HoldFrozen || th.Deleted {
 		return true
 	}
-	if s.running(t) != 0 || s.checking(t) || len(th.Queue) > 0 && (!s.held(t) || s.taken(th.Queue) > 0) {
+	if s.running(t) != 0 || len(th.Queue) > 0 && (th.Hold == model.HoldNone || th.Sending != 0) {
 		return false
 	}
 	for _, c := range th.Children {
@@ -288,13 +261,15 @@ func (s *State) settled(t model.ThreadID) bool {
 
 func (s *State) reconcileProc(slot int, b *model.Batch) {
 	p := s.proc(slot)
-	if p.State != model.PDown && p.KillGen == p.Gen {
-		// Force stop: end the generation it named, at once, whatever runs on it: a hung
-		// turn, a Prompt nobody answers, an open or a start that never finishes.
-		if s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EKill && e.Slot == slot }) {
-			return
+	if s.abandoned(slot) {
+		s.kill(slot)
+	}
+	if p.State == model.PKilling {
+		// At once, whatever runs on it: a hung turn, a Prompt nobody answers, an open or a start
+		// that never finishes.
+		if !s.hasInflight(func(e model.Effect) bool { return e.Kind == model.EKill && e.Slot == slot }) {
+			s.issue(b, s.procEffect(model.EKill, slot))
 		}
-		s.issue(b, s.procEffect(model.EKill, slot))
 		return
 	}
 	wanted, used := false, false
@@ -309,35 +284,49 @@ func (s *State) reconcileProc(slot int, b *model.Batch) {
 		p.Gen++
 		p.State = model.PStarting
 		s.issue(b, s.procEffect(model.EStart, slot))
-	case p.State == model.PUp && p.StopGen == 0 && !wanted && !used:
+	case p.State == model.PUp && !wanted && !used:
 		// Polite shutdown: nothing needs the process now.
-		p.StopGen = p.Gen
+		p.State = model.PStopping
 		s.issue(b, s.procEffect(model.EStop, slot))
 	}
 }
 
-// wants reports whether p needs a process: for a message to dispatch, a cut to check, or an
-// import or shown draft to open.
+// abandoned reports whether only deleted threads are left on slot's process: it is ended at once,
+// since nobody can stop an agent that hangs there.
+func (s *State) abandoned(slot int) bool {
+	p := s.Procs[slot]
+	on, starting := s.onSlot(slot), p.State == model.PStarting
+	if starting {
+		on = p.Parts // a session it would open next isn't on record yet
+	}
+	used := false
+	for _, q := range on {
+		if s.Parts[q].Slot != slot || !starting && s.Parts[q].Session == model.SNone {
+			continue
+		}
+		if !s.Threads[s.Parts[q].Thread].Deleted {
+			return false
+		}
+		used = true
+	}
+	return used
+}
+
+// wants reports whether p is to have a session: the first message that waits is for it, or its
+// thread is an import, so its history shows before anyone sends, or a draft a client shows, so its
+// options are live. A fork, like any thread, opens with its first message.
 func (s *State) wants(p model.ParticipantID) bool {
-	pt := s.Parts[p]
-	h := s.head(pt.Thread)
-	return s.Threads[pt.Thread].Hold != model.HoldFrozen &&
-		(pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == p && !s.held(pt.Thread) || s.eager(p))
+	th := &s.Threads[s.Parts[p].Thread]
+	return th.Hold == model.HoldNone && (len(th.Queue) > 0 && s.Deliveries[th.Queue[0]].To == p ||
+		th.Origin.Kind == model.OriginImport && s.opening(p) ||
+		th.Draft && th.Open && !th.Archived && th.Address == p)
 }
 
 // opening reports whether p's thread waits to open as a fork or an import, which p's session
 // does: Origin belongs to the thread's first participant, whoever is addressed now.
 func (s *State) opening(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
-	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && !th.Deleted && th.Parts[0] == p
-}
-
-// eager reports whether p's session opens before any message: an import's, so its history
-// shows, or that of a draft a client shows, so its options are live.
-func (s *State) eager(p model.ParticipantID) bool {
-	th := s.Threads[s.Parts[p].Thread]
-	return s.Parts[p].Session == model.SNone && (th.Origin.Kind == model.OriginImport && s.opening(p) && !s.stopped(s.Parts[p].Thread) ||
-		th.Draft && th.Open && !th.Archived && th.Hold == model.HoldNone && th.Address == p)
+	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && th.Parts[0] == p
 }
 
 // open opens p's session with the person's settings: as its thread's fork or import while that

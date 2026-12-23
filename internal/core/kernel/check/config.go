@@ -36,6 +36,7 @@ const (
 	Requests          // an open session's agent asks its person, and a turn that asked can't end until it is closed; or withdraws it
 	Configs           // the person, or an open session's agent, changes a setting
 	Titles            // an open session's agent names it
+	Gone              // the provider deletes a closed session (Claude Code after 30 days)
 	budgets
 )
 
@@ -52,21 +53,20 @@ type Config struct {
 	// t's first participant is t, and Extra[i]'s is Threads+i.
 	Extra      []model.ThreadID
 	Spawns     []SpawnCall
-	Setup      []model.Input // commands applied before the start, for a state New can't make
 	Script     []model.Input // the person's commands, in order
 	MaxPending int           // kernel steps that may run ahead of the disk (group commit)
 	Budget     Budget
 
 	Shared     bool // instance 0 hosts every session in one process
+	Mixed      bool // an instance 1 hosts them the other way, and new agents run on either
 	Steer      bool // the agent takes a message into its running turn
 	Fork       bool // the provider forks a session through a turn
-	NoHistory  bool // the agent can't show its history (ACP v1), so a cut can't be checked, nor stop a task
-	NoResume   bool // the provider can't reopen a session (ACP without session/load or session/resume)
+	NoResume   bool // the provider can't reopen a session (ACP without session/load or session/resume), and has no background tasks
 	NaturalEnd bool // a turn may end on its own; false: agents run until stopped
 	DiesOnOpen bool // the process exits whenever a session opens on it (a broken install, a bad flag)
 
 	// The kernel's bounds, as in its State.
-	IdleAfter, ContinueWithin     int64
+	IdleAfter                     int64
 	WarmMax, MaxDepth, MaxRunning int
 
 	Open []bool // threads a client shows
@@ -95,6 +95,14 @@ type Seg struct {
 	Inputs   []model.Input
 }
 
+// instance is what the nth thread, or agent, runs on.
+func (c *Config) instance(n int) model.InstanceID {
+	if c.Mixed {
+		return model.InstanceID(n % 2)
+	}
+	return 0
+}
+
 func (c *Config) caps() model.Caps {
-	return model.Caps{Steer: c.Steer, Resumable: !c.NoResume, NoHistory: c.NoHistory, Fork: c.Fork, StopTask: !c.NoHistory}
+	return model.Caps{Steer: c.Steer, Resumable: !c.NoResume, Fork: c.Fork, StopTask: !c.NoResume}
 }

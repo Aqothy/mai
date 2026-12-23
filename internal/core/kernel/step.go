@@ -49,9 +49,9 @@ func (s *State) step(in model.Input, all bool, freeze []model.ThreadID) (model.B
 	case model.IProcStarted:
 		// The supervisor reports a process's start before its end, and the next one starts after it.
 		p := s.proc(in.Slot)
-		p.State, p.Caps = model.PUp, in.Caps
-		for _, q := range p.Parts {
-			s.lose(q) // an update can take away what let it reopen its sessions
+		p.Caps = in.Caps
+		if p.State == model.PStarting {
+			p.State = model.PUp
 		}
 		s.dropInflight(func(e model.Effect) bool { return e.Kind == model.EStart && e.Slot == in.Slot })
 		s.touchProc(in.Slot)
@@ -136,7 +136,7 @@ func (s *State) nextWake() int64 {
 }
 
 // stop applies a person's Stop to one thread: its work is ended, its queue waits, and the
-// messages queued in it as instructions (a person's, a brief, a Continue) are held until the
+// messages queued in it as instructions (a person's, a brief) are held until the
 // person sends them now, as the Codex TUI puts queued messages back in its composer after an
 // interrupt (`codex-rs/tui/src/app/tests.rs`). Replies stay queued: they go with the person's
 // next message. Force stop also ends the processes the thread runs on, at once.
@@ -148,20 +148,18 @@ func (s *State) stop(t model.ThreadID, force bool) {
 			slot := s.slot(p)
 			pr := s.Procs[slot]
 			starting := pr.State == model.PStarting && (s.wants(p) || !slices.ContainsFunc(pr.Parts, s.wants))
-			if s.Parts[p].Session != model.SNone || s.busy(p) || starting {
+			if s.Parts[p].Session != model.SNone || starting {
 				s.kill(slot)
 			}
 		}
 	}
-	if !th.Deleted { // a failed import's hold says why it is gone
-		s.hold(t, model.HoldStopped)
-	}
+	s.hold(t, model.HoldStopped)
 	s.stopWork(t)
 	s.touch(t)
 	kept := th.Queue[:0:0]
 	for _, id := range th.Queue {
 		d := s.delivery(id)
-		if d.State != model.DQueued || d.Kind == model.DReply {
+		if d.Kind == model.DReply || id == th.Sending {
 			kept = append(kept, id)
 			continue
 		}
@@ -172,30 +170,30 @@ func (s *State) stop(t model.ThreadID, force bool) {
 
 // stopWork records a Stop on what it ends: each turn running in t, and the one a message on
 // its way in will start. It stays on them, so a message the person sends next can't lift it,
-// and their end is no cut to continue.
+// and their end is no cut.
 func (s *State) stopWork(t model.ThreadID) {
 	for _, p := range s.Threads[t].Parts {
 		if r := s.Parts[p].Running; r != 0 {
 			s.turn(r).Stopping = true
 		}
 	}
-	if h := s.head(t); s.Deliveries[h].State == model.DDispatching {
-		s.delivery(h).Stopping = true
+	if d := s.Threads[t].Sending; d != 0 {
+		s.delivery(d).Stopping = true
 	}
-	s.settleOnly(t)
 }
 
 // kill ends the process running on slot now, if any, and no later one.
 func (s *State) kill(slot int) {
-	p := s.proc(slot)
-	p.KillGen = p.Gen
+	if p := s.proc(slot); p.State != model.PDown {
+		p.State = model.PKilling
+	}
 }
 
 // agent applies a command from an agent principal. Its credential lives and dies with
 // the caller's session, so it is fenced by the caller's process generation like an event.
 func (s *State) agent(in model.Input) {
 	p := s.Procs[in.Slot]
-	if in.Gen != p.Gen || p.State != model.PUp {
+	if in.Gen != p.Gen || p.State < model.PUp {
 		return
 	}
 	caller := s.Parts[in.Part].Thread
@@ -203,7 +201,7 @@ func (s *State) agent(in model.Input) {
 	if _, ok := s.index().spawns[in.Key]; ok {
 		return // a retried call: the child exists; the tool result names it
 	}
-	if s.stopped(caller) || p.KillGen == p.Gen || s.stopping(in.Part) {
+	if s.stopped(caller) || p.State == model.PKilling || s.stopping(in.Part) {
 		return // a stopped agent starts no new work
 	}
 	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth || s.MaxRunning > 0 && s.working(s.root(caller)) >= s.MaxRunning {
@@ -232,8 +230,8 @@ func (s *State) stopping(p model.ParticipantID) bool {
 	if r := s.Parts[p].Running; r != 0 {
 		return s.findTurn(r).Stopping
 	}
-	h := s.Deliveries[s.head(s.Parts[p].Thread)]
-	return h.State == model.DDispatching && h.To == p && h.Stopping
+	d := s.Deliveries[s.Threads[s.Parts[p].Thread].Sending]
+	return d.To == p && d.Stopping
 }
 
 // spawn starts thread child, with an agent of inst, on a brief of kind from by's thread; by
@@ -255,8 +253,11 @@ func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.I
 
 func (s *State) event(in model.Input) {
 	p := s.Procs[in.Slot]
-	if in.Gen != p.Gen || p.State != model.PUp {
+	if in.Gen != p.Gen || p.State < model.PUp {
 		return // fenced: an older process, or one the kernel already counts as gone
+	}
+	if in.Ev == model.EvFailed && p.State == model.PKilling {
+		return // the kill's doing, not the provider's word on the command, which the exit voids
 	}
 	if content(in) {
 		s.stream(in)
@@ -274,7 +275,10 @@ func (s *State) event(in model.Input) {
 	case model.EvOpened:
 		pt.Session = model.SLive
 		s.answered(in.Part, e.Settings, in.Settings)
-		if e.Origin.Kind != model.OriginNew {
+		switch {
+		case in.New:
+			s.lost(in.Part)
+		case e.Origin.Kind != model.OriginNew:
 			// The session has every copied turn through Origin.At, and none another participant
 			// added since.
 			th.Origin.Via = model.ViaNative
@@ -285,10 +289,16 @@ func (s *State) event(in model.Input) {
 		d.Turn = in.Turn
 		pt.Seen, pt.Lost = d.Hi, 0
 		s.settle(pt.Thread, model.DAccepted, model.HeldNo)
-		if !e.Steer {
-			s.startTurn(in.Part, in.Turn, d.Stopping)
+		// The agent decides which turn takes it: Claude Code runs a steer that comes after its turn
+		// as a turn of its own, and folds a message into one it started itself meanwhile.
+		if pt.Running != in.Turn {
+			s.startTurn(in.Part, in.Turn, false)
 		}
-		s.turn(in.Turn).Seen = pt.Seen
+		tu := s.turn(in.Turn)
+		tu.Seen = pt.Seen
+		if d.Stopping {
+			tu.Stopping = true
+		}
 	case model.EvRejected:
 		d := s.delivery(e.Delivery)
 		if in.Stale {
@@ -298,15 +308,11 @@ func (s *State) event(in model.Input) {
 		case d.Stopping && d.Kind != model.DReply:
 			// The person's Stop holds it, like any message queued before it.
 			s.settle(pt.Thread, model.DHeld, model.HeldStopped)
-		case d.Replaced:
-			d.State = model.DQueued
-			s.cancel(pt.Thread, e.Delivery)
-		case in.Stale:
-			d.State = model.DQueued
-		case e.Steer, pt.Running != 0:
-			// The turn ended first, or takes no message (Codex's review and compact turns): it
-			// starts the next turn.
-			d.State, d.Steer = model.DQueued, false
+		case in.Stale, e.Steer, pt.Running != 0:
+			th.Sending, d.State = 0, model.DQueued // it goes once the session is reopened, or as the next turn
+			if e.Steer {
+				s.turn(e.Turn).NoSteer = true
+			}
 		default:
 			// The agent refused it (Codex's input_too_large): sent again, it would again.
 			s.settle(pt.Thread, model.DHeld, model.HeldNotArrived)
@@ -316,11 +322,10 @@ func (s *State) event(in model.Input) {
 		}
 	case model.EvTurnStarted:
 		// What starts by itself on a process being killed ends with it.
-		s.startTurn(in.Part, in.Turn, p.KillGen == p.Gen)
+		s.startTurn(in.Part, in.Turn, p.State == model.PKilling)
 	case model.EvTurnEnded:
 		s.endTurn(in.Part)
-		th.LastActive = s.Now    // a turn cut short isn't activity: its age decides whether maiD continues it
-		pt.AutoContinued = false // the provider ended a turn: the work went on
+		th.LastActive = s.Now
 	case model.EvDone, model.EvFailed:
 		s.outcome(e, in)
 	case model.EvRequest:
@@ -338,8 +343,6 @@ func (s *State) event(in model.Input) {
 		pt.Settings = merge(pt.Settings, in.Settings)
 	case model.EvRequestClosed:
 		s.closeRequest(in.Request)
-	case model.EvProbed:
-		s.checked(in.Part, in.Probe, in.Finished)
 	case model.EvItem: // a background task's
 		s.upsert(in)
 		th.LastActive = s.Now
@@ -356,8 +359,6 @@ func (s *State) outcome(e model.Effect, in model.Input) {
 		s.answered(e.Part, e.Settings, in.Settings)
 	case model.ERespond:
 		s.closeRequest(e.Request) // refused, it was gone already
-	case model.EProbe:
-		s.checked(e.Part, model.ProbeUnknown, false)
 	case model.EOpen:
 		pt.Session, pt.Stale = model.SNone, false
 		if e.Origin.Kind == model.OriginFork {
@@ -384,13 +385,13 @@ func (s *State) outcome(e model.Effect, in model.Input) {
 			s.thread(e.Thread).LastActive = s.Now
 			return
 		}
-		s.lose(e.Part)
 		pt.Session, pt.Stale = model.SNone, false
 		s.endSession(e.Part)
 		if s.perSession(e.Part) {
 			// A process of its own (Claude Code) is exiting on stdin EOF: nothing opens on it.
-			p := s.proc(e.Slot)
-			p.StopGen = p.Gen
+			if p := s.proc(e.Slot); p.State == model.PUp {
+				p.State = model.PStopping
+			}
 		}
 	}
 }
@@ -485,11 +486,11 @@ func merge(base, changes []model.Setting) []model.Setting {
 }
 
 // openFailed: opening p's session failed, or its process ended first. Starting it again might
-// end the same way, so its person decides, by a message.
+// end the same way, so if something waits for it, its person decides, by a message.
 func (s *State) openFailed(p model.ParticipantID) {
 	t := s.Parts[p].Thread
-	if s.Parts[p].Removed || s.Threads[t].Hold == model.HoldFrozen {
-		return // nobody waits for it, or its rebuild opens it again
+	if !s.wants(p) {
+		return
 	}
 	if s.Threads[t].Origin.Kind == model.OriginImport && s.opening(p) {
 		// An import that fails leaves nothing, as in Codex and Claude: the thread goes, and
