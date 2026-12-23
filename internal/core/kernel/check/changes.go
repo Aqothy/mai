@@ -7,29 +7,42 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-func inputKey(in model.Input) uint64 {
-	var e model.Enc
-	e.Input(in)
+// encs are encoders used again: a search encodes gigabytes.
+var encs = sync.Pool{New: func() any { return new(model.Enc) }}
+
+func encoder(noRevs bool) *model.Enc {
+	e := encs.Get().(*model.Enc)
+	e.B, e.NoRevs = e.B[:0], noRevs
+	return e
+}
+
+// hash is the fingerprint of what enc encodes, but for its revisions.
+func hash(enc func(*model.Enc)) uint64 {
+	e := encoder(true)
+	defer encs.Put(e)
+	enc(e)
 	return maphash.Bytes(seed, e.B)
 }
 
-func sameState(a, b *k.State) bool {
-	var x, y model.Enc
-	a.Encode(&x)
-	b.Encode(&y)
+func same[T any](a, b T, enc func(*model.Enc, T)) bool {
+	x, y := encoder(false), encoder(false)
+	defer encs.Put(x)
+	defer encs.Put(y)
+	enc(x, a)
+	enc(y, b)
 	return bytes.Equal(x.B, y.B)
 }
 
+func encodeState(e *model.Enc, s *k.State) { s.Encode(e) }
+
 func sameStep(a *k.State, ab model.Batch, b *k.State, bb model.Batch) bool {
-	var x, y model.Enc
-	x.Batch(ab)
-	y.Batch(bb)
-	return bytes.Equal(x.B, y.B) && sameState(a, b)
+	return same(ab, bb, (*model.Enc).Batch) && same(a, b, encodeState)
 }
 
 // checkChanges checks that b's Changes name exactly the rows that differ between before and
@@ -86,10 +99,7 @@ func (d *rowDiff) add(c model.Change) {
 func diffRows[T any](d *rowDiff, row model.Row, before, after []T, enc func(*model.Enc, T), present, gone func(T) bool) {
 	for i, r := range after {
 		if i < len(before) {
-			var x, y model.Enc
-			enc(&x, before[i])
-			enc(&y, r)
-			if bytes.Equal(x.B, y.B) {
+			if same(before[i], r, enc) {
 				continue
 			}
 		} else if present != nil && !present(r) {
@@ -103,16 +113,12 @@ func diffRows[T any](d *rowDiff, row model.Row, before, after []T, enc func(*mod
 	}
 }
 
-// sameChange compares two changes, and the items they carry by value.
+// sameChange compares two changes, and the items they carry by value but for their revisions.
 func sameChange(a, b model.Change) bool {
-	x, y := model.Enc{NoRevs: true}, model.Enc{NoRevs: true}
-	for e, c := range map[*model.Enc]*model.Change{&x: &a, &y: &b} {
-		if c.Item != nil {
-			e.Item(*c.Item)
-			c.Item = nil
-		}
-	}
-	return a == b && bytes.Equal(x.B, y.B)
+	x, y := a.Item, b.Item
+	a.Item, b.Item = nil, nil
+	return a == b && (x == nil) == (y == nil) &&
+		(x == nil || hash(func(e *model.Enc) { e.Item(*x) }) == hash(func(e *model.Enc) { e.Item(*y) }))
 }
 
 // diffItems expects a put for each item that is new or whose fields changed, and an append
@@ -148,10 +154,7 @@ func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 		}
 		was, segs := pre.Len, len(pre.Segs)
 		pre.Segs, pre.Len, pre.Rev, pre.MetaRev = it.Segs, it.Len, it.Rev, it.MetaRev
-		var x, y model.Enc
-		x.Item(pre)
-		y.Item(it)
-		if !bytes.Equal(x.B, y.B) {
+		if !same(pre, it, (*model.Enc).Item) {
 			row := it
 			row.Segs = nil
 			d.add(model.Change{Row: model.RowItem, Key: int(i), Item: &row})

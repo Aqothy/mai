@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"runtime/debug"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -12,27 +12,44 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// TestMain collects garbage only as the heap nears a limit: so little of it is live that a
-// percentage of that would have every core stop for the collector most of the time.
+const asWorker = "MAID_CHECK_WORKER"
+
 func TestMain(m *testing.M) {
-	debug.SetGCPercent(-1)
-	debug.SetMemoryLimit(512 << 20)
+	if os.Getenv(asWorker) != "" {
+		Work(Task.Do)
+		return
+	}
 	os.Exit(m.Run())
+}
+
+var pool = NewPool(func() *exec.Cmd {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), asWorker+"=1")
+	cmd.Stderr = os.Stderr
+	return cmd
+})
+
+func do(t *testing.T, task Task) Answer {
+	t.Helper()
+	a, err := pool.Do(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Violation != "" {
+		t.Fatal(a.Result)
+	}
+	return a
 }
 
 func TestScopes(t *testing.T) {
 	t.Parallel()
-	for _, c := range Scopes() {
+	for i, c := range Scopes() {
 		if testing.Short() && c.Budget[Free] > 0 {
 			continue // these hold most of the states, and the walks give any command too
 		}
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
-			if r := Run(c); r.Violation != "" {
-				t.Fatal(r)
-			} else {
-				t.Log(r)
-			}
+			t.Log(do(t, Task{Scope: i}).Result)
 		})
 	}
 }
@@ -50,26 +67,19 @@ func TestActBeforeCommit(t *testing.T) {
 // The walks also reach every kind of input and effect, and every command both done and refused:
 // a kind added to the model that the world never makes fails here, not in use.
 func TestSwarm(t *testing.T) {
-	t.Parallel() // its walks fill the cores the last scopes leave idle
-	seeds := 40_000
+	t.Parallel()
+	blocks := 200 // of 200 walks
 	if testing.Short() {
-		seeds = 2_000
+		blocks = 10
 	}
-	const shards = 16
 	first := rand.Uint64()
 	var saw sync.Map
 	t.Run("walks", func(t *testing.T) {
-		for shard := range uint64(shards) {
-			t.Run(fmt.Sprint(shard), func(t *testing.T) {
+		for i := range uint64(blocks) {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
 				t.Parallel()
-				for i := range uint64(seeds / shards) {
-					seed := first + shard<<32 + i
-					r := rand.New(rand.NewPCG(seed, 0))
-					c := Swarm(r.IntN)
-					c.Saw = func(in model.Input, b model.Batch) { note(&saw, in, b) }
-					if res := Walk(c, r.IntN); res.Violation != "" {
-						t.Fatalf("seed %d, %s: %s", seed, c.Name, res)
-					}
+				for _, kind := range do(t, Task{Walks: 200, Seed: first + i}).Saw {
+					saw.Store(kind, true)
 				}
 			})
 		}
@@ -78,7 +88,7 @@ func TestSwarm(t *testing.T) {
 		return
 	}
 	want := func(what any) {
-		if _, ok := saw.Load(what); !ok {
+		if _, ok := saw.Load(kindName(what)); !ok {
 			t.Errorf("no walk has %v", what)
 		}
 	}
@@ -94,24 +104,6 @@ func TestSwarm(t *testing.T) {
 	for k := model.CKind(0); known(k); k++ {
 		want(answered{k, model.ROK})
 		want(answered{k, model.RInvalid})
-	}
-}
-
-type answered struct {
-	cmd model.CKind
-	as  model.Result
-}
-
-func note(saw *sync.Map, in model.Input, b model.Batch) {
-	saw.Store(in.Kind, true)
-	switch in.Kind {
-	case model.ICommand:
-		saw.Store(answered{in.Cmd, b.Replies[0].Result}, true)
-	case model.IEvent:
-		saw.Store(in.Ev, true)
-	}
-	for _, e := range b.Effects {
-		saw.Store(e.Kind, true)
 	}
 }
 

@@ -20,24 +20,14 @@ type Edge struct {
 
 // Group is moves of one kind. A walk picks a kind first, so that the person's many commands
 // don't crowd out what the world does, nor the commands on many things those on few.
-type Group struct {
-	Late  bool // they can wait for the rest: what uses up a budget, or ends an agent's work
-	Moves []func() Edge
-}
-
-func All(gs []Group) []func() Edge {
-	var out []func() Edge
-	for _, g := range gs {
-		out = append(out, g.Moves...)
-	}
-	return out
-}
+type Group []func() Edge
 
 // moves collects what may happen next in n. Each is only carried out when taken, so a walk
 // pays for one, and the exhaustive search holds one successor of each state on its path.
 type moves struct {
 	c    *Config
 	n    *Node
+	all  bool
 	out  []Group
 	join bool // what is added joins the last group
 }
@@ -45,10 +35,10 @@ type moves struct {
 // add offers a move: do carries it out on a copy of the node.
 func (ms *moves) add(l label, do func(m *Node) error) {
 	if !ms.join {
-		ms.out = append(ms.out, Group{})
+		ms.out = append(ms.out, nil)
 	}
 	g := &ms.out[len(ms.out)-1]
-	g.Moves = append(g.Moves, func() Edge { return ms.n.edge(ms.c, l, do) })
+	*g = append(*g, func() Edge { return ms.n.edge(ms.c, l, do) })
 }
 
 // edge carries out do on a copy of n.
@@ -63,24 +53,25 @@ func (n *Node) edge(c *Config, l label, do func(m *Node) error) Edge {
 
 // ends is add, for the end of an agent's work.
 func (ms *moves) ends(l label, do func(m *Node) error) {
-	ms.add(l, do)
-	ms.out[len(ms.out)-1].Late = true
+	if ms.all {
+		ms.add(l, do)
+	}
 }
 
 // spend is add, for a move that uses up one of budget b, if any is left.
 func (ms *moves) spend(b int, l label, do func(m *Node) error) {
-	if ms.n.Left[b] > 0 {
+	if ms.all && ms.n.Left[b] > 0 {
 		ms.add(l, func(m *Node) error {
 			m.Left[b]--
 			return do(m)
 		})
-		ms.out[len(ms.out)-1].Late = true
 	}
 }
 
-// Successors enumerates every action enabled in n.
-func Successors(c *Config, n *Node) []Group {
-	ms := &moves{c: c, n: n}
+// Successors enumerates every action enabled in n or, if not all, those that can't wait: neither
+// what uses up a budget nor the end of an agent's work.
+func Successors(c *Config, n *Node, all bool) []Group {
+	ms := &moves{c: c, n: n, all: all}
 	ms.clients()
 	if len(n.Pending) < c.MaxPending {
 		ms.kernelTakes()
@@ -126,7 +117,7 @@ func Successors(c *Config, n *Node) []Group {
 			return restart(true)(m)
 		})
 	}
-	if len(ms.out) == 0 && n.K.wake > 0 {
+	if all && len(ms.out) == 0 && n.K.wake > 0 {
 		ms.steps(labelf("the clock reaches the time the kernel asked to be woken at"), model.Input{Kind: model.ITick, At: n.K.wake})
 	}
 	return ms.out
@@ -159,7 +150,7 @@ func (ms *moves) clients() {
 	}
 	// A client sends its commands in order, so another decision waits until the last one left.
 	for _, budget := range decisions {
-		if n.Sent < len(n.Script) || n.Left[budget] == 0 {
+		if !ms.all || n.Sent < len(n.Script) || n.Left[budget] == 0 {
 			continue
 		}
 		all := n.offers(c, budget)
@@ -429,7 +420,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		})
 	}
 	if !w.Hung {
-		if !w.asks() && ms.c.NaturalEnd {
+		if !w.asks() {
 			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
 				m.endTurn(p)
 				return nil
@@ -465,7 +456,7 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 		push(&last.Inputs, in)
 	}
 	old := n.K
-	r, key := stepped{}, stepKey{old.key, inputKey(in), fault}
+	r, key := stepped{}, stepKey{old.key, hash(func(e *model.Enc) { e.Input(in) }), fault}
 	ok := false
 	if c.steps != nil {
 		r, ok = c.steps[key]
@@ -569,7 +560,7 @@ func kernelStep(old *kstate, in model.Input, fault bool) (out *kstate, b model.B
 			return nil, b, fmt.Errorf("the rules weren't done: run again, they change %v and send %v", fb.Changes, fb.Effects)
 		}
 		u := s.Undone()
-		if !sameState(&u, &old.State) {
+		if !same(&u, &old.State, encodeState) {
 			return nil, b, fmt.Errorf("undoing the step doesn't restore the state before it")
 		}
 		if err := checkChanges(&old.State, &s, in, b); err != nil {
@@ -761,10 +752,6 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 	}
 	switch e.Kind {
 	case model.EOpen:
-		if c.DiesOnOpen {
-			n.exit(c, e.Slot)
-			return
-		}
 		if o := e.Origin; o.Kind == model.OriginFork {
 			src := &n.Parts[o.From]
 			if log := n.D.Threads[n.D.Parts[o.From].Thread].Log; src.Lost || slices.Index(log, o.At) < src.LostAt {

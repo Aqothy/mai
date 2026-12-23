@@ -2,11 +2,9 @@ package check
 
 import (
 	"fmt"
-	"os"
 	"reflect"
 	"runtime/metrics"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -17,19 +15,12 @@ import (
 // search then follows one endless path, every frame on it keeps its successors, and with the
 // journal on each holds the whole input history, so memory grows with the square of the depth.
 // Real paths are under 200 steps, so a longer one is reported as the violation it is: an
-// automatic loop with no bound, whatever rule causes it. The heap cap covers everything else,
-// across every run in the process (cases run in parallel).
-var MaxPath = 1000
-
-// MaxHeap is the live heap, in bytes, at which every run stops; MAID_CHECK_HEAP_GB overrides it.
-var MaxHeap = heapCap()
-
-func heapCap() uint64 {
-	if gb, err := strconv.ParseUint(os.Getenv("MAID_CHECK_HEAP_GB"), 10, 64); err == nil && gb > 0 {
-		return gb << 30
-	}
-	return 6 << 30
-}
+// automatic loop with no bound, whatever rule causes it. The heap cap, in bytes, covers
+// everything else.
+var (
+	MaxPath        = 1000
+	MaxHeap uint64 = 2 << 30
+)
 
 func heapOver() bool {
 	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
@@ -63,7 +54,6 @@ func Run(c Config) Result {
 	var (
 		res   Result
 		stack []frame
-		enc   = model.Enc{NoRevs: true}
 		done  = map[uint64]bool{} // whether every path from a state seen was followed
 	)
 	fail := func(n *Node, l label, format string, args ...any) Result {
@@ -88,7 +78,7 @@ func Run(c Config) Result {
 				return fail(n, next.Label, "%v", next.Err)
 			}
 		}
-		key := n.key(&enc)
+		key := hash(n.encode)
 		over, seen := done[key]
 		switch {
 		case seen && !over:
@@ -102,9 +92,9 @@ func Run(c Config) Result {
 				return fail(n, next.Label, "a path longer than %d steps: something repeats without bound", MaxPath)
 			}
 			if res.States&(1<<10-1) == 0 && heapOver() {
-				return fail(n, label{}, "heap over %d GiB: stopped before it takes the machine", MaxHeap>>30)
+				return fail(n, label{}, "heap over %d GiB", MaxHeap>>30)
 			}
-			succ := All(Successors(&c, n))
+			succ := slices.Concat(Successors(&c, n, true)...)
 			stack = append(stack, frame{key, next.Label, n, succ})
 			res.MaxDepth = max(res.MaxDepth, len(stack))
 			if len(succ) == 0 {
@@ -144,7 +134,10 @@ func Walk(c Config, pick func(n int) int) Result {
 		return res
 	}
 	for {
-		succ := Successors(&c, n)
+		succ := Successors(&c, n, pick(1+c.Patience) == 0)
+		if len(succ) == 0 {
+			succ = Successors(&c, n, true)
+		}
 		if len(succ) == 0 {
 			res.Terminal++
 			if err := goals(&c, n); err != nil {
@@ -152,12 +145,7 @@ func Walk(c Config, pick func(n int) int) Result {
 			}
 			return res
 		}
-		if late, goes := split(succ); len(late) > 0 && len(goes) > 0 {
-			if succ = goes; pick(1+c.Patience) == 0 {
-				succ = late
-			}
-		}
-		g := succ[pick(len(succ))].Moves
+		g := succ[pick(len(succ))]
 		e := g[pick(len(g))]()
 		path = append(path, e.Label)
 		res.States++
@@ -169,18 +157,6 @@ func Walk(c Config, pick func(n int) int) Result {
 		}
 		n = e.Next
 	}
-}
-
-// split parts the moves that can wait from the rest.
-func split(gs []Group) (late, goes []Group) {
-	for _, g := range gs {
-		if g.Late {
-			late = append(late, g)
-		} else {
-			goes = append(goes, g)
-		}
-	}
-	return late, goes
 }
 
 func (r Result) String() string {

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -36,8 +35,8 @@ var survivorsFile string
 var skipped = map[string]bool{"asserts.go": true}
 
 func main() {
-	if mutantOn != nil {
-		worker()
+	if withMutant != nil {
+		check.Work(withMutant)
 		return
 	}
 	d := &driver{noticed: map[int]string{}}
@@ -218,16 +217,14 @@ func (d *driver) build() error {
 	return nil
 }
 
-// each calls do on 0 to n-1, each core GOMAXPROCS allows with a worker of its own.
-func (d *driver) each(n int, do func(w *proc, i int)) {
+// each calls do on 0 to n-1, as many at once as there are cores.
+func each(n int, do func(i int)) {
 	next := make(chan int)
 	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
-			w := &proc{path: filepath.Join(d.dir, "worker")}
-			defer w.stop()
 			for i := range next {
-				do(w, i)
+				do(i)
 			}
 		})
 	}
@@ -254,7 +251,7 @@ func (d *driver) units(mutants []int) error {
 	if err := run(0); err != nil {
 		return fmt.Errorf("the unit tests fail without a mutant: %w", err)
 	}
-	d.each(len(mutants), func(_ *proc, i int) {
+	each(len(mutants), func(i int) {
 		if run(mutants[i]) != nil {
 			d.notice(mutants[i], "the unit tests")
 		}
@@ -271,29 +268,30 @@ const (
 )
 
 func (d *driver) checker(mutants []int, say func(string)) error {
-	configs := check.Scopes()
-	name := func(p probe) string {
-		if p.Walks > 0 {
-			return fmt.Sprintf("random walks %d", p.Walks)
+	pool := check.NewPool(func() *exec.Cmd { return exec.Command(filepath.Join(d.dir, "worker")) })
+	scopes := check.Scopes()
+	name := func(t check.Task) string {
+		if t.Walks > 0 {
+			return "random walks"
 		}
-		return configs[p.Scope].Name
+		return scopes[t.Scope].Name
 	}
-	var probes []probe
+	var tasks []check.Task
 	for i := range uint64(walkBlocks) {
-		probes = append(probes, probe{Walks: i + 1})
+		tasks = append(tasks, check.Task{Walks: 100, Seed: i})
 	}
-	for i := range configs {
-		probes = append(probes, probe{Scope: i})
+	for i := range scopes {
+		tasks = append(tasks, check.Task{Scope: i, MaxStates: maxStates})
 	}
-	base := make(map[probe]answer, len(probes))
+	base := make(map[check.Task]check.Answer, len(tasks))
 	var failed error
-	d.each(len(probes), func(w *proc, i int) {
-		a, err := w.ask(task{probe: probes[i], MaxStates: maxStates})
+	each(len(tasks), func(i int) {
+		a, err := pool.Do(tasks[i])
 		if err == nil && a.Violation != "" && a.States <= maxStates {
-			err = fmt.Errorf("%s fails without a mutant: %s", name(probes[i]), a.Violation)
+			err = fmt.Errorf("%s fails without a mutant: %s", name(tasks[i]), a.Violation)
 		}
 		d.mu.Lock()
-		base[probes[i]], failed = a, cmp.Or(failed, err)
+		base[tasks[i]], failed = a, cmp.Or(failed, err)
 		for i, differs := range a.Differs {
 			d.differs[i] = d.differs[i] || differs
 		}
@@ -302,73 +300,26 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 	if failed != nil {
 		return failed
 	}
-	probes = slices.DeleteFunc(probes, func(p probe) bool { return base[p].States > maxStates })
-	say(fmt.Sprintf("%d blocks of walks and %d scopes pass without a mutant", walkBlocks, len(probes)-walkBlocks))
-	slices.SortStableFunc(probes[walkBlocks:], func(a, b probe) int { return cmp.Compare(base[a].States, base[b].States) })
-	done := 0
-	d.each(len(mutants), func(w *proc, i int) {
+	tasks = slices.DeleteFunc(tasks, func(t check.Task) bool { return base[t].States > maxStates })
+	say(fmt.Sprintf("%d blocks of walks and %d scopes pass without a mutant", walkBlocks, len(tasks)-walkBlocks))
+	slices.SortStableFunc(tasks[walkBlocks:], func(a, b check.Task) int { return cmp.Compare(base[a].States, base[b].States) })
+	each(len(mutants), func(i int) {
 		m := mutants[i]
-		for _, p := range probes {
-			if !base[p].Differs[m] { // it changes nothing there
+		for _, t := range tasks {
+			if !base[t].Differs[m] { // it changes nothing there
 				continue
 			}
-			a, err := w.ask(task{probe: p, Mutant: m, MaxStates: 1000 + 20*base[p].States})
+			with := t
+			with.Mutant, with.MaxStates = m, 1000+20*base[t].States
+			a, err := pool.Do(with)
 			if err != nil {
 				a.Violation = "the checker died: " + err.Error()
 			}
 			if a.Violation != "" {
-				d.notice(m, name(p)+": "+a.Violation)
+				d.notice(m, name(t)+": "+a.Violation)
 				break
 			}
 		}
-		d.mu.Lock()
-		if done++; done%200 == 0 {
-			say(fmt.Sprintf("%d of %d run through the checker, %d noticed in all", done, len(mutants), len(d.noticed)))
-		}
-		d.mu.Unlock()
 	})
 	return nil
-}
-
-// proc is a worker process, started when first asked. A mutant can end it; the next question
-// then starts another.
-type proc struct {
-	path string
-	cmd  *exec.Cmd
-	in   io.WriteCloser
-	out  *json.Decoder
-}
-
-func (p *proc) ask(t task) (a answer, err error) {
-	if p.cmd == nil {
-		p.cmd = exec.Command(p.path)
-		p.cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "MAID_CHECK_HEAP_GB=1")
-		var out io.Reader
-		if p.in, err = p.cmd.StdinPipe(); err != nil {
-			return a, err
-		}
-		if out, err = p.cmd.StdoutPipe(); err != nil {
-			return a, err
-		}
-		if err = p.cmd.Start(); err != nil {
-			return a, err
-		}
-		p.out = json.NewDecoder(out)
-	}
-	if err = json.NewEncoder(p.in).Encode(t); err == nil {
-		err = p.out.Decode(&a)
-	}
-	if err != nil {
-		p.stop()
-	}
-	return a, err
-}
-
-func (p *proc) stop() {
-	if p.cmd != nil {
-		// Its answer, if any, was read: how it ends says nothing.
-		_ = p.cmd.Process.Kill()
-		_ = p.cmd.Wait()
-		p.cmd = nil
-	}
 }

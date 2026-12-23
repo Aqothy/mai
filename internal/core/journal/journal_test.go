@@ -30,7 +30,7 @@ func recorded(name string) ([]Segment, *k.State) {
 	cfg.Journal = true
 	r := rand.New(rand.NewPCG(1, 0))
 	n := check.Initial(&cfg)
-	for succ := check.All(check.Successors(&cfg, n)); len(succ) > 0; succ = check.All(check.Successors(&cfg, n)) {
+	for succ := slices.Concat(check.Successors(&cfg, n, true)...); len(succ) > 0; succ = slices.Concat(check.Successors(&cfg, n, true)...) {
 		e := succ[r.IntN(len(succ))]()
 		if len(e.Next.Segs) > len(n.Segs) && len(n.Segs[0].Inputs) < 20 {
 			e = succ[0]() // the crash is offered last

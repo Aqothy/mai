@@ -11,15 +11,17 @@ import (
 // Scopes are what the checker explores: every provider shape, in every situation, against
 // every kind of trouble. They are generated, so a new command, event or budget meets all the
 // others without anyone thinking of the scenario that breaks it.
-func Scopes() []Config {
+var Scopes = sync.OnceValue(func() []Config {
 	shapes := []Config{
-		{Name: "claude", Steer: true, Fork: true},
-		{Name: "codex", Shared: true, Steer: true, Fork: true},
 		{Name: "acp", Shared: true, NoResume: true},
+		{Name: "codex", Shared: true, Steer: true, Fork: true},
+		{Name: "claude", Steer: true, Fork: true},
 	}
+	// The largest scopes are the last: Go starts a test's parallel subtests from there, and a run is
+	// as long as the one that ends last.
 	var out []Config
 	for _, sh := range shapes {
-		sh.MaxPending, sh.NaturalEnd, sh.IdleAfter = 1, true, 1
+		sh.MaxPending, sh.IdleAfter = 1, 1
 		add := func(c Config, name string, troubles ...int) {
 			c.Name += "/" + name
 			for _, b := range troubles {
@@ -34,8 +36,16 @@ func Scopes() []Config {
 		one := sh
 		one.Threads, one.Script = 1, []model.Input{send(0)}
 
-		// Situations one thread doesn't make by itself, each with any trouble: first, since the
-		// largest scopes are here, and a run is as long as the one that ends last.
+		// One thread, and any two troubles, a command its person gives at any moment among them:
+		// with its person answering what a trouble leaves to them, and one trouble without.
+		for a := range budgets {
+			add(one, "one", a)
+			for b := range a + 1 {
+				add(one, "one", a, b, Persons)
+			}
+		}
+
+		// Situations one thread doesn't make by itself, each with any trouble.
 		tree := one // a subagent, with one of its own, under every ceiling
 		tree.Spawns = []SpawnCall{{0, 1}, {1, 2}}
 		tree.MaxDepth, tree.MaxRunning = 1, 1
@@ -62,27 +72,18 @@ func Scopes() []Config {
 		for _, s := range []struct {
 			name string
 			cfg  Config
-		}{{"tree", tree}, {"chat", chat}, {"two", two}, {"fork", fork}, {"import", imported}, {"fork chat", forkChat}, {"draft", draft}} {
+		}{{"chat", chat}, {"two", two}, {"fork", fork}, {"import", imported}, {"fork chat", forkChat}, {"draft", draft}, {"tree", tree}} {
 			for b := range budgets {
 				add(s.cfg, s.name, b, Persons)
 			}
 		}
-
-		// One thread, and any two troubles, a command its person gives at any moment among them:
-		// with its person answering what a trouble leaves to them, and one trouble without.
-		for a := range budgets {
-			add(one, "one", a)
-			for b := range a + 1 {
-				add(one, "one", a, b, Persons)
-			}
-		}
 	}
-	return slices.Clip(out)
-}
+	return out
+})
 
 // situations is the first scope of each shape and situation.
 var situations = sync.OnceValue(func() []Config {
-	return slices.CompactFunc(Scopes(), func(a, b Config) bool {
+	return slices.CompactFunc(slices.Clone(Scopes()), func(a, b Config) bool {
 		x, _, _ := strings.Cut(a.Name, "+")
 		y, _, _ := strings.Cut(b.Name, "+")
 		return x == y

@@ -146,13 +146,10 @@ func pop[T any](q *[]T) T {
 var seed = maphash.MakeSeed()
 
 func newState(s k.State, wake int64) *kstate {
-	e := model.Enc{NoRevs: true}
-	s.Encode(&e)
-	return &kstate{State: s, key: maphash.Bytes(seed, e.B), wake: wake}
+	return &kstate{State: s, key: hash(s.Encode), wake: wake}
 }
 
-func (n *Node) key(e *model.Enc) uint64 {
-	e.B = e.B[:0]
+func (n *Node) encode(e *model.Enc) {
 	for _, k := range []uint64{n.K.key, n.D.key, n.PK.key(), n.PD.key()} {
 		e.I64(int64(k))
 	}
@@ -208,7 +205,6 @@ func (n *Node) key(e *model.Enc) uint64 {
 	inputs(n.Script[min(len(n.Script), n.scripted()):])
 	small(e, []int{n.Sent, int(n.NextTurn), int(n.NextItem), int(n.NextReq), n.NextValue, int(n.NextChild)})
 	small(e, n.Left[:])
-	return maphash.Bytes(seed, e.B)
 }
 
 // scripted is where the part of the script that tells nodes apart starts: with no resend left,
@@ -232,9 +228,6 @@ func Initial(c *Config) *Node {
 	s := k.New(c.Threads, 0, 1, c.Shared)
 	s.IdleAfter, s.WarmMax = c.IdleAfter, c.WarmMax
 	s.MaxDepth, s.MaxRunning = c.MaxDepth, c.MaxRunning
-	for t, open := range c.Open {
-		s.Threads[t].Open = open
-	}
 	if c.Mixed {
 		scope := model.ScopeInstance
 		if c.Shared {

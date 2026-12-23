@@ -57,21 +57,18 @@ type Config struct {
 	MaxPending int           // kernel steps that may run ahead of the disk (group commit)
 	Budget     Budget
 
-	Shared     bool // instance 0 hosts every session in one process
-	Mixed      bool // an instance 1 hosts them the other way, and new agents run on either
-	Steer      bool // the agent takes a message into its running turn
-	Fork       bool // the provider forks a session through a turn
-	NoResume   bool // the provider can't reopen a session (ACP without session/load or session/resume), and has no background tasks
-	NaturalEnd bool // a turn may end on its own; false: agents run until stopped
-	DiesOnOpen bool // the process exits whenever a session opens on it (a broken install, a bad flag)
+	Shared   bool // instance 0 hosts every session in one process
+	Mixed    bool // an instance 1 hosts them the other way, and new agents run on either
+	Steer    bool // the agent takes a message into its running turn
+	Fork     bool // the provider forks a session through a turn
+	NoResume bool // the provider can't reopen a session (ACP without session/load or session/resume), and has no background tasks
 
 	// The kernel's bounds, as in its State.
 	IdleAfter                     int64
 	WarmMax, MaxDepth, MaxRunning int
 
-	Open []bool // threads a client shows
-	// Patience is about how many moves a walk makes between two that can wait (Group.Late): with
-	// none, every trouble and command is spent before anything runs.
+	// Patience is about how many moves a walk makes between two that can wait (Successors): with
+	// none, most troubles and commands are spent before anything runs.
 	Patience int
 	// ActBeforeCommit releases effects as soon as the kernel steps, before the commit.
 	// It exists to show that commit-then-act is necessary.
