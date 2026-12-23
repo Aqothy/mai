@@ -1,6 +1,6 @@
 module github.com/Aqothy/maiD
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/Aqothy/go-acp v0.0.0-20261027050104-d4180fbb362b
