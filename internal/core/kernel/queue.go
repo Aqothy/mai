@@ -73,13 +73,14 @@ func (s *State) unqueue(t model.ThreadID, d model.DeliveryID) {
 	th.Queue = slices.DeleteFunc(slices.Clone(th.Queue), func(x model.DeliveryID) bool { return x == d })
 }
 
-// settle takes the message on its way in to t out of the queue.
-func (s *State) settle(t model.ThreadID, st model.DState, why model.HeldWhy) {
-	id := s.Threads[t].Sending
-	s.unqueue(t, id)
-	s.thread(t).Sending = 0
+// settle takes message id, which was sent, out of its queue.
+func (s *State) settle(id model.DeliveryID, st model.DState, why model.HeldWhy) {
 	d := s.delivery(id)
 	d.State, d.Held = st, why
+	s.unqueue(d.Thread, id)
+	if th := s.thread(d.Thread); th.Sending == id {
+		th.Sending = 0
+	}
 }
 
 func (s *State) effect(kind model.EKind, p model.ParticipantID) model.Effect {

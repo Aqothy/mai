@@ -762,6 +762,7 @@ func folds(n *Node, p model.ParticipantID) bool {
 func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 	w := &n.Parts[e.Part]
 	n.Deliveries[e.Delivery].Taken++
+	n.Deliveries[e.Delivery].Key = w.Key
 	// The state as committed with the Prompt; under ActBeforeCommit, the disk doesn't have it.
 	s := &n.D.State
 	if c.ActBeforeCommit {
@@ -839,6 +840,12 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		opened := model.Input{Ev: model.EvOpened, New: e.Origin.Kind == model.OriginNew && (w.Lost || w.Fresh || !w.Made)}
 		if opened.New {
 			w.Key++
+		}
+		if d := n.Deliveries[e.Delivery]; e.Delivery != 0 && !c.NoResume && !c.Vague && !opened.New {
+			opened.Has = model.HasNot
+			if d.Taken > 0 && d.Key == w.Key {
+				opened.Has = model.HasIt
+			}
 		}
 		w.sessW, w.Made = sessW{Open: true}, true
 		if o := e.Origin; o.Kind == model.OriginFork {

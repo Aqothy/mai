@@ -886,3 +886,23 @@ func TestDeletedNeighbour(t *testing.T) {
 	r.only(r.do(model.Input{Cmd: model.CDelete}), model.EInterrupt)
 	r.only(r.ev(2, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)
 }
+
+// A step that has a thread answer its parent changes that thread, though what it waited for ended
+// in another.
+func TestAnswerChanges(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, resumable)
+	child := r.brief(0, 1, 2, resumable)
+	grandchild := r.brief(child, 2, 3, resumable)
+	r.end(grandchild)
+	e := r.only(r.do(model.Input{Cmd: model.CSend, Thread: 2, Part: grandchild, Delivery: 50}), model.EPrompt)
+	r.ev(grandchild, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 4})
+	e = r.only(r.end(child), model.EPrompt) // the grandchild's answer
+	r.ev(child, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 5})
+	r.end(child)
+	_, changed, err := r.s.try(model.Input{Kind: model.IEvent, Slot: r.s.Parts[grandchild].Slot, Gen: 1, Part: grandchild, Ev: model.EvTurnEnded, Turn: 4},
+		nil, func(*State, model.Batch) error { return errors.New("seeded") })
+	if err == nil || !slices.Contains(changed, 1) {
+		t.Fatalf("err %v, changed %v, want t1 among them", err, changed)
+	}
+}

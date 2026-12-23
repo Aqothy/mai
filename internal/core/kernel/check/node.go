@@ -132,6 +132,7 @@ type recW struct {
 
 type deliveryW struct {
 	Taken   int8 // times the provider took it
+	Key     int  // the session that took it last (partW.Key)
 	Resends int8 // times a person approved sending it again, as committed
 }
 
@@ -226,6 +227,7 @@ func (n *Node) encode(e *model.Enc) {
 	e.I(len(n.Deliveries))
 	for _, d := range n.Deliveries {
 		e.I(int(d.Taken))
+		e.I(d.Key)
 		e.I(int(d.Resends))
 	}
 	small(e, n.Responds)

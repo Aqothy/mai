@@ -27,8 +27,8 @@ type threadP struct {
 	Stop    bool // the person's Stop applies, until they next act on the thread
 	Deleted bool // by its person, or an import that failed
 	// MustWait: since the person last acted on the thread, something happened that only they
-	// can decide: a process ended, or a session was cut, under a turn or a message on its way in,
-	// or the agent refused a message.
+	// can decide: a session ended under a turn, or, for the second time or with the daemon, under a
+	// message on its way in; or the agent refused a message, or began it and was cut, or can't tell.
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool
@@ -57,6 +57,8 @@ type deliveryP struct {
 	Top      bool // it still does: no steer came since, nor did another go before all
 	Stopped  bool // on its way in when its person pressed Stop: the turn it starts must end
 	Canceled bool // by its person
+	Unsure   bool // its session ended as it was on its way in, and no other has opened since
+	Retried  bool // that has happened
 	// After is a message this one, a steer, goes behind: when it came, that one was on its way in
 	// or about to start a turn.
 	After model.DeliveryID
@@ -415,7 +417,8 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		n.proceed(n.K.Parts[in.Part].Thread)
 	case model.CSendNow:
 		n.proceed(n.K.Deliveries[in.Delivery].Thread)
-		pk.Deliveries[in.Delivery] = deliveryP{Steer: true}
+		was := pk.Deliveries[in.Delivery]
+		pk.Deliveries[in.Delivery] = deliveryP{Steer: true, Unsure: was.Unsure, Retried: was.Retried}
 		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
 	case model.CSpawn:
 		n.takenOut(n.K.Parts[in.Part].Thread)
@@ -495,6 +498,13 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	case model.EvOpened:
 		if in.New {
 			pk.Parts[p].Key = n.Parts[p].Key
+		}
+		if d := &pk.Deliveries[e.Delivery]; d.Unsure {
+			d.Unsure = false
+			// What its person put before it is their decision.
+			if q := old.Threads[pt.Thread].Queue; in.Has != model.HasNot && len(q) > 0 && q[0] == e.Delivery {
+				pk.Threads[pt.Thread].MustWait = true
+			}
 		}
 	case model.EvAccepted:
 		if d := n.K.Deliveries[in.Delivery]; d.Turn != in.Turn {
@@ -593,28 +603,29 @@ func (n *Node) noteCuts(old *kstate, in model.Input, cut []model.ThreadID) {
 	exited := func(slot int) bool {
 		return in.Kind == model.IProcExited && in.Slot == slot && in.Gen == old.Procs[slot].Gen
 	}
-	worked := func(p model.ParticipantID) (works, cut bool) {
-		pt := old.Parts[p]
+	worked := map[model.ParticipantID]bool{}
+	for i, pt := range old.Parts {
+		p, tk := model.ParticipantID(i), &n.PK.Threads[pt.Thread]
+		if in.Kind != model.IRecovered && !exited(pt.Slot) && !slices.Contains(cut, pt.Thread) {
+			continue
+		}
 		if r := pt.Running; r != 0 {
-			works, cut = true, !n.PK.Turns[r].Stopped
+			worked[p] = true
+			tk.MustWait = tk.MustWait || !n.PK.Turns[r].Stopped
 		}
 		if d := old.Threads[pt.Thread].Sending; d != 0 && old.Deliveries[d].To == p {
-			works, cut = true, cut || !n.PK.Deliveries[d].Stopped
-		}
-		return works, cut
-	}
-	for p, pt := range old.Parts {
-		tk := &n.PK.Threads[pt.Thread]
-		lost := in.Kind == model.IRecovered || exited(pt.Slot) || slices.Contains(cut, pt.Thread)
-		if _, unfinished := worked(model.ParticipantID(p)); lost && unfinished && !old.Threads[pt.Thread].Deleted {
-			tk.MustWait = true
+			worked[p] = true
+			if dk := &n.PK.Deliveries[d]; !dk.Stopped {
+				tk.MustWait = tk.MustWait || dk.Retried || in.Kind == model.IRecovered
+				dk.Unsure, dk.Retried = true, true
+			}
 		}
 	}
 	for i, pt := range old.Parts {
 		p, th, tk, proc := model.ParticipantID(i), old.Threads[pt.Thread], &n.PK.Threads[pt.Thread], old.Procs[pt.Slot]
 		died := exited(pt.Slot) && proc.State != model.PKilling &&
 			(proc.State == model.PStarting || pt.Session == model.SOpening || pt.Session == model.SLive)
-		if works, _ := worked(p); works || !died && !slices.Contains(cut, pt.Thread) || th.Deleted || tk.Stop {
+		if worked[p] || !died && !slices.Contains(cut, pt.Thread) || th.Deleted || tk.Stop {
 			continue
 		}
 		importing := n.PK.Parts[p].Opening && th.Origin.Kind == model.OriginImport
@@ -651,15 +662,22 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			was = old.Deliveries[d].State
 		}
 		p := &n.PK.Deliveries[d]
+		asked := in.Kind == model.IEvent && in.Ev == model.EvOpened && slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
+			return e.ID == in.Effect && int(e.Delivery) == d
+		})
+		if dl.State == model.DAccepted && was == model.DQueued && (!asked || in.Has != model.HasIt) {
+			return fmt.Errorf("d%d is on record as taken, though no agent said so", d)
+		}
 		if dl.State == model.DCanceled && was != model.DCanceled && !p.Canceled && !s.Threads[dl.Thread].Deleted {
 			return fmt.Errorf("d%d to p%d is gone, though nobody canceled it", d, dl.To)
 		}
 		if dl.State == model.DHeld && was != model.DHeld {
-			// Its session ended as it was on its way in, or an agent at rest refused it.
-			why, ok := model.HeldMaybe, was == model.DDispatching
-			if in.Kind == model.IEvent {
+			// Its session ended as it was on its way in, stopped or with an agent that can't tell if
+			// it has it, or an agent at rest refused it.
+			why, ok := model.HeldMaybe, was == model.DDispatching && p.Stopped || asked && in.Has == model.HasUnknown
+			if in.Kind == model.IEvent && !asked {
 				why = model.HeldNotArrived
-				ok = ok && !in.Stale && old.Parts[dl.To].Running == 0 && !slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
+				ok = was == model.DDispatching && !in.Stale && old.Parts[dl.To].Running == 0 && !slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
 					return e.ID == in.Effect && e.Steer
 				})
 			}
@@ -719,7 +737,7 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		return nil
 	}
 	tk, pk, dk := n.PK.Threads[e.Thread], n.PK.Parts[e.Part], deliveryP{}
-	if e.Kind == model.EPrompt {
+	if e.Delivery != 0 {
 		dk = n.PK.Deliveries[e.Delivery]
 	}
 	why := ""
@@ -740,6 +758,10 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		why = fmt.Sprintf("with d%d, ahead of d%d", e.Delivery, n.overtaken(e))
 	case e.Kind == model.EPrompt && n.untold(e.Part):
 		why = "before the settings its person chose"
+	case e.Kind == model.EPrompt && dk.Unsure:
+		why = fmt.Sprintf("with d%d, which its agent may have", e.Delivery)
+	case e.Kind == model.EOpen && e.Delivery != 0 && (!dk.Unsure || n.K.Deliveries[e.Delivery].To != e.Part):
+		why = fmt.Sprintf("asking about d%d, which it was never sent", e.Delivery)
 	case e.Kind == model.EPrompt && dk.Canceled:
 		why = "with a message its person canceled"
 	case e.Kind == model.EPrompt && n.Parts[e.Part].Told:

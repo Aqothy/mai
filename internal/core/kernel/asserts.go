@@ -311,6 +311,9 @@ func (s *State) deliveryOK(d model.DeliveryID) error {
 	if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
 		return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)
 	}
+	if dl.Unsure && (dl.State != model.DQueued || s.Parts[dl.To].Session == model.SLive) {
+		return fmt.Errorf("d%d may have arrived, but it has state %d and p%d's session is open", d, dl.State, dl.To)
+	}
 	if tu := s.findTurn(dl.Turn); dl.State == model.DAccepted && dl.Turn != 0 && (tu == nil || tu.Part != dl.To) {
 		return fmt.Errorf("d%d accepted into unknown turn %d", d, dl.Turn)
 	}

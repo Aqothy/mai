@@ -167,7 +167,7 @@ func TestInvalidIDs(t *testing.T) {
 		{Cmd: model.CPartAdd, Instance: 99},
 		{Cmd: model.CProjectAdd, Project: -1},
 		{Cmd: model.CProjectUpdate, Project: 99},
-		{Cmd: model.CProjectRemove, Project: -1},
+		{Cmd: model.CProjectRemove, Project: -1, Force: true},
 		{Cmd: model.CInstanceAdd, Instance: 0},
 		{Cmd: model.CInstanceAdd, Instance: -1},
 		{Cmd: model.CInstanceUpdate, Instance: 99},
@@ -465,16 +465,21 @@ func TestContainedEvent(t *testing.T) {
 	r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)
 }
 
-// A message that was on its way in when its thread is cut waits for its person, and so does one
-// that waits for a session to open.
+// A message that was on its way in when its thread is cut goes again if the next session lacks it.
+// One that waits for a session to open waits for its person.
 func TestCutMessage(t *testing.T) {
 	r := newRig(t, 1)
 	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
 	open := r.only(r.started(0, resumable), model.EOpen)
 	r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
 	r.cut(0)
-	if d := r.s.Deliveries[1]; d.Held != model.HeldMaybe || r.s.Threads[0].Hold != model.HoldCut {
-		t.Fatalf("%+v, hold %d", d, r.s.Threads[0].Hold)
+	r.exits(0)
+	open = r.only(r.started(0, resumable), model.EOpen)
+	if open.Delivery != 1 {
+		t.Fatalf("%+v doesn't ask about d1", open)
+	}
+	if e := r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: model.HasNot}), model.EPrompt); e.Delivery != 1 {
+		t.Fatalf("%+v, want d1 to go again", e)
 	}
 	r = newRig(t, 1)
 	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
@@ -490,6 +495,33 @@ func TestCutMessage(t *testing.T) {
 	r.cut(0)
 	if h := r.s.Threads[0].Hold; h != model.HoldNone {
 		t.Fatalf("hold %d", h)
+	}
+}
+
+// The next session says whether it has the message, which doesn't disturb one that is on its way in
+// to another agent.
+func TestAskedMessage(t *testing.T) {
+	for _, tc := range []struct {
+		has   model.Has
+		state model.DState
+		held  model.HeldWhy
+	}{{model.HasNot, model.DQueued, model.HeldNo}, {model.HasIt, model.DAccepted, model.HeldNo}, {model.HasUnknown, model.DHeld, model.HeldMaybe}} {
+		r := newRig(t, 1)
+		r.do(model.Input{Cmd: model.CPartAdd})
+		r.run(1, 1, resumable)
+		r.end(1)
+		r.do(model.Input{Cmd: model.CSend, Delivery: 2})
+		open := r.only(r.started(0, resumable), model.EOpen)
+		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
+		r.exits(0)
+		open = r.only(r.started(0, resumable), model.EOpen)
+		r.do(model.Input{Cmd: model.CSend, Part: 1, Delivery: 3})
+		prompt := r.only(r.do(model.Input{Cmd: model.CMove, Delivery: 3}), model.EPrompt)
+		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: tc.has})
+		if d, th := r.s.Deliveries[2], r.s.Threads[0]; d.State != tc.state || d.Held != tc.held || th.Sending != 3 || th.Hold != model.HoldNone {
+			t.Errorf("has %d: %+v, t0 %+v", tc.has, d, th)
+		}
+		r.ev(1, model.Input{Ev: model.EvAccepted, Effect: prompt.ID, Turn: 2})
 	}
 }
 

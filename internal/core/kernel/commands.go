@@ -200,7 +200,7 @@ func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 	default:
 		return false
 	}
-	d.State, d.Held = model.DCanceled, model.HeldNo
+	d.State, d.Held, d.Unsure = model.DCanceled, model.HeldNo, false
 	return true
 }
 

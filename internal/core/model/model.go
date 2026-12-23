@@ -47,7 +47,17 @@ type HeldWhy uint8
 const (
 	HeldNo         HeldWhy = iota
 	HeldNotArrived         // the agent refused it
-	HeldMaybe              // it was on its way in when the process ended, or its session was cut
+	HeldMaybe              // it was on its way in when its session ended, and its agent can't tell, or it was stopped
+)
+
+// Has is what a session that opens says of the message Effect.Delivery asks about, which was on its
+// way in when the last one ended. The adapter looks for its ID in the agent's own history.
+type Has uint8
+
+const (
+	HasUnknown Has = iota // its agent can't tell
+	HasNot
+	HasIt
 )
 
 // DKind says who a delivery is from.
@@ -69,10 +79,14 @@ type Delivery struct {
 	Steer bool
 	// Stopping: a Stop came while it was on its way in, so it applies to the turn it starts.
 	Stopping bool
-	Resends  int // times a person sent it again after it was held as refused or unsure
-	Turn     TurnID
-	Kind     DKind
-	From     ThreadID // DReply: the child thread
+	// Unsure: its session ended as it was on its way in, so its agent may have it. The next session
+	// to open says (Input.Has).
+	Unsure  bool
+	Retried bool // that happened before: after a second time only its person sends it again
+	Resends int  // times a person sent it again after it was held as refused or unsure
+	Turn    TurnID
+	Kind    DKind
+	From    ThreadID // DReply: the child thread
 	// Lo and Hi are the thread's turns (Thread.Log) rendered into the Prompt as handoff
 	// context, fixed when it is dispatched: once the provider takes it, the participant has seen
 	// through Hi.
@@ -109,7 +123,7 @@ type Hold uint8
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
-	HoldCut             // a process ended, or a session was cut, under a turn or a message on its way in, or the agent refused a message
+	HoldCut             // a session ended under a turn, or a message on its way in that maiD won't send again by itself, or the agent refused one
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
 )
 
@@ -257,8 +271,8 @@ type Effect struct {
 	Gen      Gen
 	Part     ParticipantID // the session it is for; NoPart for a process's own effects
 	Thread   ThreadID      // Part's
-	Delivery DeliveryID
-	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
+	Delivery DeliveryID    // EPrompt: the message; EOpen: the one Input.Has is to answer for, if any
+	Turn     TurnID        // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
 	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
 	Own      int       // EPrompt: of Part's own turns, it carries those in Thread.Log[Lo:Own], from a session it lost
@@ -578,6 +592,7 @@ type Input struct {
 	Effect   EffectID
 	Turn     TurnID
 	New      bool // EvOpened: the session starts empty, also if one the provider lost was to be reopened
+	Has      Has  // EvOpened: whether it has the message asked about
 	Stale    bool // EvRejected: the session changed outside maiD since its last turn here
 	Key      int
 	Open     bool // IView

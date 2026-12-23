@@ -301,6 +301,11 @@ func (s *State) open(b *model.Batch, p model.ParticipantID) {
 	pt := s.part(p)
 	e := s.effect(model.EOpen, p)
 	e.Settings = merge(pt.Settings, pt.Pending)
+	for _, id := range s.Threads[pt.Thread].Queue {
+		if d := s.Deliveries[id]; d.To == p && d.Unsure {
+			e.Delivery = id
+		}
+	}
 	if s.opening(p) {
 		th := s.thread(pt.Thread)
 		e.Origin = th.Origin

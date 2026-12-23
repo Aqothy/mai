@@ -34,7 +34,7 @@ func (s *State) step(in model.Input, all bool, cut []model.ThreadID) model.Batch
 		s.Now = in.At
 	}
 	for _, t := range cut {
-		s.cut(t)
+		s.cut(t, in.Kind == model.IRecovered)
 	}
 	switch in.Kind {
 	case model.ICommand:
@@ -270,11 +270,12 @@ func (s *State) event(in model.Input) {
 			th.Origin.Via = model.ViaNative
 			pt.Seen, pt.Lost = 1+slices.Index(th.Log, e.Origin.At), 0
 		}
+		s.arrived(in.Part, e.Delivery, in.Has)
 	case model.EvAccepted:
 		d := s.delivery(e.Delivery)
 		d.Turn = in.Turn
 		pt.Seen, pt.Lost = d.Hi, 0
-		s.settle(pt.Thread, model.DAccepted, model.HeldNo)
+		s.settle(e.Delivery, model.DAccepted, model.HeldNo)
 		// The agent decides which turn takes it: Claude Code runs a steer that comes after its turn
 		// as a turn of its own, and folds a message into one it started itself meanwhile.
 		if pt.Running != in.Turn {
@@ -298,7 +299,7 @@ func (s *State) event(in model.Input) {
 			}
 		default:
 			// The agent refused it (Codex's input_too_large): sent again, it would again.
-			s.settle(pt.Thread, model.DHeld, model.HeldNotArrived)
+			s.settle(e.Delivery, model.DHeld, model.HeldNotArrived)
 			if !d.Stopping { // the person has acted since
 				s.thread(pt.Thread).Hold = model.HoldCut
 			}
