@@ -32,7 +32,6 @@ type threadP struct {
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool
-	Hops       int // of its brief, then of the message each turn starts with; 0 once a person sends to it
 }
 
 type partP struct {
@@ -61,7 +60,6 @@ type deliveryP struct {
 	Held     bool // queued when its person pressed Stop: only send now sends it
 	Stopped  bool // on its way in when its person pressed Stop: the turn it starts must end
 	Canceled bool // by its person
-	Hops     int  // the turns agents started one after another, since a person's message, that lead to its turn
 }
 
 type turnP struct {
@@ -257,7 +255,7 @@ func answers(n *Node) []*model.Input {
 		switch th.Hold {
 		case model.HoldFrozen:
 			out = append(out, &model.Input{Cmd: model.CRebuild, Thread: model.ThreadID(t)})
-		case model.HoldCut, model.HoldOpenFailed, model.HoldHops:
+		case model.HoldCut, model.HoldOpenFailed:
 			// The person continues the participant whose work was cut, if one's was.
 			to := th.Address
 			for _, p := range th.Parts {
@@ -272,8 +270,8 @@ func answers(n *Node) []*model.Input {
 }
 
 // proceed records a person's go-ahead on t, by a message or by sending one now: what waited
-// for them goes on, what agents queued goes on as theirs, so its hops start again, and a cut
-// turn is theirs to leave unfinished, so it replaces a Continue the agent hasn't taken.
+// for them goes on, and a cut turn is theirs to leave unfinished, so it replaces a Continue the
+// agent hasn't taken.
 func (n *Node) proceed(old *kstate, t model.ThreadID) {
 	pk := n.PK
 	for _, d := range old.Threads[t].Queue {
@@ -282,9 +280,6 @@ func (n *Node) proceed(old *kstate, t model.ThreadID) {
 		}
 	}
 	pk.Threads[t] = threadP{Frozen: pk.Threads[t].Frozen}
-	for _, d := range n.K.Threads[t].Queue {
-		pk.Deliveries[d].Hops = 0
-	}
 	for _, p := range n.K.Threads[t].Parts {
 		pk.Parts[p].AutoPending, pk.Parts[p].CutWork = false, false
 		n.waive(p)
@@ -329,7 +324,7 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.
 		if t := model.ThreadID(t); n.K.Threads[t].Hold == model.HoldFrozen && old.Threads[t].Hold != model.HoldFrozen {
 			n.stopped(old, t, false)
 			tk := &pk.Threads[t]
-			*tk = threadP{Frozen: true, Stop: tk.Stop, Archived: tk.Archived, Hops: tk.Hops}
+			*tk = threadP{Frozen: true, Stop: tk.Stop, Archived: tk.Archived}
 		}
 	}
 	n.noteCuts(c, old, in)
@@ -377,7 +372,7 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		n.proceed(old, n.K.Parts[in.Part].Thread)
 	case model.CSendNow:
 		n.proceed(old, n.K.Deliveries[in.Delivery].Thread)
-		pk.Deliveries[in.Delivery] = deliveryP{Hops: pk.Deliveries[in.Delivery].Hops}
+		pk.Deliveries[in.Delivery] = deliveryP{}
 	case model.CCancel:
 		pk.Deliveries[in.Delivery].Canceled = true
 		if d := old.Deliveries[in.Delivery]; d.Kind == model.DContinue {
@@ -387,7 +382,7 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		n.waive(in.Part)
 	case model.CRebuild:
 		n.checkAgain(old, in.Thread)
-		pk.Threads[in.Thread] = threadP{Archived: pk.Threads[in.Thread].Archived, Hops: pk.Threads[in.Thread].Hops}
+		pk.Threads[in.Thread] = threadP{Archived: pk.Threads[in.Thread].Archived}
 		for _, p := range n.K.Threads[in.Thread].Parts {
 			pk.Parts[p].AutoPending = false
 			n.Parts[p].Told = n.Parts[p].Open // the open that brings back what the thread missed is still to come
@@ -710,15 +705,7 @@ func (n *Node) noteNew(c *Config, old *kstate) error {
 			return fmt.Errorf("d%d came to t%d, which wasn't active then", d, dl.Thread)
 		}
 		switch dl.Kind {
-		case model.DBrief:
-			for _, sp := range s.Spawns {
-				if sp.Child == dl.Thread {
-					p.Hops = n.PK.Threads[s.Parts[s.Threads[sp.Child].By].Thread].Hops + 1
-					n.PK.Threads[sp.Child].Hops = p.Hops
-				}
-			}
 		case model.DReply:
-			p.Hops = n.PK.Threads[dl.From].Hops + 1
 			if u := works(s, dl.From); u != model.NoThread && s.Threads[dl.From].Hold != model.HoldFrozen {
 				return fmt.Errorf("t%d replied, though t%d under it still works", dl.From, u)
 			}
@@ -730,7 +717,6 @@ func (n *Node) noteNew(c *Config, old *kstate) error {
 				return fmt.Errorf("t%d's reply goes to p%d, not p%d", dl.From, dl.To, by)
 			}
 		case model.DContinue:
-			p.Hops = n.PK.Threads[dl.Thread].Hops
 			if err := n.mayContinue(c, dl.Thread, dl.To); err != nil {
 				return err
 			}
@@ -856,11 +842,8 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	if why != "" {
 		return fmt.Errorf("%v to t%d, %s", e.Kind, e.Thread, why)
 	}
-	switch {
-	case e.Kind == model.EInterrupt:
+	if e.Kind == model.EInterrupt {
 		n.PK.Turns[e.Turn].Interrupted = true
-	case e.Kind == model.EPrompt && !e.Steer:
-		n.PK.Threads[e.Thread].Hops = dk.Hops
 	}
 	return nil
 }
@@ -890,12 +873,6 @@ func (n *Node) stopEnforced() error {
 		}
 	}
 	return nil
-}
-
-// overHops reports whether t's next message would start a turn past the hop limit.
-func overHops(c *Config, n *Node, t model.ThreadID) bool {
-	q := n.D.Threads[t].Queue
-	return c.HopLimit > 0 && len(q) > 0 && n.D.Deliveries[q[0]].Kind != model.DPerson && n.PD.Deliveries[q[0]].Hops > c.HopLimit
 }
 
 func inTree(s *k.State, u, root model.ThreadID) bool {

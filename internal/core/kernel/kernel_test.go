@@ -698,7 +698,7 @@ func TestSlots(t *testing.T) {
 // Work waits at the tree's ceilings: agents' own turns and messages count, a person's don't.
 func TestTreeCeilings(t *testing.T) {
 	r := newRig(t, 2)
-	r.s.MaxRunning, r.s.HopLimit = 1, 2
+	r.s.MaxRunning = 1
 	r.run(0, 1, model.Caps{})
 	call := func(key int, child model.ThreadID) model.Batch {
 		return r.step(model.Input{Kind: model.IAgent, Part: 0, Slot: r.s.Parts[0].Slot, Gen: 1, Key: key, Thread: child})
@@ -905,43 +905,14 @@ func TestDraftOpensOne(t *testing.T) {
 	}
 }
 
-// A call that went too far waits for the person, until they cancel it. A call of a process
-// that ended does nothing.
-func TestHopLimit(t *testing.T) {
+// A call of a process that ended does nothing.
+func TestCallOfAnOlderProcess(t *testing.T) {
 	r := newRig(t, 1)
-	r.s.HopLimit = 1
 	r.run(0, 1, model.Caps{})
-	call := func(p model.ParticipantID, gen model.Gen, key int, child model.ThreadID) {
-		r.step(model.Input{Kind: model.IAgent, Part: p, Slot: r.s.Parts[p].Slot, Gen: gen, Key: key, Thread: child})
-	}
-	call(0, 0, 1, 1)
+	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
 	if len(r.s.Threads) != 1 {
-		t.Fatal("a call of an older process made a thread")
+		t.Fatal("it made a thread")
 	}
-	call(0, 1, 1, 1)
-	brief := r.s.Threads[1].Queue[0]
-	e := r.only(r.started(1, model.Caps{}), model.EOpen)
-	e = r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-	r.ev(1, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 2})
-	call(1, 1, 2, 2)
-	r.started(2, model.Caps{})
-	far := r.s.Threads[2].Queue[0]
-	if h := r.s.Threads[2].Hold; h != model.HoldHops {
-		t.Fatalf("d%d, a hop past d%d: hold %d", far, brief, h)
-	}
-	r.do(model.Input{Cmd: model.CCancel, Delivery: far})
-	if h := r.s.Threads[2].Hold; h != model.HoldNone {
-		t.Fatalf("hold %d outlives what it was for", h)
-	}
-
-	// An answer that joins a running turn starts none.
-	r = newRig(t, 1)
-	r.s.HopLimit = 1
-	steer := model.Caps{Steer: true}
-	r.run(0, 1, steer)
-	child := r.brief(0, 1, 2, steer)
-	r.s.Threads[1].Hops = 1
-	r.only(r.end(child), model.EPrompt)
 }
 
 func TestNew(t *testing.T) {

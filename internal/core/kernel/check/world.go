@@ -660,11 +660,9 @@ func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 	w := &n.Parts[e.Part]
 	n.Deliveries[e.Delivery].Taken++
 	// The state as committed with the Prompt; under ActBeforeCommit, the disk doesn't have it.
-	s, hops := &n.D.State, 0
+	s := &n.D.State
 	if c.ActBeforeCommit {
 		s = &n.K.State
-	} else {
-		hops = n.PD.Deliveries[e.Delivery].Hops
 	}
 	for i, id := range s.Threads[e.Thread].Log[e.Lo:e.Hi] {
 		if findTurn(s, id).Part != e.Part || e.Lo+i < e.Own {
@@ -679,9 +677,6 @@ func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 	*at(&n.Had, n.NextTurn) = int8(len(w.Ctx))
 	w.Rec = recW{Turn: n.NextTurn, Delivery: e.Delivery, Title: w.Rec.Title}
 	kind := s.Deliveries[e.Delivery].Kind
-	if c.HopLimit > 0 && kind != model.DPerson && hops > c.HopLimit {
-		push(&n.Violations, fmt.Sprintf("t%d started a turn %d hops from a person, past the limit %d", e.Thread, hops, c.HopLimit))
-	}
 	w.ByAgent = kind == model.DBrief || kind == model.DReply
 	w.Turn = n.NextTurn
 	return w.Turn

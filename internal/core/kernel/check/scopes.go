@@ -45,7 +45,7 @@ func Scopes() []Config {
 		// Situations one thread doesn't make by itself, each with any trouble.
 		tree := one // a subagent, with one of its own, under every ceiling
 		tree.Spawns = []SpawnCall{{0, 1}, {1, 2}}
-		tree.MaxDepth, tree.MaxRunning, tree.HopLimit = 1, 1, 1
+		tree.MaxDepth, tree.MaxRunning = 1, 1
 		chat := one // a chat between two agents
 		chat.Extra = []model.ThreadID{0}
 		chat.Script = []model.Input{send(0), {Cmd: model.CSend, Thread: 0, Part: 1, Delivery: newDelivery}}
@@ -102,7 +102,7 @@ func Swarm(pick func(n int) int) Config {
 	c.Patience = pick(32)
 	c.MaxPending = 1 + pick(4)
 	if pick(2) == 0 {
-		c.WarmMax, c.MaxRunning, c.HopLimit = pick(3), pick(3), pick(3)
+		c.WarmMax, c.MaxRunning = pick(3), pick(3)
 	}
 	c.IdleAfter, c.ContinueWithin = int64(1+pick(2)), int64(1+pick(2))
 	if pick(2) == 0 {

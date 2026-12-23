@@ -539,9 +539,7 @@ func TestForceStopDeleted(t *testing.T) {
 // they had replaced, which then goes like any message.
 func TestSendNowKeepsKind(t *testing.T) {
 	r := newRig(t, 1)
-	r.s.HopLimit = 1
 	r.run(0, 1, resumable)
-	r.s.Threads[0].Hops = 1
 	r.step(model.Input{Kind: model.IAgent, Part: 0, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: 1})
 	brief := r.s.Threads[1].Queue[0]
 	r.do(model.Input{Cmd: model.CSendNow, Delivery: brief})
@@ -580,52 +578,6 @@ func TestFinishedThenCut(t *testing.T) {
 	take(r.cutAgain(0, false), 10)
 	take(r.cutAgain(0, true), 11)
 	r.only(r.cutAgain(0, false), model.EOpen)
-}
-
-// A thread past the hop limit that maiD continues isn't held: it answers once that work ends.
-func TestContinuePastHops(t *testing.T) {
-	r := newRig(t, 1)
-	r.s.HopLimit = 1
-	r.run(0, 1, resumable)
-	child := r.brief(0, 1, 2, resumable)
-	near, far := r.brief(child, 2, 3, resumable), r.brief(child, 3, 4, resumable)
-	r.s.Threads[2].Hops = 1
-	r.end(child)
-	r.end(near)
-	r.ev(child, model.Input{Ev: model.EvTurnStarted, Turn: 5})
-	r.exits(child)
-	r.end(far)
-	e := r.only(r.started(child, resumable), model.EProbe)
-	r.ev(child, model.Input{Ev: model.EvProbed, Effect: e.ID, Probe: model.ProbeTaken})
-	if !r.s.Threads[1].Owes {
-		t.Fatal("it answered before its continued work ran")
-	}
-}
-
-// The hop count goes on from a brief that never went, or refusing one would start it again.
-func TestHopsPastAHeldBrief(t *testing.T) {
-	r := newRig(t, 1)
-	r.s.HopLimit = 1
-	r.run(0, 1, resumable)
-	call := func(p model.ParticipantID, key int, child model.ThreadID) {
-		r.step(model.Input{Kind: model.IAgent, Part: p, Slot: r.s.Parts[p].Slot, Gen: 1, Key: key, Thread: child})
-	}
-	call(0, 1, 1)
-	e := r.only(r.started(1, resumable), model.EOpen)
-	e = r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-	r.ev(1, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 2})
-	call(1, 2, 2)
-	r.started(2, resumable)
-	if b := r.end(1); sends(b, model.EPrompt, 1) || r.s.Threads[1].Hold != model.HoldHops {
-		t.Fatalf("effects %v, hold %d", b.Effects, r.s.Threads[1].Hold)
-	}
-
-	// A person who sends to a thread, into its running turn too, starts the count again.
-	r.s.Threads[0].Hops = 1
-	r.do(model.Input{Cmd: model.CSend, Delivery: 9, Steer: true})
-	if h := r.s.Threads[0].Hops; h != 0 {
-		t.Fatalf("%d hops", h)
-	}
 }
 
 // An answer refused after a Stop holds nothing: the person has acted since.

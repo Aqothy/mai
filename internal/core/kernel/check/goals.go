@@ -161,8 +161,7 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 		return fmt.Errorf("t%d: %v never delivered", t, th.Queue)
 	case th.Hold == model.HoldStopped && !tk.Stop,
 		th.Hold == model.HoldCut && !tk.MustWait && !stale(c, n, t),
-		th.Hold == model.HoldOpenFailed && !tk.OpenFailed,
-		th.Hold == model.HoldHops && !overHops(c, n, t):
+		th.Hold == model.HoldOpenFailed && !tk.OpenFailed:
 		return fmt.Errorf("t%d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
 	}
 	return nil
@@ -176,7 +175,7 @@ func pendingOrigin(th model.Thread) bool {
 // not the kernel's flags.
 func excused(c *Config, n *Node, t model.ThreadID) bool {
 	tk := n.PK.Threads[t]
-	return tk.Stop || tk.Frozen || tk.MustWait || tk.OpenFailed || stale(c, n, t) || overHops(c, n, t) || waits(c, n, t)
+	return tk.Stop || tk.Frozen || tk.MustWait || tk.OpenFailed || stale(c, n, t) || waits(c, n, t)
 }
 
 // stale reports whether a cut in t is too old for maiD to continue.

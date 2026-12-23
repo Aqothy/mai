@@ -209,7 +209,7 @@ func (s *State) agent(in model.Input) {
 	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
-	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief, s.Threads[caller].Hops+1) {
+	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief) {
 		s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: in.Thread})
 		s.index().spawns[in.Key] = in.Thread
 	}
@@ -227,7 +227,7 @@ func (s *State) stopping(p model.ParticipantID) bool {
 
 // spawn starts thread child, with an agent of inst, on a brief of kind from by's thread; by
 // gets the child's answer once it settles.
-func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.InstanceID, kind model.DKind, hops int) bool {
+func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.InstanceID, kind model.DKind) bool {
 	if !s.unused(child) || !s.instanceOK(inst) {
 		return false
 	}
@@ -235,10 +235,9 @@ func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.I
 	to := s.addThread(child, "", s.Threads[caller].Project, inst, nil)
 	par := s.thread(caller)
 	par.Children = append(par.Children, child)
-	brief := s.newDelivery(0, model.Delivery{Thread: child, To: to, State: model.DQueued, Kind: kind, Hops: hops})
+	brief := s.newDelivery(0, model.Delivery{Thread: child, To: to, State: model.DQueued, Kind: kind})
 	c := s.thread(child)
 	c.Parent, c.By, c.Owes = caller, by, true
-	c.Hops = hops // its answer counts on from the brief even if that never goes
 	c.Queue = append(c.Queue, brief)
 	return true
 }

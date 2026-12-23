@@ -33,11 +33,10 @@ type State struct {
 	// app uses 24 hours).
 	ContinueWithin int64
 	// The tree's ceilings, 0 = none: how many levels below its root a thread may spawn into,
-	// how many turns agents started may run in a tree at once, and how many turns agents may
-	// start one after another without a person.
-	MaxDepth, MaxRunning, HopLimit int
-	Now                            int64     // wall-clock ms (or ticks in the checker)
-	Rev                            model.Rev // the last revision assigned
+	// and how many turns agents started may run in a tree at once.
+	MaxDepth, MaxRunning int
+	Now                  int64     // wall-clock ms (or ticks in the checker)
+	Rev                  model.Rev // the last revision assigned
 
 	dirty dirty  // during a step only
 	undo  undo   // the last step's pre-images

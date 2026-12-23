@@ -148,9 +148,9 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 	case model.CDelete:
 		s.delete(t)
 	case model.CSpawn:
-		// The person hands work to a new agent: its brief is theirs, so neither the tree's
-		// ceilings nor the hop count apply.
-		if !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson, 0) {
+		// The person hands work to a new agent: its brief is theirs, so the tree's ceilings don't
+		// apply.
+		if !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson) {
 			return model.RInvalid
 		}
 	case model.CHandoff:

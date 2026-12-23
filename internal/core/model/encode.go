@@ -149,7 +149,6 @@ func (e *Enc) Thread(th Thread) {
 	e.I(int(th.Parent))
 	e.I(int(th.By))
 	e.Bool(th.Owes)
-	e.I(th.Hops)
 	e.Bool(th.Open)
 	e.I64(th.LastActive)
 	e.Bool(th.Archived)
@@ -197,7 +196,6 @@ func (e *Enc) Delivery(d Delivery) {
 	e.I(int(d.From))
 	e.I(d.Lo)
 	e.I(d.Hi)
-	e.I(d.Hops)
 	e.Rev(d.Rev)
 }
 

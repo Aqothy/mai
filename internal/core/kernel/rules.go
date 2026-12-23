@@ -20,7 +20,7 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) {
 			to = s.Threads[par].Address
 		}
 		d := s.newDelivery(0, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t,
-			Steer: true, Hops: th.Hops + 1})
+			Steer: true})
 		s.enqueue(par, d, s.steerable(to))
 		s.noteChanged(t)
 		s.touch(par)
@@ -123,9 +123,6 @@ func (s *State) answer(b *model.Batch, r model.RequestID, text string) {
 // next speaker waits for the one that has the floor, then is handed what was said.
 func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
 	head := s.head(t)
-	if th := s.thread(t); th.Hold == model.HoldHops && !s.overHops(head) {
-		th.Hold = model.HoldNone // its person canceled the message that went too far, or moved one ahead
-	}
 	if s.held(t) || s.Deliveries[head].State != model.DQueued {
 		return // a message on its way in, or being checked, decides what goes next
 	}
@@ -133,12 +130,6 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
 	p := d.To
 	pt := s.part(p)
 	if !s.ready(p) {
-		return
-	}
-	if s.running(t) == 0 && s.overHops(head) {
-		// Agents went back and forth long enough: the next turn waits for a person.
-		s.hold(t, model.HoldHops)
-		s.touch(t)
 		return
 	}
 	if pt.Session == model.SNone {
@@ -181,9 +172,6 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
 	th := s.thread(t)
 	d.Lo, d.Hi = pt.Seen, len(th.Log)
 	th.LastActive = s.Now
-	if join == 0 {
-		th.Hops = d.Hops
-	}
 	e := s.effect(model.EPrompt, p)
 	e.Delivery, e.Turn, e.Steer, e.Lo, e.Hi, e.Own = head, join, join != 0, d.Lo, d.Hi, pt.Lost
 	s.issue(b, e)
@@ -342,13 +330,6 @@ func (s *State) wants(p model.ParticipantID) bool {
 	h := s.head(pt.Thread)
 	return s.Threads[pt.Thread].Hold != model.HoldFrozen &&
 		(pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == p && !s.held(pt.Thread) || s.eager(p))
-}
-
-// overHops reports whether d would start a turn past the hop limit. A person's message is at
-// hop 0.
-func (s *State) overHops(d model.DeliveryID) bool {
-	dl := s.Deliveries[d]
-	return s.HopLimit > 0 && dl.Hops > s.HopLimit
 }
 
 // agentLoad counts the turns agents started that run in root's tree, and agents' messages on

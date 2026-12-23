@@ -113,13 +113,11 @@ func (s *State) checked(p model.ParticipantID, probe model.Probe, finished bool)
 func (s *State) continueOrHold(p model.ParticipantID) {
 	pt := s.part(p)
 	t := pt.Thread
-	th := s.thread(t)
 	if pt.AutoContinued || !s.mayContinue(p) {
 		s.hold(t, model.HoldCut)
 		return
 	}
-	d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
-		Hops: th.Hops})
+	d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true})
 	s.enqueue(t, d, true)
 	pt.AutoContinued = true
 }

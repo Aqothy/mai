@@ -27,7 +27,7 @@ type provider struct {
 func history(tb testing.TB, n int, shared bool) *provider {
 	s := New(n, 0, 1, shared)
 	s.ContinueWithin = 1 << 40
-	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
+	s.IdleAfter, s.WarmMax, s.MaxRunning = 60, 8, 4
 	w := &provider{tb: tb, s: &s}
 	for t := range n {
 		w.send(model.ThreadID(t))
@@ -151,7 +151,7 @@ func BenchmarkDelta(b *testing.B) {
 func BenchmarkTreeSend(b *testing.B) {
 	s := New(1, 0, 1, true)
 	s.ContinueWithin = 1 << 40
-	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
+	s.IdleAfter, s.WarmMax, s.MaxRunning = 60, 8, 4
 	w := &provider{tb: b, s: &s}
 	for child := model.ThreadID(1); child < 16; child++ {
 		w.seq++
@@ -173,7 +173,7 @@ func BenchmarkTreeSend(b *testing.B) {
 func BenchmarkFanOut(b *testing.B) {
 	for range b.N {
 		s := New(1, 0, 1, true)
-		s.IdleAfter, s.ContinueWithin, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 1<<40, 8, 4, 8
+		s.IdleAfter, s.ContinueWithin, s.WarmMax, s.MaxRunning = 60, 1<<40, 8, 4
 		w := &provider{tb: b, s: &s, keep: true}
 		w.send(0)
 		for child := model.ThreadID(1); child <= 100; child++ {

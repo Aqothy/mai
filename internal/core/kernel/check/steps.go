@@ -155,7 +155,7 @@ func awaits(s *k.State, p model.ParticipantID) bool {
 	}
 	if len(th.Queue) > 0 && !checking(s, pt.Thread) {
 		head := s.Deliveries[th.Queue[0]]
-		if head.To == p && (th.Hold == model.HoldNone || th.Hold == model.HoldHops && head.Hops <= s.HopLimit) {
+		if head.To == p && th.Hold == model.HoldNone {
 			return true
 		}
 	}

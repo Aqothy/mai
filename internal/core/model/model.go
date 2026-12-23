@@ -83,11 +83,7 @@ type Delivery struct {
 	// participant has seen through Hi, whichever way the kernel learns that (acceptance or the
 	// check).
 	Lo, Hi int
-	// Hops: the turns agents started one after another, since a person's message, that lead
-	// to the turn this one would start (a brief or a reply: one more than the turn that sent
-	// it; a person's message: none; a Continue: as many as the turn it continues).
-	Hops int
-	Rev  Rev
+	Rev    Rev
 }
 
 type Turn struct {
@@ -118,7 +114,6 @@ type Hold uint8
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
-	HoldHops            // agents started HopLimit turns one after another without a person
 	HoldCut             // work was cut and maiD won't continue it by itself, or a message didn't arrive
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
 	HoldFrozen          // a self-check failed on a step that touched it; only a rebuild or a delete clears it
@@ -156,7 +151,6 @@ type Thread struct {
 	Children []ThreadID    // the threads its agents spawned, in order
 	By       ParticipantID // the parent's participant that spawned it: its reply goes there
 	Owes     bool          // a reply to the parent is due once this thread settles
-	Hops     int           // of its brief, then of the message each turn starts with; 0 once a person sends to it
 	// Open: a connected client shows this thread. The edge reports it when the first client
 	// starts showing it and when the last one stops; a restart clears it, since connections end
 	// with the daemon.

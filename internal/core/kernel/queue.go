@@ -15,11 +15,9 @@ func (s *State) hold(t model.ThreadID, h model.Hold) {
 }
 
 // held reports whether t's queue waits: for its person (a hold), or for the one check of a
-// cut, whose answer decides whether maiD continues by itself. A hold for hops is over once
-// another message is next.
+// cut, whose answer decides whether maiD continues by itself.
 func (s *State) held(t model.ThreadID) bool {
-	h := s.Threads[t].Hold
-	return h != model.HoldNone && (h != model.HoldHops || s.overHops(s.head(t))) || s.checking(t)
+	return s.Threads[t].Hold != model.HoldNone || s.checking(t)
 }
 
 // stopped reports whether whatever runs in t is to end. A failed import's thread is deleted with
@@ -36,14 +34,12 @@ func (s *State) checking(t model.ThreadID) bool {
 }
 
 // proceed is a person's go-ahead on t (a message, or sending one now): it clears its hold and
-// unarchives it, and what agents queued there goes on as the person's, so its hops start
-// again. It replaces maiD's own Continue. A pending kill is the process's, so it still happens.
+// unarchives it. It replaces maiD's own Continue. A pending kill is the process's, so it still
+// happens.
 func (s *State) proceed(t model.ThreadID) {
 	th := s.thread(t)
-	th.Hold, th.Archived, th.Hops = model.HoldNone, false, 0
-	th.LastActive = s.Now
+	th.Hold, th.Archived, th.LastActive = model.HoldNone, false, s.Now
 	for _, d := range th.Queue {
-		s.delivery(d).Hops = 0
 		if s.Deliveries[d].Kind == model.DContinue {
 			s.delivery(d).Replaced = true
 			s.cancel(t, d)

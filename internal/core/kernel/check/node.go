@@ -234,7 +234,7 @@ func small[T ~int | ~int8](e *model.Enc, xs []T) {
 func Initial(c *Config) *Node {
 	s := k.New(c.Threads, 0, 1, c.Shared)
 	s.IdleAfter, s.WarmMax, s.ContinueWithin = c.IdleAfter, c.WarmMax, c.ContinueWithin
-	s.MaxDepth, s.MaxRunning, s.HopLimit = c.MaxDepth, c.MaxRunning, c.HopLimit
+	s.MaxDepth, s.MaxRunning = c.MaxDepth, c.MaxRunning
 	for t, open := range c.Open {
 		s.Threads[t].Open = open
 	}

@@ -66,8 +66,8 @@ type Config struct {
 	DiesOnOpen bool // the process exits whenever a session opens on it (a broken install, a bad flag)
 
 	// The kernel's bounds, as in its State.
-	IdleAfter, ContinueWithin               int64
-	WarmMax, MaxDepth, MaxRunning, HopLimit int
+	IdleAfter, ContinueWithin     int64
+	WarmMax, MaxDepth, MaxRunning int
 
 	Open []bool // threads a client shows
 	// Patience is about how many moves a walk makes between two that can wait (Group.Late): with

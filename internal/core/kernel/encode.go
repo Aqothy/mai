@@ -35,7 +35,6 @@ func (s *State) Encode(e *model.Enc) {
 	e.I64(s.ContinueWithin)
 	e.I(s.MaxDepth)
 	e.I(s.MaxRunning)
-	e.I(s.HopLimit)
 	e.I64(s.Now)
 	e.Rev(s.Rev)
 }
