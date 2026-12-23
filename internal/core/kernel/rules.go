@@ -290,17 +290,12 @@ func (s *State) reconcileProc(slot int, b *model.Batch) {
 	}
 }
 
-// abandoned reports whether only deleted threads are left on slot's process: it is ended at once,
-// since nobody can stop an agent that hangs there.
+// abandoned reports whether only deleted threads' sessions are left on slot's process: it is ended
+// at once, since nobody can stop an agent that hangs there.
 func (s *State) abandoned(slot int) bool {
-	p := s.Procs[slot]
-	on, starting := s.onSlot(slot), p.State == model.PStarting
-	if starting {
-		on = p.Parts // a session it would open next isn't on record yet
-	}
 	used := false
-	for _, q := range on {
-		if s.Parts[q].Slot != slot || !starting && s.Parts[q].Session == model.SNone {
+	for _, q := range s.onSlot(slot) {
+		if s.Parts[q].Slot != slot || s.Parts[q].Session == model.SNone {
 			continue
 		}
 		if !s.Threads[s.Parts[q].Thread].Deleted {

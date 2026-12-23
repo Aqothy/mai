@@ -32,7 +32,6 @@ index.go onSlot: true for `s.dirty.all || len(ps) <= 1`
 index.go onSlot: false for `len(ps) <= 1`
 index.go onSlot: `<` for `len(ps) <= 1`
 rules.go trimWarm: `<` for `count <= s.WarmMax`
-rules.go abandoned: true for `starting`
 step.go step: true for `!content(in)`
 step.go step: without `s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)`
 step.go content: true for `in.Kind == model.IEvent`

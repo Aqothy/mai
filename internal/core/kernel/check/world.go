@@ -315,6 +315,15 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 			return nil
 		})
 	}
+	if e.Kind == model.EStart {
+		ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs as it starts", s, e.Gen), func(m *Node) error {
+			pop(&m.Slots[s].ToWorld)
+			worldHandle(c, m, e)
+			pop(&m.Slots[s].FromSup)
+			m.Slots[s].Hung = true
+			return nil
+		})
+	}
 	if e.Kind == model.EPrompt && promptTakeable(n, e) {
 		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), func(m *Node) error {
 			pop(&m.Slots[s].ToWorld)

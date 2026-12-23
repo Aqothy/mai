@@ -177,7 +177,8 @@ func awaits(s *k.State, p model.ParticipantID) bool {
 }
 
 // killsOK checks that a process is killed exactly when the person's Force stop, or a freeze of
-// the thread it serves alone, covers it, or only threads they deleted are left on it.
+// the thread it serves alone, covers it, or only threads they deleted have a session on it, or
+// they delete one while it starts and no other needs it.
 func (n *Node) killsOK(old *kstate, in model.Input, b model.Batch) error {
 	for slot, pr := range old.Procs {
 		want := pr.State == model.PKilling
@@ -195,11 +196,13 @@ func (n *Node) killsOK(old *kstate, in model.Input, b model.Batch) error {
 			want = want || (force && uses || froze) && pr.State != model.PDown
 		}
 		now := n.K.Procs[slot]
-		starting := pr.State == model.PStarting && now.State != model.PUp || now.State == model.PStarting
-		used, kept := starting, false
+		starting := now.State == model.PStarting || pr.State == model.PStarting && now.State == model.PKilling
+		used, kept := false, false
 		for _, p := range now.Parts {
-			if starting || n.K.Parts[p].Session != model.SNone {
-				used, kept = true, kept || !n.K.Threads[n.K.Parts[p].Thread].Deleted
+			t := n.K.Parts[p].Thread
+			deleted := n.K.Threads[t].Deleted
+			if n.K.Parts[p].Session != model.SNone || starting && (deleted && !old.Threads[t].Deleted || awaits(&n.K.State, p)) {
+				used, kept = true, kept || !deleted
 			}
 		}
 		want = want || used && !kept

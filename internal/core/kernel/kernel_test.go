@@ -1028,3 +1028,21 @@ func TestContainedGap(t *testing.T) {
 		t.Fatalf("error %v, and t1 is left as %+v", err, th)
 	}
 }
+
+// A start that hangs ends once its person deletes the only thread that needs it, though another
+// may use the process later.
+func TestDeletedHungStart(t *testing.T) {
+	r := newRig(t, 0)
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstance})
+	for id := range model.ThreadID(2) {
+		r.do(model.Input{Cmd: model.CCreate, Thread: id, Instance: 1, Project: model.NoProject})
+	}
+	r.only(r.do(model.Input{Cmd: model.CSend, Thread: 1, Part: 1, Delivery: 1}), model.EStart)
+	r.only(r.do(model.Input{Cmd: model.CDelete, Thread: 1}), model.EKill)
+
+	r.exits(0) // the deleted thread has no say in the next start
+	r.only(r.do(model.Input{Cmd: model.CSend, Thread: 0, Delivery: 2}), model.EStart)
+	if b := r.do(model.Input{Cmd: model.CStop, Thread: 0}); len(b.Effects) != 0 {
+		t.Fatalf("a Stop ends the start: %v", b.Effects)
+	}
+}

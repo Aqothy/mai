@@ -18,6 +18,9 @@ func goals(c *Config, n *Node) error {
 		if w.Alive && !w.Hung && !slices.ContainsFunc(n.K.Procs[s].Parts, func(p model.ParticipantID) bool { return n.Parts[p].Open }) {
 			return fmt.Errorf("slot %d's process runs with no session on it", s)
 		}
+		if w.Alive && w.Hung && !slices.ContainsFunc(n.K.Procs[s].Parts, func(p model.ParticipantID) bool { return !n.K.Threads[n.K.Parts[p].Thread].Deleted }) {
+			return fmt.Errorf("slot %d's process hangs, though its person deleted every thread on it", s)
+		}
 	}
 	for _, e := range n.K.Inflight {
 		// A hung process answers nothing; that is the agent's failure, and Force stop the cure.
