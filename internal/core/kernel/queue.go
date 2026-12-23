@@ -89,25 +89,8 @@ func (s *State) settle(t model.ThreadID, st model.DState, why model.HeldWhy) {
 	d.State, d.Held = st, why
 }
 
-func (s *State) root(t model.ThreadID) model.ThreadID {
-	for s.Threads[t].Parent != model.NoThread {
-		t = s.Threads[t].Parent
-	}
-	return t
-}
-
-func (s *State) depth(t model.ThreadID) int {
-	n := 0
-	for ; s.Threads[t].Parent != model.NoThread; t = s.Threads[t].Parent {
-		n++
-	}
-	return n
-}
-
-func (s *State) slot(p model.ParticipantID) int { return s.Parts[p].Slot }
-
 func (s *State) effect(kind model.EKind, p model.ParticipantID) model.Effect {
-	slot := s.slot(p)
+	slot := s.Parts[p].Slot
 	return model.Effect{Kind: kind, Slot: slot, Gen: s.Procs[slot].Gen, Part: p, Thread: s.Parts[p].Thread}
 }
 
@@ -115,9 +98,9 @@ func (s *State) procEffect(kind model.EKind, slot int) model.Effect {
 	return model.Effect{Kind: kind, Slot: slot, Gen: s.Procs[slot].Gen, Part: model.NoPart, Thread: model.NoThread}
 }
 
-// ready reports whether p's process takes anything: it is up, and nothing is ending it. Everything sent to a session asks this first.
+// ready reports whether p's process takes anything: it is up, and nothing is ending it.
 func (s *State) ready(p model.ParticipantID) bool {
-	return s.Procs[s.slot(p)].State == model.PUp
+	return s.Procs[s.Parts[p].Slot].State == model.PUp
 }
 
 // reachable reports whether p's session takes anything: it is open, not on its way out.
@@ -228,7 +211,7 @@ func (s *State) forget(p model.ParticipantID) {
 }
 
 func (s *State) caps(p model.ParticipantID) model.Caps {
-	return s.Procs[s.slot(p)].Caps
+	return s.Procs[s.Parts[p].Slot].Caps
 }
 
 func (s *State) perSession(p model.ParticipantID) bool {

@@ -271,7 +271,7 @@ func (s *State) create(in model.Input) model.Result {
 		o = model.Origin{Kind: model.OriginFork, From: s.findTurn(in.Turn).Part, At: in.Turn}
 		in.Project, log = src.Project, slices.Clone(src.Log[:slices.Index(src.Log, in.Turn)+1])
 	}
-	if in.Project != model.NoProject && (!inRange(s.Projects, in.Project) || !s.Projects[in.Project].Exists) {
+	if in.Project != model.NoProject && !s.projectOK(in.Project) {
 		return model.RInvalid // another client removed it
 	}
 	p := s.addThread(in.Thread, in.Text, in.Project, in.Instance, in.Settings)
@@ -363,7 +363,12 @@ func (s *State) instanceOK(i model.InstanceID) bool {
 	return inRange(s.Instances, i) && s.Instances[i].Exists
 }
 
-// setup applies a command on projects or instances.
+func (s *State) projectOK(p model.ProjectID) bool {
+	return inRange(s.Projects, p) && s.Projects[p].Exists
+}
+
+// setup applies a command on projects or instances. An ID is used once: a removed one's
+// processes may still run.
 func (s *State) setup(in model.Input) model.Result {
 	switch in.Cmd {
 	case model.CProjectAdd:
@@ -372,42 +377,18 @@ func (s *State) setup(in model.Input) model.Result {
 		}
 		grow(&s.Projects, int(in.Project))
 		if s.Projects[in.Project].Rev != 0 {
-			return model.RInvalid // an ID is used once: a removed project's processes may still run
+			return model.RInvalid
 		}
 		*s.project(in.Project) = model.Project{Exists: true, Name: in.Text, Path: in.Path}
-		return model.ROK
-	case model.CInstanceAdd:
-		if in.Instance < 0 {
+	case model.CProjectUpdate:
+		if !s.projectOK(in.Project) {
 			return model.RInvalid
 		}
-		grow(&s.Instances, int(in.Instance))
-		if i := s.Instances[in.Instance]; i.Exists || i.Rev != 0 {
-			return model.RInvalid // used once, as a project's is
-		}
-		s.addInstance(in.Instance, in.Scope, in.Provider, in.Text)
-		return model.ROK
-	case model.CInstanceUpdate:
-		if !s.instanceOK(in.Instance) {
-			return model.RInvalid
-		}
-		// New launch settings apply when processes next start; running instances stay untouched.
-		s.instance(in.Instance).Settings = in.Text
-		return model.ROK
-	case model.CInstanceRemove:
-		if !s.instanceOK(in.Instance) || slices.ContainsFunc(s.Parts, func(p model.Participant) bool {
-			return p.Instance == in.Instance && s.inUse(p)
-		}) {
-			return model.RInvalid
-		}
-		s.instance(in.Instance).Exists = false
-		return model.ROK
-	}
-	if !inRange(s.Projects, in.Project) || !s.Projects[in.Project].Exists {
-		return model.RInvalid
-	}
-	if in.Cmd == model.CProjectRemove {
+		pr := s.project(in.Project)
+		pr.Name, pr.Path = in.Text, in.Path
+	case model.CProjectRemove:
 		inUse := func(th model.Thread) bool { return th.Exists && !th.Deleted && th.Project == in.Project }
-		if !in.Force && slices.ContainsFunc(s.Threads, inUse) {
+		if !s.projectOK(in.Project) || !in.Force && slices.ContainsFunc(s.Threads, inUse) {
 			return model.RInvalid
 		}
 		for t, th := range s.Threads {
@@ -416,9 +397,28 @@ func (s *State) setup(in model.Input) model.Result {
 			}
 		}
 		s.project(in.Project).Exists = false
-		return model.ROK
+	case model.CInstanceAdd:
+		if in.Instance < 0 {
+			return model.RInvalid
+		}
+		grow(&s.Instances, int(in.Instance))
+		if i := s.Instances[in.Instance]; i.Exists || i.Rev != 0 {
+			return model.RInvalid
+		}
+		s.addInstance(in.Instance, in.Scope, in.Provider, in.Text)
+	case model.CInstanceUpdate:
+		if !s.instanceOK(in.Instance) {
+			return model.RInvalid
+		}
+		// New launch settings apply when processes next start; running instances stay untouched.
+		s.instance(in.Instance).Settings = in.Text
+	case model.CInstanceRemove:
+		if !s.instanceOK(in.Instance) || slices.ContainsFunc(s.Parts, func(p model.Participant) bool {
+			return p.Instance == in.Instance && s.inUse(p)
+		}) {
+			return model.RInvalid
+		}
+		s.instance(in.Instance).Exists = false
 	}
-	pr := s.project(in.Project)
-	pr.Name, pr.Path = in.Text, in.Path
 	return model.ROK
 }

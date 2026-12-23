@@ -59,9 +59,10 @@ func (s *State) touch(t model.ThreadID) {
 	}
 	s.dirty.warm = true
 	s.dirty.thread(int(t))
-	s.alive(t)
+	x := s.index()
 	for _, p := range s.Threads[t].Parts {
-		s.dirty.procs = insert(s.dirty.procs, s.slot(p))
+		x.live = insert(x.live, p)
+		s.dirty.procs = insert(s.dirty.procs, s.Parts[p].Slot)
 	}
 	for p := s.Threads[t].Parent; p != model.NoThread; p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))

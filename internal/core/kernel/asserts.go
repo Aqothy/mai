@@ -159,10 +159,10 @@ func (s *State) Invariants() error {
 // checks of its item.
 func (s *State) stepInvariants(b model.Batch) error {
 	u := &s.undo
-	var threads, parts []int
+	var threads []model.ThreadID
 	addThread := func(t model.ThreadID) {
-		if t != model.NoThread && !slices.Contains(threads, int(t)) {
-			threads = append(threads, int(t))
+		if t != model.NoThread {
+			threads = insert(threads, t)
 		}
 	}
 	for _, t := range touched(&u.threads, len(s.Threads)) {
@@ -194,29 +194,22 @@ func (s *State) stepInvariants(b model.Batch) error {
 			addThread(e.Thread) // settled or dropped
 		}
 	}
-	for _, slot := range touched(&u.procs, len(s.Procs)) {
-		for _, e := range s.Inflight {
-			if e.Slot != slot {
-				continue
-			}
+	procs := touched(&u.procs, len(s.Procs))
+	for _, e := range s.Inflight {
+		if slices.Contains(procs, e.Slot) {
 			if err := s.fenced(e); err != nil {
 				return err
 			}
 		}
 	}
 	for _, t := range threads {
-		if err := s.threadOK(model.ThreadID(t)); err != nil {
+		if err := s.threadOK(t); err != nil {
 			return err
 		}
 		for _, p := range s.Threads[t].Parts {
-			if !slices.Contains(parts, int(p)) {
-				parts = append(parts, int(p))
+			if err := s.partOK(p); err != nil {
+				return err
 			}
-		}
-	}
-	for _, p := range parts {
-		if err := s.partOK(model.ParticipantID(p)); err != nil {
-			return err
 		}
 	}
 	// A message that left its queue may itself be untouched.
@@ -386,15 +379,14 @@ func (s *State) indexOK() error {
 	s.idx = nil
 	built := s.index()
 	s.idx = kept
-	if !reflect.DeepEqual(kept.turns, built.turns) || !reflect.DeepEqual(kept.spawns, built.spawns) ||
-		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.items, built.items) ||
-		!reflect.DeepEqual(kept.folderSlots, built.folderSlots) {
-		return fmt.Errorf("the kernel's index differs from its rows")
-	}
 	for _, p := range built.live {
 		if !slices.Contains(kept.live, p) {
 			return fmt.Errorf("p%d may have a session or work, but isn't live", p)
 		}
+	}
+	built.live, built.wake, built.wakeValid = kept.live, kept.wake, kept.wakeValid
+	if !reflect.DeepEqual(kept, built) {
+		return fmt.Errorf("the kernel's index differs from its rows")
 	}
 	return nil
 }

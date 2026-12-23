@@ -145,7 +145,7 @@ func (s *State) stop(t model.ThreadID, force bool) {
 	if force {
 		for _, p := range th.Parts {
 			// A shared process t has nothing on runs other threads' work, or starts for it.
-			slot := s.slot(p)
+			slot := s.Parts[p].Slot
 			pr := s.Procs[slot]
 			starting := pr.State == model.PStarting && (s.wants(p) || !slices.ContainsFunc(pr.Parts, s.wants))
 			if s.Parts[p].Session != model.SNone || starting {
@@ -204,8 +204,8 @@ func (s *State) agent(in model.Input) {
 	if s.stopped(caller) || p.State == model.PKilling || s.stopping(in.Part) {
 		return // a stopped agent starts no new work
 	}
-	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth || s.MaxRunning > 0 && s.working(s.root(caller)) >= s.MaxRunning {
-		return // the tree's ceiling: the call fails with ceiling_exceeded
+	if s.full(caller) {
+		return // the call fails with ceiling_exceeded
 	}
 	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief) {
 		s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: in.Thread})
@@ -213,15 +213,18 @@ func (s *State) agent(in model.Input) {
 	}
 }
 
-// working counts the agents in root's tree that still owe their caller an answer.
-func (s *State) working(root model.ThreadID) int {
-	n := 0
-	for _, t := range s.subtree(root) {
-		if s.Threads[t].Owes {
-			n++
+// full reports whether t's tree has a ceiling that keeps its agents from spawning another.
+func (s *State) full(t model.ThreadID) bool {
+	depth, working := 0, 0
+	for ; s.Threads[t].Parent != model.NoThread; t = s.Threads[t].Parent {
+		depth++
+	}
+	for _, u := range s.subtree(t) {
+		if s.Threads[u].Owes {
+			working++
 		}
 	}
-	return n
+	return s.MaxDepth > 0 && depth >= s.MaxDepth || s.MaxRunning > 0 && working >= s.MaxRunning
 }
 
 // stopping reports whether a Stop applies to p's turn, running or about to start, whatever its

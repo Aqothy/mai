@@ -70,7 +70,7 @@ func (s *State) freeze(t model.ThreadID) {
 	for _, p := range s.Threads[t].Parts {
 		s.undo.ended = append(s.undo.ended, p)
 		if s.perSession(p) {
-			s.kill(s.slot(p))
+			s.kill(s.Parts[p].Slot)
 		}
 	}
 	s.touch(t)

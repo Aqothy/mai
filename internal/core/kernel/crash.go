@@ -16,7 +16,7 @@ func (s *State) procLost(slot int, restart bool) {
 	died, starting := !restart && p.State != model.PKilling, p.State == model.PStarting
 	p.State = model.PDown
 	lost := slices.DeleteFunc(slices.Clone(s.onSlot(slot)), func(q model.ParticipantID) bool {
-		return s.slot(q) != slot
+		return s.Parts[q].Slot != slot
 	})
 	var failed []model.ParticipantID
 	for _, part := range lost {

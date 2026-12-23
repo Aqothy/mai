@@ -67,13 +67,6 @@ func (s *State) dormant(p model.ParticipantID) bool {
 	return s.Parts[p].Session == model.SNone && !s.wants(p)
 }
 
-func (s *State) alive(t model.ThreadID) {
-	x := s.index()
-	for _, p := range s.Threads[t].Parts {
-		x.live = insert(x.live, p)
-	}
-}
-
 // live lists the participants a rule across sessions reads: the index's, or, in a full pass,
 // every one. It is read-only: a caller that changes which are live clones it.
 func (s *State) live() []model.ParticipantID {

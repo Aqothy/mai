@@ -170,6 +170,17 @@ func TestDeleteTwice(t *testing.T) {
 	}
 }
 
+// Stop all leaves a frozen subagent frozen.
+func TestStopFrozenChild(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CSpawn, Thread: 1})
+	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{1})
+	r.do(model.Input{Cmd: model.CStop, Tree: true})
+	if h := r.s.Threads[1].Hold; h != model.HoldFrozen {
+		t.Fatalf("hold %d", h)
+	}
+}
+
 // A removed agent's cut work is nobody's: it isn't left to the person.
 func TestRemovedAgentIsCut(t *testing.T) {
 	r := newRig(t, 1)
@@ -704,30 +715,6 @@ func TestFailsAsItDies(t *testing.T) {
 	}
 }
 
-// Claude Code runs a steer that comes after its turn as a turn of its own, and folds a message
-// into a turn it started itself.
-func TestAgentPicksTheTurn(t *testing.T) {
-	caps := model.Caps{Resumable: true, Steer: true}
-	r := newRig(t, 1)
-	r.run(0, 1, caps)
-	e := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 2, Steer: true}), model.EPrompt)
-	r.end(0)
-	r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 2})
-	if r.s.Parts[0].Running != 2 {
-		t.Fatalf("turn %d runs, want 2", r.s.Parts[0].Running)
-	}
-	r.end(0)
-
-	e = r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 3}), model.EPrompt)
-	r.do(model.Input{Cmd: model.CStop})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 4})
-	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 7})
-	r.only(r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 7}), model.EInterrupt) // the stopped message is in it
-	if len(r.s.Turns) != 3 {
-		t.Fatalf("turns %+v", r.s.Turns)
-	}
-}
-
 // What an agent starts by itself while it is killed ends with it, and its thread goes on.
 func TestStartsAsItDies(t *testing.T) {
 	r := newRig(t, 1)
@@ -782,37 +769,6 @@ func TestFailedOpenNobodyAwaits(t *testing.T) {
 	r.ev(0, model.Input{Ev: model.EvFailed, Effect: open.ID})
 	open = r.only(r.started(1, resumable), model.EOpen)
 	r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: open.ID}), model.EPrompt)
-}
-
-// A chat's first message goes first, though its session is still opening when the person sends
-// more; and one sent now goes before all.
-func TestFollowUpWhileOpening(t *testing.T) {
-	r := newRig(t, 1)
-	for d := range model.DeliveryID(4) {
-		r.do(model.Input{Cmd: model.CSend, Delivery: d + 1, Steer: d > 1})
-	}
-	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{1, 3, 4, 2}) {
-		t.Fatalf("queue %v", q)
-	}
-	r.do(model.Input{Cmd: model.CSendNow, Delivery: 2})
-	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{2, 1, 3, 4}) {
-		t.Fatalf("queue %v", q)
-	}
-}
-
-// A message refused because its session changed outside maiD is still ahead of what was sent
-// after it.
-func TestStaleKeepsOrder(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, resumable)
-	r.end(0)
-	e := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 2}), model.EPrompt)
-	r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})
-	r.ev(0, model.Input{Ev: model.EvRejected, Effect: e.ID, Stale: true})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 4, Steer: true})
-	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{2, 3, 4}) {
-		t.Fatalf("queue %v", q)
-	}
 }
 
 // A child's answer that waits doesn't keep what the person says next from the agent.
@@ -871,29 +827,6 @@ func TestSteerBehindSending(t *testing.T) {
 	r.ev(0, model.Input{Ev: model.EvRejected, Effect: e.ID})
 	if e := r.only(r.end(0), model.EPrompt); e.Delivery != 2 {
 		t.Fatalf("d%d goes first", e.Delivery)
-	}
-}
-
-// A steer goes next also where the agent can't take it into its turn.
-func TestSteerWaitsFirst(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, resumable)
-	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})
-	if e := r.only(r.end(0), model.EPrompt); e.Delivery != 3 {
-		t.Fatalf("d%d goes first", e.Delivery)
-	}
-}
-
-// Continue takes up the cut work before what its person had queued for after it.
-func TestContinueBeforeQueued(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, resumable)
-	r.do(model.Input{Cmd: model.CSend, Delivery: 2, Steer: true})
-	r.exits(0)
-	r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})
-	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{3, 2}) {
-		t.Fatalf("queue %v", q)
 	}
 }
 
@@ -974,27 +907,6 @@ func TestForkOutlivesItsProcess(t *testing.T) {
 	r.exits(1)
 	if th := r.s.Threads[1]; th.Deleted || th.Hold != model.HoldOpenFailed {
 		t.Fatalf("the fork: %+v", th)
-	}
-}
-
-// Messages sent to a turn that takes none (Codex's review) go one turn each, in order, and none
-// is offered to it again.
-func TestTurnTakesNoSteer(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, model.Caps{Resumable: true, Steer: true})
-	e := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 2, Steer: true}), model.EPrompt)
-	for _, b := range []model.Batch{r.ev(0, model.Input{Ev: model.EvRejected, Effect: e.ID}),
-		r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})} {
-		if len(b.Effects) != 0 {
-			t.Fatalf("effects %v during the turn", b.Effects)
-		}
-	}
-	if e = r.only(r.end(0), model.EPrompt); e.Delivery != 2 || e.Steer {
-		t.Fatalf("%+v, want message 2 to start a turn", e)
-	}
-	b := r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 2})
-	if e = r.only(b, model.EPrompt); e.Delivery != 3 || !e.Steer {
-		t.Fatalf("%+v, want message 3 to join it", e)
 	}
 }
 

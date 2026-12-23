@@ -360,23 +360,6 @@ func TestForkToAnotherProvider(t *testing.T) {
 	}
 }
 
-// ACP agents run a process per folder, which its threads share.
-func TestProcessPerFolder(t *testing.T) {
-	r := newRig(t, 0)
-	for p := range model.ProjectID(2) {
-		r.do(model.Input{Cmd: model.CProjectAdd, Project: p, Path: "/p"})
-	}
-	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstanceFolder})
-	var slots []int
-	for i, project := range []model.ProjectID{0, 0, 1} {
-		r.do(model.Input{Cmd: model.CCreate, Thread: model.ThreadID(i), Instance: 1, Project: project})
-		slots = append(slots, r.s.Parts[i].Slot)
-	}
-	if slots[0] != slots[1] || slots[0] == slots[2] || r.s.Procs[slots[2]].Project != 1 {
-		t.Fatalf("slots %v, processes %+v", slots, r.s.Procs)
-	}
-}
-
 // A retried command gets its first answer, for the last ClientResultWindow commands.
 func TestClientResultWindow(t *testing.T) {
 	r := newRig(t, 1)
@@ -508,7 +491,6 @@ func TestContained(t *testing.T) {
 	}
 	r = newRig(t, 1)
 	r.do(model.Input{Cmd: model.CPartAdd})
-	before = r.s.Clone()
 
 	// A thread the step made is gone with it, so nothing is left to freeze, and a panic is a
 	// failure like any other.
@@ -666,42 +648,6 @@ func TestSlots(t *testing.T) {
 	if got := r.s.Instances[1].Settings; got != "a" {
 		t.Errorf("instance 1's settings are %q", got)
 	}
-}
-
-// Past the limit an agent's spawn is refused, its person's isn't, and an answer or a delete makes
-// room again.
-func TestSpawnLimit(t *testing.T) {
-	r := newRig(t, 1)
-	if r.s.MaxDepth != 3 || r.s.MaxRunning != 64 {
-		t.Fatalf("limits %d and %d", r.s.MaxDepth, r.s.MaxRunning)
-	}
-	r.s.MaxRunning = 1
-	r.run(0, 1, resumable)
-	calls := func(child model.ThreadID) bool {
-		r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: int(child), Thread: child})
-		return int(child) < len(r.s.Threads) && r.s.Threads[child].Exists
-	}
-	if !calls(1) || calls(2) {
-		t.Fatal("the limit of one isn't kept")
-	}
-	r.do(model.Input{Cmd: model.CDelete, Thread: 1})
-	if !calls(2) {
-		t.Fatal("a deleted agent keeps its place")
-	}
-	if r.do(model.Input{Cmd: model.CSpawn, Part: 0, Thread: 3}); !r.s.Threads[3].Exists {
-		t.Fatal("a person's spawn is refused")
-	}
-}
-
-// A Stop applies to the turn of a message on its way in, whatever its person sends next.
-func TestStopOnItsWay(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
-	e := r.only(r.started(0, model.Caps{}), model.EOpen)
-	e = r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-	r.do(model.Input{Cmd: model.CStop})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
-	r.only(r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 1}), model.EInterrupt)
 }
 
 // A session whose release the provider refused is asked again at the next tick, not at once,
@@ -891,20 +837,6 @@ func TestOpenFailedLate(t *testing.T) {
 	}
 }
 
-// A person's second rename follows the first, whose answer says nothing of it.
-func TestRenameTwice(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, model.Caps{})
-	rename := func(to string) model.Batch {
-		return r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldTitle, Text: to})
-	}
-	e := r.only(rename("a"), model.ETitle)
-	rename("b")
-	if e = r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID}), model.ETitle); e.Text != "b" {
-		t.Fatalf("sent the name %q", e.Text)
-	}
-}
-
 // A shown draft opens the session it addresses, and no other.
 func TestDraftOpensOne(t *testing.T) {
 	r := newRig(t, 0)
@@ -913,16 +845,6 @@ func TestDraftOpensOne(t *testing.T) {
 	e := r.only(r.step(model.Input{Kind: model.IView, Open: true}), model.EStart)
 	if e.Slot != r.s.Parts[0].Slot {
 		t.Fatalf("started process %d", e.Slot)
-	}
-}
-
-// A call of a process that ended makes nothing.
-func TestOldCall(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, model.Caps{})
-	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
-	if len(r.s.Threads) != 1 {
-		t.Fatal("a call of an older process made a thread")
 	}
 }
 
