@@ -124,7 +124,7 @@ func (s *State) nextWake() int64 {
 		th := s.Threads[pt.Thread]
 		// A refusal clears on the next tick, whatever then releases the session; an idle one goes
 		// if no client shows it.
-		if th.Hold == model.HoldFrozen && !th.Deleted || !pt.Refused && (th.Open || !s.idle(p)) {
+		if th.Hold == model.HoldFrozen && !th.Archived || !pt.Refused && (th.Open || !s.idle(p)) {
 			continue
 		}
 		due := th.LastActive + s.IdleAfter

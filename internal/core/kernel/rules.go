@@ -42,8 +42,8 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 		return // its process is ended
 	}
 	s.endWork(p, b)
-	if th.Deleted && s.free(p) {
-		s.release(b, p, model.WhyPerson) // whatever waits in it, since nobody can reach it anymore
+	if th.Archived && s.free(p) {
+		s.release(b, p, model.WhyPerson) // whatever waits in it: its person is done with it
 	}
 	if th.Hold == model.HoldFrozen {
 		return // nothing else is sent for a frozen thread
@@ -58,8 +58,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 	}
 
 	switch {
-	case (th.Archived || pt.Removed) && s.quiet(p):
-		// Its person is done with it, so its session goes, resumable or not.
+	case pt.Removed && s.quiet(p):
 		s.release(b, p, model.WhyPerson)
 	case pt.Stale && s.free(p):
 		// Changed outside maiD, or rebuilt after a freeze: the next open imports the changes.
@@ -149,10 +148,10 @@ func (s *State) steerable(p model.ParticipantID) bool {
 }
 
 // free reports whether p's session is open with no turn, background task or effect in motion
-// on it, so releasing it cuts nothing. Deleting a thread ends its tasks.
+// on it, so releasing it cuts nothing. Archiving or deleting a thread ends its tasks.
 func (s *State) free(p model.ParticipantID) bool {
 	pt := s.Parts[p]
-	return s.reachable(p) && !pt.Refused && pt.Running == 0 && (pt.Tasks == 0 || s.Threads[pt.Thread].Deleted) && !s.busy(p)
+	return s.reachable(p) && !pt.Refused && pt.Running == 0 && (pt.Tasks == 0 || s.Threads[pt.Thread].Archived) && !s.busy(p)
 }
 
 // quiet reports whether p's session is free, and nothing waits for it either: no message
@@ -179,7 +178,7 @@ func (s *State) waiting(p model.ParticipantID) bool {
 // releasable reports whether p's session may go for idleness or memory.
 func (s *State) releasable(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
-	return th.Hold != model.HoldFrozen && !th.Deleted && s.idle(p)
+	return th.Hold != model.HoldFrozen && !th.Archived && s.idle(p)
 }
 
 // pressure releases one idle session: an unwatched one first, then the least recently

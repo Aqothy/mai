@@ -331,9 +331,26 @@ func (n *Node) overtaken(e model.Effect) model.DeliveryID {
 	return 0
 }
 
-// proceed records a person's go-ahead on t, by a message or by sending one now.
+// proceed records a person's go-ahead on t, by a message, by sending one now or by a rebuild.
 func (n *Node) proceed(t model.ThreadID) {
-	n.PK.Threads[t] = threadP{Frozen: n.PK.Threads[t].Frozen}
+	n.takenOut(t)
+	n.PK.Threads[t] = threadP{}
+}
+
+// takenOut records that t, if archived, comes back with all under it, since its person works there.
+func (n *Node) takenOut(t model.ThreadID) {
+	if n.PK.Threads[t].Archived {
+		n.archived(t, false)
+	}
+}
+
+// archived records that t, with all under it, is put away or taken out.
+func (n *Node) archived(t model.ThreadID, on bool) {
+	for u := range n.PK.Threads {
+		if u := model.ThreadID(u); !n.PK.Threads[u].Deleted && inTree(&n.K.State, u, t) {
+			n.PK.Threads[u].Archived = on
+		}
+	}
 }
 
 // stopped records that t's work must end: what runs in it, and what is on its way in. A Stop
@@ -416,18 +433,26 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		n.proceed(n.K.Deliveries[in.Delivery].Thread)
 		pk.Deliveries[in.Delivery] = deliveryP{Steer: true}
 		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
+	case model.CSpawn:
+		n.takenOut(n.K.Parts[in.Part].Thread)
 	case model.CMove:
 		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
 	case model.CCancel:
 		pk.Deliveries[in.Delivery].Canceled = true
 	case model.CRebuild:
-		pk.Threads[in.Thread] = threadP{Archived: pk.Threads[in.Thread].Archived}
+		n.proceed(in.Thread)
 		for _, p := range n.K.Threads[in.Thread].Parts {
 			n.Parts[p].Told = n.Parts[p].Open && !c.NoResume // the open that brings back what the thread missed is still to come
 		}
 	case model.CUpdate:
-		if in.Fields&model.FieldArchive != 0 {
-			pk.Threads[in.Thread].Archived = in.Archive
+		if in.Fields&model.FieldArchive != 0 && (in.Archive || pk.Threads[in.Thread].Archived) {
+			for u := range model.ThreadID(len(old.Threads)) {
+				if in.Archive && inTree(&n.K.State, u, in.Thread) && working(&old.State, u) != model.NoThread {
+					n.stopped(old, u, true)
+					pk.Threads[u].Stop = true
+				}
+			}
+			n.archived(in.Thread, in.Archive)
 		}
 		if in.Fields&model.FieldTitle != 0 {
 			for _, p := range n.K.Threads[in.Thread].Parts {
@@ -499,14 +524,14 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 			push(&n.Violations, fmt.Sprintf("d%d went into turn %d, not %d", in.Delivery, in.Turn, d.Turn))
 		}
 		tu := at(&pk.Turns, in.Turn)
-		tu.Stopped = tu.Stopped || pk.Deliveries[in.Delivery].Stopped || pk.Threads[pt.Thread].Stop
+		tu.Stopped = tu.Stopped || pk.Deliveries[in.Delivery].Stopped || pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Archived
 	case model.EvDone:
 		if e.Kind == model.ETitle {
 			pk.Parts[p].Heard = e.Text
 		}
 	case model.EvTurnStarted:
 		// What starts on a process being killed ends with it.
-		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Frozen ||
+		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Archived || pk.Threads[pt.Thread].Frozen ||
 			old.Procs[in.Slot].State == model.PKilling
 	case model.EvRequest:
 		if r := n.K.Requests[in.Request]; r.Thread != pt.Thread || r.Part != p || r.Turn != in.Turn || r.Kind != in.ReqKind {
@@ -682,8 +707,8 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			return fmt.Errorf("d%d came to t%d, which wasn't active then", d, dl.Thread)
 		}
 		if dl.Kind == model.DReply {
-			if u := works(s, dl.From); u != model.NoThread && s.Threads[dl.From].Hold != model.HoldFrozen {
-				return fmt.Errorf("t%d replied, though t%d under it still works", dl.From, u)
+			if u := working(s, dl.From); u != model.NoThread {
+				return fmt.Errorf("t%d replied, though t%d still works", dl.From, u)
 			}
 			by := s.Threads[dl.From].By
 			if s.Parts[by].Removed {
@@ -702,19 +727,23 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 	return nil
 }
 
-// works returns a thread under t that still owes its answer or runs a turn, or NoThread.
-func works(s *k.State, t model.ThreadID) model.ThreadID {
-	for _, c := range s.Threads[t].Children {
-		if s.Threads[c].Deleted {
-			continue
-		}
-		if s.Threads[c].Owes || s.Threads[c].Hold != model.HoldFrozen && slices.ContainsFunc(s.Threads[c].Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 }) {
+// working returns a thread, t or one under it, that runs a turn, has a message to go or owes an
+// answer to one of these, or NoThread.
+func working(s *k.State, t model.ThreadID) model.ThreadID {
+	th := s.Threads[t]
+	if th.Deleted || th.Hold == model.HoldFrozen {
+		return model.NoThread
+	}
+	if th.Sending != 0 || len(th.Queue) > 0 && th.Hold == model.HoldNone ||
+		slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 }) {
+		return t
+	}
+	for _, c := range th.Children {
+		if s.Threads[c].Owes {
 			return c
 		}
-		if s.Threads[c].Hold != model.HoldFrozen {
-			if u := works(s, c); u != model.NoThread {
-				return u
-			}
+		if u := working(s, c); u != model.NoThread {
+			return u
 		}
 	}
 	return model.NoThread
@@ -734,7 +763,7 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	switch {
 	case n.K.Parts[e.Part].Removed && (e.Kind == model.EPrompt || e.Kind == model.EOpen):
 		why = "whose agent its person removed"
-	case tk.Frozen && (e.Kind != model.ERelease || !n.K.Threads[e.Thread].Deleted) && e.Kind != model.EInterrupt && e.Kind != model.ERespond:
+	case tk.Frozen && (e.Kind != model.ERelease || !tk.Archived) && e.Kind != model.EInterrupt && e.Kind != model.ERespond:
 		why = "which is frozen"
 	case (e.Kind == model.EPrompt || e.Kind == model.EOpen) && tk.Stop:
 		why = "after its person stopped it"
@@ -803,6 +832,9 @@ func (n *Node) stopEnforced() error {
 		}
 		if th.Deleted != tk.Deleted {
 			return fmt.Errorf("t%d is deleted: %v, want %v", t, th.Deleted, tk.Deleted)
+		}
+		if th.Archived != tk.Archived && !th.Deleted {
+			return fmt.Errorf("t%d is archived: %v, want %v", t, th.Archived, tk.Archived)
 		}
 		if th.Hold < want && !th.Deleted {
 			return fmt.Errorf("t%d is to wait for its person (hold %d), but its hold is %d", t, want, th.Hold)

@@ -138,7 +138,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			th.Pinned = in.Pin
 		}
 		if in.Fields&model.FieldArchive != 0 {
-			th.Archived = in.Archive
+			s.archive(t, in.Archive)
 		}
 	case model.CDelete:
 		s.delete(t)
@@ -148,6 +148,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson) {
 			return model.RInvalid
 		}
+		s.archive(t, false) // the answer comes here
 	case model.CHandoff:
 		if of, ok := s.threadOf(in.Part); !ok || of != t {
 			return model.RInvalid
@@ -187,10 +188,10 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		}
 		// The daemon re-imports the thread from the agent's own history: a session it has is
 		// reopened once its interrupted turn has ended, if its agent can.
-		th.Hold = model.HoldNone
+		s.proceed(t)
 		for _, p := range th.Parts {
 			if s.Parts[p].Session != model.SNone {
-				s.part(p).Stale, s.part(p).Refused = s.caps(p).Resumable, false
+				s.part(p).Stale = s.caps(p).Resumable
 			}
 		}
 	}
@@ -294,6 +295,24 @@ func (s *State) adopted(inst model.InstanceID, key string) bool {
 // inUse reports whether p has a session, or may get one.
 func (s *State) inUse(p model.Participant) bool {
 	return p.Session != model.SNone || !p.Removed && !s.Threads[p.Thread].Deleted
+}
+
+// archive puts root and every thread under it away, or takes them out again, as Codex does. Work
+// there ends as by a Stop: nobody would see it go on. One under it may be out while root isn't.
+func (s *State) archive(root model.ThreadID, on bool) {
+	if !on && !s.Threads[root].Archived {
+		return
+	}
+	for _, t := range s.subtree(root) {
+		if s.Threads[t].Deleted {
+			continue
+		}
+		if on && !s.settled(t) {
+			s.stop(t, false)
+		}
+		s.thread(t).Archived = on
+		s.touch(t)
+	}
 }
 
 // delete tombstones root and every thread under it: what runs in them is stopped, their

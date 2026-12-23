@@ -15,13 +15,16 @@ func (s *State) hold(t model.ThreadID, h model.Hold) {
 }
 
 // stopped reports whether whatever runs in t is to end.
-func (s *State) stopped(t model.ThreadID) bool { return s.Threads[t].Hold >= model.HoldStopped }
+func (s *State) stopped(t model.ThreadID) bool {
+	return s.Threads[t].Hold >= model.HoldStopped || s.Threads[t].Archived
+}
 
 // proceed is a person's go-ahead on t (a message, or sending one now): it clears its hold and
 // unarchives it. A pending kill is the process's, so it still happens.
 func (s *State) proceed(t model.ThreadID) {
 	th := s.thread(t)
-	th.Hold, th.Archived, th.LastActive = model.HoldNone, false, s.Now
+	s.archive(t, false)
+	th.Hold, th.LastActive = model.HoldNone, s.Now
 	for _, p := range th.Parts {
 		s.part(p).Refused = false // a session to reopen before the message goes is asked again
 	}

@@ -228,7 +228,7 @@ func (n *Node) agentSpawns(c *Config, s *k.State, in model.Input) bool {
 			working++
 		}
 	}
-	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Frozen || s.Procs[in.Slot].State == model.PKilling
+	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Archived || n.PK.Threads[caller].Frozen || s.Procs[in.Slot].State == model.PKilling
 	if r := s.Parts[in.Part].Running; r != 0 {
 		stopped = stopped || n.PK.Turns[r].Stopped
 	} else if d := s.Threads[caller].Sending; d != 0 && s.Deliveries[d].To == in.Part {
@@ -264,7 +264,7 @@ func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch)
 		if pt.Refused && in.Kind == model.ITick {
 			return fmt.Errorf("p%d's refused release isn't tried again", p)
 		}
-		if th.Hold == model.HoldFrozen && !th.Deleted || !pt.Refused && (!sp || th.Open) {
+		if th.Hold == model.HoldFrozen && !th.Archived || !pt.Refused && (!sp || th.Open) {
 			continue
 		}
 		if due := th.LastActive + c.IdleAfter; wake == 0 || due < wake {

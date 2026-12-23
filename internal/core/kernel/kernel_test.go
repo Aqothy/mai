@@ -702,19 +702,17 @@ func TestStopOnItsWay(t *testing.T) {
 }
 
 // A session whose release the provider refused is asked again at the next tick, not at once,
-// and one that waits for an answer isn't released; an archived draft a client shows stays shut.
+// and one that waits for an answer isn't idle; an archived draft a client shows stays shut.
 func TestReleases(t *testing.T) {
 	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
 	r := newRig(t, 1)
 	r.run(0, 1, model.Caps{})
 	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
 	r.ev(0, model.Input{Ev: model.EvRequest, Request: 1})
-	if b := r.do(archive); len(b.Effects) != 0 {
+	if b := r.step(model.Input{Kind: model.IPressure}); len(b.Effects) != 0 {
 		t.Fatalf("released while its agent waits for an answer: %v", b.Effects)
 	}
-	e := r.only(r.do(model.Input{Cmd: model.CAnswer, Request: 1, Text: "yes"}), model.ERespond)
-	r.ev(0, model.Input{Ev: model.EvRequestClosed, Request: 1})
-	e = r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID}), model.ERelease)
+	e := r.only(r.do(archive), model.ERelease)
 	if b := r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID}); len(b.Effects) != 0 {
 		t.Fatalf("asked again at once: %v", b.Effects)
 	}
@@ -728,6 +726,75 @@ func TestReleases(t *testing.T) {
 	r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID}) // its own process ends with it
 	if b := r.step(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[0].Slot}); len(b.Effects) != 0 {
 		t.Fatalf("an archived draft opens again: %v", b.Effects)
+	}
+}
+
+// Archiving ends the work of a chat and its subagents, and closes their sessions; a message its
+// person sends brings them all back, and nothing that was stopped starts by itself.
+func TestArchiveEndsWork(t *testing.T) {
+	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
+	r := newRig(t, 1)
+	r.run(0, 1, resumable)
+	child := r.brief(0, 1, 2, resumable)
+	r.ev(child, model.Input{Ev: model.EvItem, Item: 1, ItemKind: model.ItemTask}) // a dev server, say
+	r.do(model.Input{Cmd: model.CSend, Delivery: 9})
+	b := r.do(archive)
+	if len(b.Effects) != 2 {
+		t.Fatalf("effects %v, want two interrupts", b.Effects)
+	}
+	for i, p := range []model.ParticipantID{0, child} {
+		if e := b.Effects[i]; e.Kind != model.EInterrupt || e.Part != p {
+			t.Fatalf("%v, want p%d interrupted", e, p)
+		}
+		r.ev(p, model.Input{Ev: model.EvDone, Effect: b.Effects[i].ID})
+		e := r.only(r.end(p), model.ERelease)
+		r.ev(p, model.Input{Ev: model.EvDone, Effect: e.ID})
+		r.exits(p)
+	}
+	if d := r.s.Deliveries[9]; d.State != model.DHeld || r.s.Threads[1].Owes {
+		t.Fatalf("d9 is %+v, and t1 owes an answer: %v", d, r.s.Threads[1].Owes)
+	}
+	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 99}), model.EStart)
+	if r.s.Threads[0].Archived || r.s.Threads[1].Archived {
+		t.Fatal("a message leaves the chat, or its subagent, archived")
+	}
+
+	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true})
+	r.do(model.Input{Cmd: model.CSpawn, Thread: 2}) // its answer comes to the chat
+	if r.s.Threads[0].Archived {
+		t.Fatal("a subagent its person started leaves the chat archived")
+	}
+
+	r.do(archive)
+	r.do(model.Input{Cmd: model.CSend, Thread: 1, Part: child, Delivery: 200})
+	if !r.s.Threads[0].Archived || r.s.Threads[1].Archived {
+		t.Fatal("a message to a subagent brings back more, or less, than its chat")
+	}
+	r.do(archive)
+	if !r.s.stopped(1) || r.s.Deliveries[200].State != model.DHeld {
+		t.Fatal("the subagent works on in a chat that was archived again")
+	}
+
+	s := New(1, 0, 1, true) // a deleted subagent doesn't come back with its chat
+	r = rig{t, &s}
+	r.run(0, 1, resumable)
+	open := r.only(r.do(model.Input{Cmd: model.CSpawn, Thread: 1}), model.EOpen)
+	brief := r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: open.ID}), model.EPrompt)
+	r.ev(1, model.Input{Ev: model.EvAccepted, Effect: brief.ID, Turn: 2})
+	interrupt := r.only(r.do(model.Input{Cmd: model.CDelete, Thread: 1}), model.EInterrupt)
+	r.ev(1, model.Input{Ev: model.EvDone, Effect: interrupt.ID})
+	r.do(archive)
+	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive})
+	r.only(r.end(1), model.ERelease)
+
+	r = newRig(t, 1) // one at rest isn't stopped, only put away; what its agent starts by itself is
+	r.run(0, 1, resumable)
+	r.end(0)
+	e := r.only(r.do(archive), model.ERelease)
+	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
+	r.only(r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 2}), model.EInterrupt)
+	if h := r.s.Threads[0].Hold; h != model.HoldNone {
+		t.Fatalf("hold %d", h)
 	}
 }
 

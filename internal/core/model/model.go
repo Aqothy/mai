@@ -139,7 +139,7 @@ type Thread struct {
 	// with the daemon.
 	Open       bool
 	LastActive int64    // State.Now when the thread last did or got anything
-	Archived   bool     // its sessions are released once quiet
+	Archived   bool     // put away: nothing runs in it, and its sessions are released
 	Log        []TurnID // ended turns, in order: what participants hand off to each other
 	Origin     Origin   // how its first session opens; its messages wait until it has
 	Rev        Rev

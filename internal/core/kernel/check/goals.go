@@ -109,12 +109,15 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 	if th.Deleted && pt.Session != model.SNone {
 		return fmt.Errorf("p%d's session outlives its thread, which its person deleted", p)
 	}
+	if tk.Archived && pt.Session == model.SLive && pt.Running == 0 && !pt.Refused {
+		return fmt.Errorf("p%d's session stays open, though its thread is archived", p)
+	}
 	if quiet(s, p) {
 		switch {
 		case w.Told:
 			return fmt.Errorf("p%d's session has turns maiD lacks, and was never reopened", p)
-		case tk.Archived || pt.Removed:
-			return fmt.Errorf("p%d's quiet session stays open, though its thread is archived or it was removed (%v)", p, pt.Removed)
+		case pt.Removed:
+			return fmt.Errorf("p%d's quiet session stays open, though it was removed", p)
 		case !th.Open && (!c.NoResume || th.Draft) && s.Now-th.LastActive >= c.IdleAfter:
 			return fmt.Errorf("p%d's quiet session outlived the idle time with no client showing it", p)
 		}
@@ -144,8 +147,6 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 		return fmt.Errorf("t%d's import never opened", t)
 	case th.Draft && th.Open && !th.Archived && th.Hold == model.HoldNone && s.Parts[th.Address].Session != model.SLive && !tk.OpenFailed:
 		return fmt.Errorf("t%d's draft is shown, but its session never opened", t)
-	case th.Archived != tk.Archived:
-		return fmt.Errorf("t%d: archived is %v, want %v", t, th.Archived, tk.Archived)
 	case th.Owes && !waits(c, n, t):
 		return fmt.Errorf("t%d settled but never replied to its parent", t)
 	case len(th.Queue) > 0 && !excused(c, n, t):

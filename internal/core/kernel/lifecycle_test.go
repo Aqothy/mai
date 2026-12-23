@@ -340,24 +340,26 @@ func TestFrozenItems(t *testing.T) {
 	}
 }
 
-// A provider may refuse to end even a deleted thread's session. The next tick asks again, as for
-// any its person ended.
-func TestDeletedReleaseRefused(t *testing.T) {
-	for _, frozen := range []bool{false, true} {
+// A provider may refuse to end even a deleted or archived thread's session. The next tick asks
+// again, as for any its person ended.
+func TestReleaseRefused(t *testing.T) {
+	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
+	for i := range 4 {
+		end, frozen := []model.Input{{Cmd: model.CDelete}, archive}[i/2], i%2 == 1
 		r := shared(t, resumable)
 		r.step(model.Input{Kind: model.IView, Thread: 1, Open: true})
 		r.s.IdleAfter = 100
 		r.end(0)
-		release := r.only(r.do(model.Input{Cmd: model.CDelete}), model.ERelease)
+		release := r.only(r.do(end), model.ERelease)
 		if frozen {
 			r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
 		}
 		r.ev(0, model.Input{Ev: model.EvItem, Item: 1, ItemKind: model.ItemTask})
 		if b := r.ev(0, model.Input{Ev: model.EvFailed, Effect: release.ID}); b.Wake != 100 {
-			t.Fatalf("frozen %v: woken at %d", frozen, b.Wake)
+			t.Fatalf("%v, frozen %v: woken at %d", end.Cmd, frozen, b.Wake)
 		}
 		if e := r.only(r.tick(100), model.ERelease); e.Why != model.WhyPerson {
-			t.Fatalf("frozen %v: released as %v", frozen, e.Why)
+			t.Fatalf("%v, frozen %v: released as %v", end.Cmd, frozen, e.Why)
 		}
 	}
 }
@@ -746,7 +748,9 @@ func TestHeldQueueReleases(t *testing.T) {
 	r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID})
 	r.end(0)
 	r.end(child) // its answer waits in t0
-	r.only(r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}), model.ERelease)
+	if e := r.only(r.step(model.Input{Kind: model.IPressure}), model.ERelease); e.Part != 0 {
+		t.Fatalf("p%d was released", e.Part)
+	}
 }
 
 // A session the provider no longer has comes back empty, so its agent is handed its own turns.
