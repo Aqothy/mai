@@ -18,7 +18,6 @@ func (s *State) command(in model.Input, b *model.Batch) {
 		b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: r})
 	}
 	switch {
-	case mut("no-seq-dedupe"):
 	case in.Seq <= c.LastSeq:
 		if i, ok := slices.BinarySearchFunc(c.Results, in.Seq, func(r model.ClientResult, seq int) int { return r.Seq - seq }); ok {
 			rec := c.Results[i]
@@ -131,7 +130,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		return s.send(t, in.Part, in.Delivery, in.Steer)
 	case model.CStop:
 		stopped := []model.ThreadID{t}
-		if in.Tree && !mut("stop-all-own-only") || mut("stop-cascades") {
+		if in.Tree {
 			stopped = s.subtree(t)
 		}
 		for _, u := range stopped {
@@ -153,9 +152,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		d.Steer = true
 		s.enqueue(t, in.Delivery, true)
 		th.LastActive = s.Now
-		if !mut("send-now-keeps-hold") {
-			s.proceed(t)
-		}
+		s.proceed(t)
 	case model.CCancel:
 		if !s.cancel(t, in.Delivery) {
 			return model.RInvalid
@@ -175,7 +172,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if in.Fields&model.FieldTitle != 0 {
 			th.Title = in.Text
 			for _, p := range th.Parts {
-				if !s.Parts[p].Removed && (!mut("title-lost-when-closed") || s.Parts[p].Session == model.SLive) {
+				if !s.Parts[p].Removed {
 					s.part(p).PendingTitle = true
 				}
 			}
@@ -225,7 +222,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		pt.Pending = merge(pt.Pending, in.Settings)
 	case model.CAnswer:
 		rq := s.request(in.Request)
-		if !rq.Exists || (rq.State != model.ReqOpen || rq.Answer != "") && !mut("answer-twice") {
+		if !rq.Exists || rq.State != model.ReqOpen || rq.Answer != "" {
 			return model.RInvalid
 		}
 		rq.Answer, rq.State = in.Text, model.ReqOpen
@@ -276,12 +273,7 @@ func (s *State) send(t model.ThreadID, p model.ParticipantID, id model.DeliveryI
 	s.newDelivery(id, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer})
 	s.enqueue(t, id, steer)
 	s.thread(t).LastActive = s.Now
-	if !mut("send-keeps-stop") {
-		s.proceed(t)
-	}
-	if mut("send-cancels-kill") {
-		s.proc(s.slot(p)).KillGen = 0
-	}
+	s.proceed(t)
 	return model.ROK
 }
 
@@ -375,9 +367,7 @@ func (s *State) delete(t model.ThreadID) {
 		}
 		th.Hold = model.HoldNone
 	}
-	if !mut("delete-not-stopped") {
-		s.stop(t, false)
-	}
+	s.stop(t, false)
 	th.Deleted, th.Archived, th.Owes = true, true, false
 	for _, p := range th.Parts {
 		if s.Parts[p].PendingTitle {

@@ -22,7 +22,7 @@ func (s *State) procLost(slot int, restart bool) {
 			continue
 		}
 		s.touch(t)
-		forced := pt.ForceGen != 0 && pt.ForceGen == lostGen && !mut("force-crashes-self")
+		forced := pt.ForceGen != 0 && pt.ForceGen == lostGen
 		pt.ForceGen = 0
 		h := s.head(t)
 		mine := h != 0 && s.Deliveries[h].To == part
@@ -42,12 +42,8 @@ func (s *State) procLost(slot int, restart bool) {
 		if mine {
 			d := s.delivery(h)
 			switch {
-			case d.State == model.DDispatching && mut("recover-requeues"):
-				d.State = model.DQueued
 			case d.State == model.DDispatching && !s.noHistory(part):
 				d.State, uncertain = model.DUncertain, true
-			case d.State == model.DUncertain && mut("check-again"):
-				uncertain = true
 			case d.State == model.DDispatching, d.State == model.DUncertain:
 				// Nothing to check it against, or its one check was cut too.
 				d.State, d.Held, unsure = model.DHeld, model.HeldMaybe, true
@@ -57,14 +53,12 @@ func (s *State) procLost(slot int, restart bool) {
 		prev := pt.Cut
 		pt.Cut = model.CutNone
 		switch {
-		case forced || prev == model.CutCheckOnly || th.Hold >= model.HoldStopped && !mut("continue-when-stopped"):
+		case forced || prev == model.CutCheckOnly || th.Hold >= model.HoldStopped:
 			// The person ended it, acted since, or stopped it: settle the message on its way
 			// in, and continue nothing.
 			if uncertain {
 				pt.Cut = model.CutCheckOnly
 			}
-		case prev != model.CutNone && mut("check-again"):
-			pt.Cut = prev
 		case prev != model.CutNone, unsure, running && s.noHistory(part):
 			// Its one check was cut too, or there is nothing to check against: the person
 			// decides, and nothing is sent until they do.
@@ -73,14 +67,10 @@ func (s *State) procLost(slot int, restart bool) {
 			pt.Cut, pt.CutAt = model.CutTurn, lastActive
 		case uncertain:
 			pt.Cut, pt.CutAt = model.CutMessage, lastActive
-		case unexpected && opening && !mut("open-death-restarts"):
+		case unexpected && opening:
 			// The process ended before the session opened. Starting it again might end the
 			// same way, so the thread waits for its person, as when the open fails.
 			s.openFailed(t)
-		}
-		if mut("cut-always-holds") && (running || uncertain) && !forced && th.Hold < model.HoldStopped {
-			pt.Cut = model.CutCheckOnly
-			s.hold(t, model.HoldCut)
 		}
 	}
 	s.dropInflight(func(e model.Effect) bool { return e.Slot == slot })
@@ -100,9 +90,7 @@ func (s *State) checked(p model.ParticipantID, d model.DeliveryID, probe model.P
 		if probe == model.ProbeTaken {
 			dl.State, taken = model.DAccepted, true
 			th.Hops = dl.Hops
-			if !mut("seen-ignores-probe") {
-				pt.Seen = dl.Hi
-			}
+			pt.Seen = dl.Hi
 		} else {
 			dl.State, dl.Held = model.DHeld, model.HeldNotArrived // nothing is sent again on its own
 		}
@@ -114,7 +102,7 @@ func (s *State) checked(p model.ParticipantID, d model.DeliveryID, probe model.P
 		// It didn't arrive: the person decides whether to send it again, and what was
 		// queued behind it waits, so nothing overtakes it.
 		s.hold(t, model.HoldCut)
-	case cut == model.CutMessage && !taken, finished && !mut("continue-finished"):
+	case cut == model.CutMessage && !taken, finished:
 		// Nothing was cut after all: the agent had finished its turn before its process
 		// ended. The next open's import brings its rows up to date.
 	default:
@@ -130,9 +118,9 @@ func (s *State) continueOrHold(p model.ParticipantID) {
 	t := pt.Thread
 	th := s.thread(t)
 	switch {
-	case th.Hold >= model.HoldStopped && !mut("continue-when-stopped"):
-	case pt.AutoContinued && !mut("continue-twice"), th.Archived && !mut("continue-archived"),
-		s.ContinueWithin > 0 && s.Now-pt.CutAt >= s.ContinueWithin && !mut("continue-stale"):
+	case th.Hold >= model.HoldStopped:
+	case pt.AutoContinued, th.Archived,
+		s.ContinueWithin > 0 && s.Now-pt.CutAt >= s.ContinueWithin:
 		s.hold(t, model.HoldCut)
 	default:
 		d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
@@ -149,7 +137,7 @@ func (s *State) continueOrHold(p model.ParticipantID) {
 // (acp_thread `supports_session_history`); maiD keeps the chat, so it can continue there.
 func (s *State) lose(p model.ParticipantID) {
 	pt := s.part(p)
-	if (pt.Session == model.SLive || pt.Session == model.SClosing) && !s.caps(p).Resumable && !mut("lost-keeps-seen") {
+	if (pt.Session == model.SLive || pt.Session == model.SClosing) && !s.caps(p).Resumable {
 		pt.Seen, pt.Lost = 0, true
 		if s.Threads[pt.Thread].Title != "" {
 			pt.PendingTitle = true
@@ -160,5 +148,5 @@ func (s *State) lose(p model.ParticipantID) {
 // noHistory reports whether a cut on p's session can't be checked: the provider keeps no
 // record to check against, or the session is gone with it.
 func (s *State) noHistory(p model.ParticipantID) bool {
-	return s.caps(p).NoHistory || s.Parts[p].Lost && !mut("lost-checked")
+	return s.caps(p).NoHistory || s.Parts[p].Lost
 }

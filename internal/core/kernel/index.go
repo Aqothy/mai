@@ -157,7 +157,7 @@ func (s *State) newDelivery(id model.DeliveryID, d model.Delivery) model.Deliver
 	}
 	grow(&s.Deliveries, int(id))
 	*s.delivery(id) = d
-	if s.Threads[d.Thread].Draft && !mut("draft-stays") {
+	if s.Threads[d.Thread].Draft {
 		s.thread(d.Thread).Draft = false
 	}
 	x := s.index()

@@ -25,8 +25,7 @@ var pure = map[string]bool{
 var fmtIO = regexp.MustCompile(`\bfmt\.F?(Print|Scan)`)
 
 // TestNoIO fails if the kernel, or a package of this module it imports, imports anything
-// that may do I/O. It reads every non-test file whatever its build tags, so the mutants
-// build and every OS are covered.
+// that may do I/O. It reads every non-test file whatever its build tags, so every OS is covered.
 func TestNoIO(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err != nil {

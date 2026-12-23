@@ -39,14 +39,10 @@ func (s *State) proceed(t model.ThreadID) {
 		th.Hold = model.HoldNone
 	}
 	th.Force = false
-	if !mut("send-keeps-archived") {
-		th.Archived = false
-	}
-	if !mut("hops-kept-after-person") {
-		// What agents queued here goes on as the person's: its hops start again.
-		for _, d := range th.Queue {
-			s.delivery(d).Hops = 0
-		}
+	th.Archived = false
+	// What agents queued here goes on as the person's: its hops start again.
+	for _, d := range th.Queue {
+		s.delivery(d).Hops = 0
 	}
 	// The person acted after the cut, so nothing is continued; a message cut on its way in is
 	// still checked, so it is neither lost nor sent twice.

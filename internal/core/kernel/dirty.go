@@ -77,11 +77,9 @@ func (s *State) touch(t model.ThreadID) {
 	s.dirty.thread(int(t))
 	s.alive(t)
 	for _, p := range s.Threads[t].Parts {
-		if !mut("dirty-skips-slots") {
-			s.dirty.proc(s.slot(p))
-		}
+		s.dirty.proc(s.slot(p))
 	}
-	for p := s.Threads[t].Parent; p != model.NoThread && !mut("dirty-skips-ancestors"); p = s.Threads[p].Parent {
+	for p := s.Threads[t].Parent; p != model.NoThread; p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
 	}
 	if s.MaxRunning > 0 && (s.Threads[t].Parent != model.NoThread || len(s.Threads[t].Children) > 0) {

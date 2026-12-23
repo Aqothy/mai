@@ -161,30 +161,25 @@ func (s *State) stop(t model.ThreadID, force bool) {
 	}
 	s.hold(t, model.HoldStopped)
 	s.touch(t)
-	if !mut("stop-keeps-queue") {
-		kept := th.Queue[:0:0]
-		for i, id := range th.Queue {
-			d := s.delivery(id)
-			if i == 0 && d.State != model.DQueued || d.Kind == model.DReply {
-				kept = append(kept, id)
-				continue
-			}
-			d.State, d.Held = model.DHeld, model.HeldStopped
+	kept := th.Queue[:0:0]
+	for i, id := range th.Queue {
+		d := s.delivery(id)
+		if i == 0 && d.State != model.DQueued || d.Kind == model.DReply {
+			kept = append(kept, id)
+			continue
 		}
-		th.Queue = kept
+		d.State, d.Held = model.DHeld, model.HeldStopped
 	}
+	th.Queue = kept
 	for _, p := range th.Parts {
 		pt := s.part(p)
-		if force && !mut("force-ignored") {
+		if force {
 			th.Force = true
 			if proc := s.proc(s.slot(p)); proc.State != model.PDown {
 				proc.KillGen = proc.Gen
 				pt.ForceGen = proc.Gen
 				s.touchProc(s.slot(p))
 			}
-		}
-		if mut("stop-edge-triggered") && pt.Running != 0 {
-			s.turn(pt.Running).Stopping = true // only the turn running at the press
 		}
 	}
 }
@@ -198,13 +193,13 @@ func (s *State) agent(in model.Input) {
 	}
 	caller := s.Parts[in.Part].Thread
 	s.touch(caller)
-	if _, ok := s.index().spawns[in.Key]; ok && !mut("spawn-no-key") {
+	if _, ok := s.index().spawns[in.Key]; ok {
 		return // a retried call: the child exists; the tool result names it
 	}
 	if s.Threads[caller].Hold >= model.HoldStopped {
 		return // a stopped agent starts no new work
 	}
-	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth && !mut("depth-ignored") {
+	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
 	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief, s.turnHops(caller)+1) {
@@ -233,7 +228,7 @@ func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.I
 
 func (s *State) event(in model.Input) {
 	p := s.Procs[in.Slot]
-	if (in.Gen != p.Gen || p.State != model.PUp) && !mut("no-fence") {
+	if in.Gen != p.Gen || p.State != model.PUp {
 		return // fenced: an older process, or one the kernel already counts as gone
 	}
 	if in.Ev == model.EvItem || in.Ev == model.EvAppend {
@@ -256,15 +251,13 @@ func (s *State) event(in model.Input) {
 				// The forked session has every copied turn through Origin.At (not turns
 				// another participant added to Log before this session opened).
 				s.thread(e.Thread).Origin.Via = model.ViaNative
-				if !mut("native-fork-unseen") {
-					seen := len(s.Threads[e.Thread].Log)
-					if e.Origin.Kind == model.OriginFork {
-						if i := slices.Index(s.Threads[e.Thread].Log, e.Origin.At); i >= 0 {
-							seen = i + 1
-						}
+				seen := len(s.Threads[e.Thread].Log)
+				if e.Origin.Kind == model.OriginFork {
+					if i := slices.Index(s.Threads[e.Thread].Log, e.Origin.At); i >= 0 {
+						seen = i + 1
 					}
-					s.part(e.Part).Seen, s.part(e.Part).Lost = seen, false
 				}
+				s.part(e.Part).Seen, s.part(e.Part).Lost = seen, false
 			}
 		}
 	case model.EvAccepted:
@@ -273,7 +266,7 @@ func (s *State) event(in model.Input) {
 			d.State, d.Turn = model.DAccepted, in.Turn
 			s.part(e.Part).Seen, s.part(e.Part).Lost = d.Hi, false
 			s.popHead(e.Thread, e.Delivery)
-			if !e.Steer && !mut("accept-without-turn") {
+			if !e.Steer {
 				s.startTurn(e.Part, in.Turn)
 				s.turn(in.Turn).ByAgent = d.Kind == model.DBrief || d.Kind == model.DReply
 				s.thread(e.Thread).Hops = d.Hops
@@ -296,7 +289,7 @@ func (s *State) event(in model.Input) {
 				// Back to the head of the queue: a steer whose turn had ended starts the next
 				// one. A stale session is reopened first, which imports what ran outside.
 				d.State = model.DQueued
-				if in.Stale && !mut("stale-keeps-session") {
+				if in.Stale {
 					s.part(e.Part).Stale = true
 				}
 			}
@@ -336,9 +329,6 @@ func (s *State) event(in model.Input) {
 			// Done or refused, the agent reports what its session now has. A change the
 			// person made since goes out next.
 			s.answered(e.Part, e.Settings, in.Settings)
-			if in.Ev == model.EvFailed && mut("refusal-drops-newer") {
-				ept.Pending = nil
-			}
 		case model.ERespond:
 			if in.Ev == model.EvDone {
 				s.closeRequest(e.Request)
@@ -346,15 +336,14 @@ func (s *State) event(in model.Input) {
 				rq.State = model.ReqOpen // the rule sends the answer again
 			}
 		case model.EOpen:
-			if in.Ev == model.EvFailed && !mut("open-fail-wedges") {
+			if in.Ev == model.EvFailed {
 				ept.Session = model.SNone
-				switch {
-				case e.Origin.Kind == model.OriginFork && !mut("failed-fork-holds"):
+				if e.Origin.Kind == model.OriginFork {
 					// The provider can't fork the source session: it deleted it (Claude
 					// after 30 days), or keeps it where this agent can't see it. A new
 					// session is opened, and the copied turns go with the first message.
 					s.thread(e.Thread).Origin.Via = model.ViaHistory
-				case !mut("open-fail-loops"):
+				} else {
 					s.openFailed(e.Thread)
 				}
 			}
@@ -378,7 +367,7 @@ func (s *State) event(in model.Input) {
 			s.lose(e.Part)
 			ept.Session, ept.Stale = model.SNone, false
 			s.endSession(e.Part)
-			if s.perSession(e.Part) && !mut("open-on-released-proc") {
+			if s.perSession(e.Part) {
 				// A per-session process (Claude Code) is exiting on stdin EOF; mark it
 				// draining so nothing opens on it before IProcExited arrives.
 				if p := s.proc(e.Slot); p.State != model.PDown {
@@ -403,11 +392,6 @@ func (s *State) event(in model.Input) {
 		// The person's pending change to the same setting reaches the agent after this one,
 		// so it still wins.
 		pt.Settings = merge(pt.Settings, in.Settings)
-		if mut("agent-config-overrides") {
-			pt.Pending = slices.DeleteFunc(slices.Clone(pt.Pending), func(q model.Setting) bool {
-				return slices.ContainsFunc(in.Settings, func(r model.Setting) bool { return r.ID == q.ID })
-			})
-		}
 	case model.EvRequestClosed:
 		s.closeRequest(in.Request)
 	case model.EvProbed:
@@ -519,11 +503,7 @@ func (s *State) closeRequest(r model.RequestID) {
 // person's changes that went out are answered, taken or refused.
 func (s *State) answered(p model.ParticipantID, sent, has []model.Setting) {
 	pt := s.part(p)
-	if mut("configure-replaces-all") {
-		pt.Settings = has
-	} else {
-		pt.Settings = merge(pt.Settings, has)
-	}
+	pt.Settings = merge(pt.Settings, has)
 	pt.Pending = slices.DeleteFunc(slices.Clone(pt.Pending), func(q model.Setting) bool { return slices.Contains(sent, q) })
 }
 
@@ -545,7 +525,7 @@ func merge(base, changes []model.Setting) []model.Setting {
 // end the same way, so its person decides, by a message.
 func (s *State) openFailed(t model.ThreadID) {
 	th := s.Threads[t]
-	if o := th.Origin; !th.Deleted && o.Kind == model.OriginImport && o.Via == model.ViaPending && !mut("failed-import-stays") {
+	if o := th.Origin; !th.Deleted && o.Kind == model.OriginImport && o.Via == model.ViaPending {
 		// An import that fails leaves nothing, as in Codex and Claude: the thread goes, and
 		// its hold tells its person why, not the Stop that deleting it makes.
 		s.delete(t)

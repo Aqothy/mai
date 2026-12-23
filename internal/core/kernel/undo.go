@@ -162,7 +162,7 @@ func changed[T any](keys []int, l *saved[T], rows []T, same func(a, b *T) bool, 
 	if len(keys) > 1 {
 		slices.Sort(keys)
 	}
-	for i := l.n; i < len(rows) && !mut("changes-miss-added"); i++ {
+	for i := l.n; i < len(rows); i++ {
 		if present == nil || present(&rows[i]) {
 			keys = append(keys, i)
 		}
@@ -200,9 +200,6 @@ func (s *State) itemChanges(b *model.Batch) {
 			s.Rev++
 			it.Rev = s.Rev
 			off := pre.Len
-			if mut("append-offset-after") {
-				off = it.Len
-			}
 			var delta string
 			if added := it.Segs[min(len(pre.Segs), len(it.Segs)):]; len(added) == 1 {
 				delta = added[0]
@@ -270,9 +267,6 @@ func write[T any](s *State, l *saved[T], rows []T, i int) *T {
 }
 
 func (s *State) thread(t model.ThreadID) *model.Thread {
-	if mut("undo-skips-threads") {
-		return &s.Threads[t]
-	}
 	return write(s, &s.undo.threads, s.Threads, int(t))
 }
 
