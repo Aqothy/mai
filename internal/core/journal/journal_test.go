@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"math/rand/v2"
 	"os"
-	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -63,7 +62,7 @@ func TestReplayAcrossCrash(t *testing.T) {
 		t.Fatal("replaying the journal didn't reach the kernel's state")
 	}
 	got, err := Decode(Encode(segs))
-	if err != nil || !reflect.DeepEqual(got, Redact(segs)) {
+	if err != nil || !slices.Equal(Fingerprints(got), Fingerprints(Redact(segs))) {
 		t.Fatalf("the journal didn't survive its file format: %v", err)
 	}
 }
@@ -85,21 +84,21 @@ func TestReportAndMinimize(t *testing.T) {
 	if v == nil {
 		t.Fatal("no turn ended")
 	}
-	r := Report{Check: v.Err.Error(), Journal: []Segment{{segs[0].Snapshot, segs[0].Inputs[:v.Step+1]}}, Frozen: []model.ThreadID{0}}
+	r := Report{Check: v.Err.Error(), Journal: Segment{segs[0].Snapshot, segs[0].Inputs[:v.Step+1]}, Frozen: []model.ThreadID{0}}
 	got, err := DecodeReport(r.Encode())
 	if err != nil || got.Check != r.Check || !slices.Equal(got.Frozen, r.Frozen) {
 		t.Fatalf("the report didn't survive its file format: %+v, %v", got, err)
 	}
-	if w := Replay(got.Journal, newCheck()); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {
+	if w := Replay([]Segment{got.Journal}, newCheck()); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {
 		t.Fatalf("the report replays to %v, want %v", w, v)
 	}
-	small := Minimize(got.Journal, newCheck)[0].Inputs
+	small := Minimize(got.Journal, newCheck).Inputs
 	for i := range small {
 		if v := Replay([]Segment{{segs[0].Snapshot, slices.Delete(slices.Clone(small), i, i+1)}}, newCheck()); v != nil && errors.Is(v.Err, bug) {
 			t.Fatalf("input %d of %d isn't needed", i, len(small))
 		}
 	}
-	if len(small) == len(got.Journal[0].Inputs) {
+	if len(small) == len(got.Journal.Inputs) {
 		t.Fatalf("none of %d inputs was dropped", len(small))
 	}
 }
@@ -121,10 +120,15 @@ func TestRedacted(t *testing.T) {
 	}
 	segs := []Segment{{Snapshot: s.Clone(), Inputs: ins}}
 	mid := s.Clone() // snapshots with effects, and what they carry, in flight
-	for _, in := range ins {
+	for _, in := range append(ins, model.Input{Kind: model.IEvent, Ev: model.EvTitle, Slot: 0, Gen: 1, Part: 0, Text: "secret name"}) {
 		mid.Step(in)
+		var was, is model.Enc
+		mid.Encode(&was)
 		if bytes.Contains(Encode([]Segment{{Snapshot: mid}}), []byte("secret")) {
-			t.Fatalf("after %+v, the journal file holds what an effect carries", in)
+			t.Fatalf("after %+v, the journal file holds content", in)
+		}
+		if mid.Encode(&is); !bytes.Equal(was.B, is.B) {
+			t.Fatalf("after %+v, writing the journal changed the state", in)
 		}
 	}
 	file := Encode(segs)
@@ -150,7 +154,7 @@ func TestRedacted(t *testing.T) {
 	if !slices.Equal(effects[0], effects[1]) {
 		t.Fatalf("effects %v, replayed %v", effects[0], effects[1])
 	}
-	// Large appends redact to a varint length rather than writing N placeholder bytes.
+	// A long append is its length.
 	huge := strings.Repeat("secret", 10_000)
 	bigSeg := []Segment{{Snapshot: s.Clone(), Inputs: []model.Input{
 		{Kind: model.IEvent, Ev: model.EvItem, Slot: 0, Gen: 1, Part: 0, Item: 1},

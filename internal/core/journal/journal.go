@@ -1,9 +1,9 @@
 // Package journal is the repro journal. The kernel is
-// deterministic, so its inputs are a complete record of what it did. A run of the daemon is a
-// segment, with two parts:
+// deterministic, so its inputs are a complete record of what it did. A segment has two parts:
 //
-//   - The state the run started from: the recovered state.
-//   - Every input the kernel stepped, in order.
+//   - A state: what a run of the daemon recovered, or what a freeze left (State.Contained).
+//   - Every input the kernel stepped from it, in order. An input that froze a thread is the last:
+//     a replay fails there, and can't go on as the daemon did.
 //
 // Replaying a segment reproduces every state and every effect exactly, on any machine. That
 // includes assertions written after the bug was reported: the replay finds the first step
@@ -17,9 +17,7 @@ package journal
 
 import (
 	"bytes"
-	"encoding/binary"
-	"encoding/json"
-	"errors"
+	"encoding/gob"
 	"fmt"
 	"hash/fnv"
 	"slices"
@@ -28,7 +26,6 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// Segment is one daemon run.
 type Segment struct {
 	Snapshot k.State
 	Inputs   []model.Input
@@ -96,27 +93,24 @@ func Fingerprints(segs []Segment) []uint64 {
 	return out
 }
 
-// Minimize shrinks the last segment's inputs to a subsequence that still breaks the check the
-// same way, by delta debugging (Zeller and Hildebrandt, "Simplifying and Isolating
-// Failure-Inducing Input", IEEE TSE 2002). Earlier segments only build the state the last one
-// starts from, so they are kept. The result is 1-minimal: removing any one input makes the
-// failure go away. A subsequence that fails otherwise doesn't count: dropping an input can
-// leave one that names a row no longer made, which no daemon would step.
-func Minimize(segs []Segment, newCheck func() Check) []Segment {
-	last := len(segs) - 1
-	want := Replay(segs, newCheck())
+// Minimize shrinks a segment's inputs to a subsequence that still breaks the check the same way,
+// by delta debugging (Zeller and Hildebrandt, "Simplifying and Isolating Failure-Inducing
+// Input", IEEE TSE 2002). The result is 1-minimal: removing any one input makes the failure go
+// away. A subsequence that fails otherwise doesn't count: dropping an input can leave one that
+// names a row no longer made, which no daemon would step.
+func Minimize(seg Segment, newCheck func() Check) Segment {
+	want := Replay([]Segment{seg}, newCheck())
 	fails := func(in []model.Input) bool {
-		try := append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
-		v := Replay(try, newCheck())
+		v := Replay([]Segment{{seg.Snapshot, in}}, newCheck())
 		return v != nil && want != nil && v.Err.Error() == want.Err.Error()
 	}
-	in := append([]model.Input(nil), segs[last].Inputs...)
+	in := seg.Inputs
 	for n := 2; len(in) >= 2; {
 		chunk := (len(in) + n - 1) / n
 		reduced := false
 		for start := 0; start < len(in); start += chunk {
 			// Try the complement of one chunk.
-			rest := append(append([]model.Input(nil), in[:start]...), in[min(start+chunk, len(in)):]...)
+			rest := slices.Concat(in[:start], in[min(start+chunk, len(in)):])
 			if fails(rest) {
 				in, n, reduced = rest, max(n-1, 2), true
 				break
@@ -129,150 +123,23 @@ func Minimize(segs []Segment, newCheck func() Check) []Segment {
 			n = min(n*2, len(in))
 		}
 	}
-	return append(append([]Segment(nil), segs[:last]...), Segment{segs[last].Snapshot, in})
+	return Segment{seg.Snapshot, in}
 }
-
-// The file format: a magic line, then per segment the snapshot as one JSON line, the input
-// count and the inputs as varints, in the order kernel.Enc.Input writes them. A real daemon
-// takes the snapshot from its store: the rows the run recovered, referenced, not copied.
-const magic = "maid-journal 1\n"
 
 // Encode writes the segments redacted.
-func Encode(segs []Segment) []byte {
+func Encode(segs []Segment) []byte { return encode(Redact(segs)) }
+
+func Decode(data []byte) (segs []Segment, err error) {
+	err = gob.NewDecoder(bytes.NewReader(data)).Decode(&segs)
+	return segs, err
+}
+
+func encode(v any) []byte {
 	var b bytes.Buffer
-	b.WriteString(magic)
-	for _, seg := range Redact(segs) {
-		snap, _ := json.Marshal(seg.Snapshot)
-		b.Write(snap)
-		b.WriteByte('\n')
-		var e model.Enc
-		e.I(len(seg.Inputs))
-		for _, in := range seg.Inputs {
-			e.Input(in)
-		}
-		b.Write(binary.AppendUvarint(nil, uint64(len(e.B))))
-		b.Write(e.B)
+	if err := gob.NewEncoder(&b).Encode(v); err != nil {
+		panic(err) // a type gob can't write
 	}
 	return b.Bytes()
-}
-
-func Decode(data []byte) ([]Segment, error) {
-	if !bytes.HasPrefix(data, []byte(magic)) {
-		return nil, errors.New("not a journal")
-	}
-	data = data[len(magic):]
-	var segs []Segment
-	for len(data) > 0 {
-		nl := bytes.IndexByte(data, '\n')
-		if nl < 0 {
-			return nil, errors.New("truncated snapshot")
-		}
-		var seg Segment
-		if err := json.Unmarshal(data[:nl], &seg.Snapshot); err != nil {
-			return nil, err
-		}
-		data = data[nl+1:]
-		size, n := binary.Uvarint(data)
-		if n <= 0 || uint64(len(data)-n) < size {
-			return nil, errors.New("truncated inputs")
-		}
-		d := decoder{b: data[n : n+int(size)]}
-		data = data[n+int(size):]
-		count := d.i()
-		for range count {
-			seg.Inputs = append(seg.Inputs, d.input())
-		}
-		if d.err != nil {
-			return nil, d.err
-		}
-		segs = append(segs, seg)
-	}
-	return segs, nil
-}
-
-type decoder struct {
-	b   []byte
-	err error
-}
-
-func (d *decoder) i() int { return int(d.i64()) }
-
-func (d *decoder) i64() int64 {
-	v, n := binary.Varint(d.b)
-	if n <= 0 {
-		d.err = errors.New("bad varint")
-		return 0
-	}
-	d.b = d.b[n:]
-	return v
-}
-
-func (d *decoder) u() uint8 {
-	if len(d.b) == 0 {
-		d.err = errors.New("short input")
-		return 0
-	}
-	v := d.b[0]
-	d.b = d.b[1:]
-	return v
-}
-
-func (d *decoder) s() string {
-	n := d.i()
-	if n < 0 || n > len(d.b) {
-		d.err = errors.New("short input")
-		return ""
-	}
-	v := string(d.b[:n])
-	d.b = d.b[n:]
-	return v
-}
-
-// input reads the fields in kernel.Enc.Input's order.
-func (d *decoder) input() model.Input {
-	var in model.Input
-	in.Kind = model.IKind(d.u())
-	in.At = d.i64()
-	in.Client = d.i()
-	in.Seq = d.i()
-	in.Cmd = model.CKind(d.u())
-	in.Thread = model.ThreadID(d.i())
-	in.Part = model.ParticipantID(d.i())
-	in.Delivery = model.DeliveryID(d.i())
-	in.Slot = d.i()
-	in.Gen = model.Gen(d.i())
-	in.Ev = model.EvKind(d.u())
-	in.Effect = model.EffectID(d.i())
-	in.Turn = model.TurnID(d.i())
-	in.Probe = model.Probe(d.u())
-	in.Finished = d.u() != 0
-	in.Stale = d.u() != 0
-	in.Key = d.i()
-	in.Open = d.u() != 0
-	in.Steer = d.u() != 0
-	in.Tree = d.u() != 0
-	in.Force = d.u() != 0
-	in.Archive = d.u() != 0
-	in.Pin = d.u() != 0
-	in.Fields = model.Fields(d.u())
-	in.Text = d.s()
-	in.TextLen = d.i()
-	in.Path = d.s()
-	in.Index = d.i()
-	in.Instance = model.InstanceID(d.i())
-	in.Project = model.ProjectID(d.i())
-	in.Scope = model.Scope(d.u())
-	in.Provider = d.s()
-	in.Caps = model.Caps{Steer: d.u() != 0, Resumable: d.u() != 0, NoHistory: d.u() != 0, StopTask: d.u() != 0, Fork: d.u() != 0}
-	for range d.i() {
-		in.Settings = append(in.Settings, model.Setting{ID: d.s(), Value: d.s()})
-	}
-	in.Item = model.ItemID(d.i())
-	in.ItemKind = model.ItemKind(d.u())
-	in.Status = model.ItemStatus(d.u())
-	in.Request = model.RequestID(d.i())
-	in.ReqKind = model.ReqKind(d.u())
-	return in
 }
 
 // Redact replaces the segments' content with stand-ins that keep what the kernel reads of it:
@@ -288,9 +155,11 @@ func Redact(segs []Segment) []Segment {
 			standIn(&s.Threads[t].Origin.Key)
 		}
 		for p := range s.Parts {
+			standIn(&s.Parts[p].SessionTitle)
 			s.Parts[p].Settings = redactSettings(s.Parts[p].Settings)
 			s.Parts[p].Pending = redactSettings(s.Parts[p].Pending)
 		}
+		s.Inflight = slices.Clone(s.Inflight)
 		for i := range s.Inflight {
 			s.Inflight[i].Settings = redactSettings(s.Inflight[i].Settings)
 			standIn(&s.Inflight[i].Origin.Key)
@@ -310,7 +179,7 @@ func Redact(segs []Segment) []Segment {
 		for j := range s.Instances {
 			standIn(&s.Instances[j].Settings)
 		}
-		ins := append([]model.Input(nil), seg.Inputs...) // nil when empty, as Decode makes it
+		ins := append([]model.Input(nil), seg.Inputs...)
 		for j := range ins {
 			if in := &ins[j]; in.Kind == model.IEvent && in.Ev == model.EvAppend {
 				if len(in.Text) > 0 {
@@ -345,43 +214,23 @@ func standIn(s *string) {
 	}
 }
 
-// Report is the bug report file a freeze writes: the run's journal up to and including the
-// input whose step failed, the check it failed and the threads it froze. Replaying the journal
-// with the kernel's self-checks fails at its last input.
+// Report is the bug report file a freeze writes: the segment it ended, the check that failed and
+// the threads it froze. Replaying the segment with the kernel's self-checks fails at its last
+// input.
 type Report struct {
 	Check   string
 	Frozen  []model.ThreadID
-	Journal []Segment
+	Journal Segment
 }
-
-const reportMagic = "maid-bug 1\n"
 
 // Encode writes the report with its journal redacted. The check's message names rows by ID and
 // state only, so it holds no content either.
 func (r Report) Encode() []byte {
-	head, _ := json.Marshal(struct {
-		Check  string
-		Frozen []model.ThreadID
-	}{r.Check, r.Frozen})
-	b := append([]byte(reportMagic), head...)
-	b = append(b, '\n')
-	return append(b, Encode(r.Journal)...)
+	r.Journal = Redact([]Segment{r.Journal})[0]
+	return encode(r)
 }
 
-func DecodeReport(data []byte) (Report, error) {
-	var r Report
-	if !bytes.HasPrefix(data, []byte(reportMagic)) {
-		return r, errors.New("not a bug report")
-	}
-	data = data[len(reportMagic):]
-	nl := bytes.IndexByte(data, '\n')
-	if nl < 0 {
-		return r, errors.New("truncated bug report")
-	}
-	if err := json.Unmarshal(data[:nl], &r); err != nil {
-		return r, err
-	}
-	var err error
-	r.Journal, err = Decode(data[nl+1:])
+func DecodeReport(data []byte) (r Report, err error) {
+	err = gob.NewDecoder(bytes.NewReader(data)).Decode(&r)
 	return r, err
 }

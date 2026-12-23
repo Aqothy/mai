@@ -7,8 +7,7 @@ import (
 )
 
 // Every field of a row, an effect and an input is encoded. The checker tells states apart by
-// their encoding, and the journal writes inputs with it, so a field it missed would merge
-// states that differ, or lose part of an input on replay.
+// their encoding, so a field it missed would merge states that differ.
 func TestEncodeCoversEveryField(t *testing.T) {
 	encoders := []any{(*Enc).Thread, (*Enc).Part, (*Enc).Delivery, (*Enc).Turn, (*Enc).Proc, (*Enc).Client,
 		(*Enc).Spawn, (*Enc).Instance, (*Enc).Project, (*Enc).Item, (*Enc).Request,
