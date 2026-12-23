@@ -76,10 +76,11 @@ type partW struct {
 type sessW struct {
 	Open     bool
 	Turn     model.TurnID
-	Hung     bool         // this turn ignores interrupt
-	Stale    bool         // a turn ran on this session outside maiD since it opened
-	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so
-	Item     model.ItemID // the running item that isn't a task, and the turn it began in
+	Hung     bool           // this turn ignores interrupt
+	Stale    bool           // a turn ran on this session outside maiD since it opened
+	Told     bool           // maiD knows this session has what its thread lacks: a stale rejection said so
+	Unread   []model.Effect // the Prompts its running turn hasn't read yet: an agent reads between two steps
+	Item     model.ItemID   // the running item that isn't a task, and the turn it began in
 	ItemTurn model.TurnID
 	Tasks    []taskW
 	Reqs     []reqW
@@ -134,6 +135,11 @@ type deliveryW struct {
 	Taken   int8 // times the provider took it
 	Key     int  // the session that took it last (partW.Key)
 	Resends int8 // times a person approved sending it again, as committed
+}
+
+// has reports whether p's agent has message d in the session it would open now.
+func (n *Node) has(p model.ParticipantID, d model.DeliveryID) bool {
+	return n.Deliveries[d].Taken > 0 && n.Deliveries[d].Key == n.Parts[p].Key
 }
 
 func (n *Node) clone() *Node {
@@ -207,6 +213,10 @@ func (n *Node) encode(e *model.Enc) {
 		}
 		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
 			e.I(x)
+		}
+		e.I(len(p.Unread))
+		for _, x := range p.Unread {
+			e.I(int(x.ID))
 		}
 		e.I(len(p.Tasks))
 		for _, t := range p.Tasks {

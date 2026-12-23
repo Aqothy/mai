@@ -242,7 +242,7 @@ func samePart(a, b *model.Participant) bool {
 func sameThread(a, b *model.Thread) bool {
 	return a.Exists == b.Exists && a.Deleted == b.Deleted && a.Draft == b.Draft && a.Title == b.Title &&
 		a.Pinned == b.Pinned && a.Project == b.Project && len(a.Parts) == len(b.Parts) && a.Address == b.Address &&
-		slices.Equal(a.Queue, b.Queue) && a.Sending == b.Sending && a.Hold == b.Hold && a.Parent == b.Parent &&
+		slices.Equal(a.Queue, b.Queue) && a.Hold == b.Hold && a.Parent == b.Parent &&
 		len(a.Children) == len(b.Children) && a.By == b.By && a.Owes == b.Owes &&
 		a.Open == b.Open && a.LastActive == b.LastActive && a.Archived == b.Archived &&
 		len(a.Log) == len(b.Log) && a.Origin == b.Origin && a.Rev == b.Rev

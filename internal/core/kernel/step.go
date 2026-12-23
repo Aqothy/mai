@@ -149,7 +149,7 @@ func (s *State) stop(t model.ThreadID, force bool) {
 	s.touch(t)
 }
 
-// stopWork records a Stop on what it ends: each turn running in t, and the one a message on
+// stopWork records a Stop on what it ends: each turn running in t, and any that a message on
 // its way in will start. It stays on them, so a message the person sends next can't lift it,
 // and their end is no cut.
 func (s *State) stopWork(t model.ThreadID) {
@@ -158,8 +158,10 @@ func (s *State) stopWork(t model.ThreadID) {
 			s.turn(r).Stopping = true
 		}
 	}
-	if d := s.Threads[t].Sending; d != 0 {
-		s.delivery(d).Stopping = true
+	for _, d := range s.Threads[t].Queue {
+		if s.Deliveries[d].State == model.DDispatching {
+			s.delivery(d).Stopping = true
+		}
 	}
 }
 
@@ -213,8 +215,9 @@ func (s *State) stopping(p model.ParticipantID) bool {
 	if r := s.Parts[p].Running; r != 0 {
 		return s.findTurn(r).Stopping
 	}
-	d := s.Deliveries[s.Threads[s.Parts[p].Thread].Sending]
-	return d.To == p && d.Stopping
+	return slices.ContainsFunc(s.Threads[s.Parts[p].Thread].Queue, func(id model.DeliveryID) bool {
+		return s.Deliveries[id].To == p && s.Deliveries[id].Stopping
+	})
 }
 
 // spawn starts thread child, with an agent of inst, on a brief of kind from by's thread; by
@@ -270,7 +273,7 @@ func (s *State) event(in model.Input) {
 			th.Origin.Via = model.ViaNative
 			pt.Seen, pt.Lost = 1+slices.Index(th.Log, e.Origin.At), 0
 		}
-		s.arrived(in.Part, e.Delivery, in.Has)
+		s.arrived(e, in.Has)
 	case model.EvAccepted:
 		d := s.delivery(e.Delivery)
 		d.Turn = in.Turn
@@ -288,19 +291,21 @@ func (s *State) event(in model.Input) {
 		}
 	case model.EvRejected:
 		d := s.delivery(e.Delivery)
+		stopped := d.Stopping
+		d.Stopping = false
 		if in.Stale {
 			pt.Stale = true // reopened before anything is sent, which imports what ran outside
 		}
 		switch {
 		case in.Stale, e.Steer, pt.Running != 0:
-			th.Sending, d.State = 0, model.DQueued // it goes once the session is reopened, or as the next turn
+			d.State = model.DQueued // it goes once the session is reopened, or as the next turn
 			if e.Steer {
 				s.turn(e.Turn).NoSteer = true
 			}
 		default:
 			// The agent refused it (Codex's input_too_large): sent again, it would again.
 			s.settle(e.Delivery, model.DHeld, model.HeldNotArrived)
-			if !d.Stopping { // the person has acted since
+			if !stopped { // the person has acted since
 				s.thread(pt.Thread).Hold = model.HoldCut
 			}
 		}

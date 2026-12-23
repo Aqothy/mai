@@ -310,7 +310,7 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 	if canRefuse(n, e) {
 		ms.spend(Fails, labelf("provider refuses %v", &e), func(m *Node) error {
 			pop(&m.Slots[s].ToWorld)
-			worldRefuses(m, e)
+			worldRefuses(c, m, e)
 			return nil
 		})
 	}
@@ -326,7 +326,9 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 	if e.Kind == model.EPrompt && promptTakeable(n, e) {
 		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), func(m *Node) error {
 			pop(&m.Slots[s].ToWorld)
-			takePrompt(c, m, e)
+			for _, x := range append(slices.Clip(m.Parts[e.Part].Unread), e) {
+				takePrompt(c, m, x)
+			}
 			m.exit(c, s)
 			return nil
 		})
@@ -381,7 +383,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		ms.spend(Requests, labelf("p%d's agent withdraws request %d", p, r.ID), func(m *Node) error {
 			m.Parts[p].closes(r.ID)
 			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: r.ID})
-			m.interrupted(p)
+			m.interrupted(ms.c, p)
 			return nil
 		})
 	}
@@ -429,9 +431,15 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 	if !w.Hung {
 		if !w.asks() {
 			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
-				m.endTurn(p)
+				m.endTurn(ms.c, p, false)
 				return nil
 			})
+			if len(w.Unread) > 0 {
+				ms.ends(labelf("turn %d reads d%d", w.Turn, w.Unread[0].Delivery), func(m *Node) error {
+					m.reads(ms.c, p)
+					return nil
+				})
+			}
 		}
 		ms.spend(Hangs, labelf("turn %d hangs: it ignores interrupt", w.Turn), func(m *Node) error {
 			m.Parts[p].Hung = true
@@ -717,20 +725,37 @@ func (n *Node) exit(c *Config, slot int) {
 	push(&n.Slots[slot].FromSup, model.Input{Kind: model.IProcExited, Slot: slot, Gen: n.Slots[slot].Gen})
 }
 
-// endTurn ends p's running turn in the world, by its own end or an interrupt, and records it.
-func (n *Node) endTurn(p model.ParticipantID) {
+// reads has p's agent read the first of the messages that wait for it.
+func (n *Node) reads(c *Config, p model.ParticipantID) {
+	e := pop(&n.Parts[p].Unread)
+	n.emit(p, model.Input{Ev: model.EvAccepted, Effect: e.ID, Delivery: e.Delivery, Turn: takePrompt(c, n, e)})
+}
+
+// endTurn ends p's running turn in the world, by its own end or an interrupt, and records it. The
+// messages it didn't read come back, but Claude Code goes on with them if nobody stopped it.
+func (n *Node) endTurn(c *Config, p model.ParticipantID, interrupted bool) {
 	w := &n.Parts[p]
 	if w.Rec.Turn == w.Turn {
 		w.Rec.Done = true
 	}
 	n.emit(p, model.Input{Ev: model.EvTurnEnded, Turn: w.Turn})
 	w.Turn, w.Interrupted = 0, false
+	switch {
+	case len(w.Unread) == 0:
+	case !interrupted && folds(n, p):
+		n.reads(c, p)
+	default:
+		for _, e := range w.Unread {
+			n.emit(p, model.Input{Ev: model.EvRejected, Effect: e.ID})
+		}
+		w.Unread = nil
+	}
 }
 
 // interrupted ends p's turn if an interrupt waited only for its requests.
-func (n *Node) interrupted(p model.ParticipantID) {
+func (n *Node) interrupted(c *Config, p model.ParticipantID) {
 	if w := &n.Parts[p]; w.Interrupted && !w.asks() {
-		n.endTurn(p)
+		n.endTurn(c, p, true)
 	}
 }
 
@@ -819,12 +844,12 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		if o := e.Origin; o.Kind == model.OriginFork {
 			src := &n.Parts[o.From]
 			if log := n.D.Threads[n.D.Parts[o.From].Thread].Log; src.Lost || slices.Index(log, o.At) < src.LostAt {
-				worldRefuses(n, e) // the source's session no longer has the turn
+				worldRefuses(c, n, e) // the source's session no longer has the turn
 				return
 			}
 		}
 		if e.Origin.Kind == model.OriginImport && w.Lost && !c.NoResume {
-			worldRefuses(n, e)
+			worldRefuses(c, n, e)
 			return
 		}
 		if e.Origin.Kind == model.OriginNew && w.Key != n.PD.Parts[e.Part].Key {
@@ -841,10 +866,13 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		if opened.New {
 			w.Key++
 		}
-		if d := n.Deliveries[e.Delivery]; e.Delivery != 0 && !c.NoResume && !c.Vague && !opened.New {
-			opened.Has = model.HasNot
-			if d.Taken > 0 && d.Key == w.Key {
-				opened.Has = model.HasIt
+		for _, d := range e.Asks {
+			switch {
+			case c.NoResume || c.Vague || opened.New:
+			case n.has(e.Part, d):
+				push(&opened.Has, model.HasIt)
+			default:
+				push(&opened.Has, model.HasNot)
 			}
 		}
 		w.sessW, w.Made = sessW{Open: true}, true
@@ -896,6 +924,10 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			answer(model.Input{Ev: model.EvRejected, Stale: !e.Steer && w.Open && w.Turn == 0 && w.Stale})
 			return
 		}
+		if w.Turn != 0 {
+			push(&w.Unread, e)
+			return
+		}
 		answer(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: takePrompt(c, n, e)})
 	case model.EInterrupt:
 		// An agent waiting on an answer can't end its turn: ACP requires the client to answer
@@ -905,7 +937,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		case w.asks():
 			w.Interrupted = true
 		default:
-			n.endTurn(e.Part)
+			n.endTurn(c, e.Part, true)
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERespond:
@@ -915,7 +947,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		n.Responds[e.Request]++
 		answer(model.Input{Ev: model.EvDone})
-		n.interrupted(e.Part)
+		n.interrupted(c, e.Part)
 	case model.EStopTask:
 		if w.runs(e.Item) {
 			n.endTask(e.Part, e.Item)
@@ -952,7 +984,7 @@ func canRefuse(n *Node, e model.Effect) bool {
 	return e.Kind == model.EStart || e.Part != model.NoPart && s.Alive && s.Gen == e.Gen && !s.Hung && e.Kind != model.EConfigure && e.Why != model.WhyCut
 }
 
-func worldRefuses(n *Node, e model.Effect) {
+func worldRefuses(c *Config, n *Node, e model.Effect) {
 	if e.Kind == model.EStart {
 		push(&n.Slots[e.Slot].FromSup, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 		return
@@ -970,7 +1002,7 @@ func worldRefuses(n *Node, e model.Effect) {
 	}
 	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
 	if e.Kind == model.ERespond {
-		n.interrupted(e.Part)
+		n.interrupted(c, e.Part)
 	}
 }
 

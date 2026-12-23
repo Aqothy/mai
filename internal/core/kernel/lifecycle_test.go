@@ -98,7 +98,7 @@ func TestReleaseBesideWork(t *testing.T) {
 	child := r.brief(0, 1, 1, model.Caps{})
 	r.step(model.Input{Kind: model.IView})
 	r.ev(child, model.Input{Ev: model.EvTurnEnded, Turn: 1, At: 100})
-	if r.s.Threads[0].Sending == 0 {
+	if !r.s.sends(0) {
 		t.Fatalf("the draft has no answer waiting: %+v", r.s.Threads[0])
 	}
 }
@@ -287,7 +287,7 @@ func TestIdleDeaths(t *testing.T) {
 	r.do(model.Input{Cmd: model.CStop})
 	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
 	r.only(r.exits(0), model.EStart)
-	if d := r.s.Deliveries[1]; d.Held != model.HeldMaybe {
+	if d := r.s.Deliveries[1]; d.State != model.DQueued || !d.Unsure {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -762,6 +762,59 @@ func TestAnswerSentNow(t *testing.T) {
 		if e := r.only(r.end(0), model.EPrompt); e.Delivery != answer {
 			t.Fatalf("steer %v: d%d goes first", steer, e.Delivery)
 		}
+	}
+}
+
+// Steers wait in the running turn together. The ones a stopped turn didn't read go after what the
+// person says next.
+func TestUnreadSteers(t *testing.T) {
+	caps := model.Caps{Resumable: true, Steer: true}
+	r := newRig(t, 1)
+	r.run(0, 1, caps)
+	first := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 2, Steer: true}), model.EPrompt)
+	second := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true}), model.EPrompt)
+	r.do(model.Input{Cmd: model.CStop})
+	r.end(0)
+	r.ev(0, model.Input{Ev: model.EvRejected, Effect: first.ID})
+	r.ev(0, model.Input{Ev: model.EvRejected, Effect: second.ID})
+	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{2, 3}) {
+		t.Fatalf("queue %v", q)
+	}
+	e := r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 4}), model.EPrompt)
+	b := r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 2})
+	if e.Delivery != 4 || len(b.Effects) != 2 || b.Effects[0].Delivery != 2 || b.Effects[1].Delivery != 3 {
+		t.Fatalf("d%d, then %v", e.Delivery, b.Effects)
+	}
+}
+
+// A steer that hands over what its session lacks goes alone: if it isn't taken, the next one is to. That
+// is what another agent did, or what the agent itself did in a session it lost.
+func TestSteerHandsOver(t *testing.T) {
+	caps := model.Caps{Resumable: true, Steer: true}
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CPartAdd})
+	r.run(1, 1, caps)
+	r.end(1)
+	r.run(0, 2, caps)
+	r.ev(1, model.Input{Ev: model.EvTurnStarted, Turn: 3})
+	r.end(1)
+	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 8, Steer: true}), model.EPrompt)
+	if b := r.do(model.Input{Cmd: model.CSend, Delivery: 9, Steer: true}); len(b.Effects) != 0 {
+		t.Fatalf("effects %v", b.Effects)
+	}
+
+	r = newRig(t, 1)
+	r.run(0, 1, caps)
+	r.end(0)
+	r.exits(0)
+	r.do(model.Input{Cmd: model.CSend, Delivery: 3})
+	open := r.only(r.started(0, caps), model.EOpen)
+	r.do(model.Input{Cmd: model.CCancel, Delivery: 3})
+	r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, New: true})
+	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 3})
+	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 8, Steer: true}), model.EPrompt)
+	if b := r.do(model.Input{Cmd: model.CSend, Delivery: 9, Steer: true}); len(b.Effects) != 0 {
+		t.Fatalf("a lost session: effects %v", b.Effects)
 	}
 }
 

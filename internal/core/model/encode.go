@@ -40,6 +40,10 @@ func (e *Enc) Effect(x Effect) {
 	e.I(int(x.Part))
 	e.I(int(x.Thread))
 	e.I(int(x.Delivery))
+	e.I(len(x.Asks))
+	for _, d := range x.Asks {
+		e.I(int(d))
+	}
 	e.I(int(x.Turn))
 	e.Bool(x.Steer)
 	e.I(x.Lo)
@@ -68,7 +72,10 @@ func (e *Enc) Input(in Input) {
 	e.I(int(in.Effect))
 	e.I(int(in.Turn))
 	e.Bool(in.New)
-	e.U(uint8(in.Has))
+	e.I(len(in.Has))
+	for _, h := range in.Has {
+		e.U(uint8(h))
+	}
 	e.Bool(in.Stale)
 	e.I(in.Key)
 	e.Bool(in.Open)
@@ -140,7 +147,6 @@ func (e *Enc) Thread(th Thread) {
 	for _, d := range th.Queue {
 		e.I(int(d))
 	}
-	e.I(int(th.Sending))
 	e.I(len(th.Children))
 	for _, c := range th.Children {
 		e.I(int(c))

@@ -43,15 +43,21 @@ func (s *State) place(t model.ThreadID, steer bool) int {
 }
 
 // next returns the message in t's queue that can go now, or 0: with no turn running only the
-// first, and otherwise the first that may join its agent's turn.
+// first, and otherwise the first that may join its agent's turn. Those that join wait in the turn
+// together until the agent reads them, between two steps; any other goes alone.
 func (s *State) next(t model.ThreadID) model.DeliveryID {
 	th := &s.Threads[t]
-	if th.Hold != model.HoldNone || th.Sending != 0 {
+	idle := s.running(t) == 0
+	if th.Hold != model.HoldNone || s.hasInflight(func(e model.Effect) bool {
+		return e.Kind == model.EPrompt && e.Thread == t && (idle || !e.Steer || s.handsOver(e))
+	}) {
 		return 0
 	}
-	idle := s.running(t) == 0
 	for _, id := range th.Queue {
 		d := s.Deliveries[id]
+		if d.State == model.DDispatching {
+			continue
+		}
 		if s.takes(d.To) && (idle || (d.Steer || d.Kind == model.DReply) && s.steerable(d.To)) {
 			return id
 		}
@@ -60,6 +66,17 @@ func (s *State) next(t model.ThreadID) model.DeliveryID {
 		}
 	}
 	return 0
+}
+
+// handsOver reports whether Prompt e carries turns its session lacks. If its agent doesn't take it, the
+// next message is to carry them, so none goes before that is known.
+func (s *State) handsOver(e model.Effect) bool {
+	return e.Lo < e.Own || slices.ContainsFunc(s.Threads[e.Thread].Log[e.Lo:e.Hi], func(id model.TurnID) bool { return s.findTurn(id).Part != e.Part })
+}
+
+// sends reports whether a message in t's queue is on its way in: its agent hasn't read it yet.
+func (s *State) sends(t model.ThreadID) bool {
+	return slices.ContainsFunc(s.Threads[t].Queue, func(id model.DeliveryID) bool { return s.Deliveries[id].State == model.DDispatching })
 }
 
 // enqueue adds d to t's queue at index at.
@@ -78,9 +95,6 @@ func (s *State) settle(id model.DeliveryID, st model.DState, why model.HeldWhy) 
 	d := s.delivery(id)
 	d.State, d.Held = st, why
 	s.unqueue(d.Thread, id)
-	if th := s.thread(d.Thread); th.Sending == id {
-		th.Sending = 0
-	}
 }
 
 func (s *State) effect(kind model.EKind, p model.ParticipantID) model.Effect {

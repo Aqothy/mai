@@ -50,8 +50,8 @@ const (
 	HeldMaybe              // it was on its way in when its session ended, and its agent can't tell, or it was stopped
 )
 
-// Has is what a session that opens says of the message Effect.Delivery asks about, which was on its
-// way in when the last one ended. The adapter looks for its ID in the agent's own history.
+// Has is what a session that opens says of a message in Effect.Asks, which was on its way in when
+// the last one ended. The adapter looks for its ID in the agent's own history.
 type Has uint8
 
 const (
@@ -141,7 +141,6 @@ type Thread struct {
 	Parts    []ParticipantID // its agents, each with its own session
 	Address  ParticipantID   // whom a message goes to unless it names one: the last one added or written to
 	Queue    []DeliveryID    // the messages no agent has taken yet, in order
-	Sending  DeliveryID      // the one in Queue on its way in, or 0: until its agent answers, no other goes
 	Hold     Hold
 	Parent   ThreadID
 	Children []ThreadID    // the threads its agents spawned, in order
@@ -271,7 +270,8 @@ type Effect struct {
 	Gen      Gen
 	Part     ParticipantID // the session it is for; NoPart for a process's own effects
 	Thread   ThreadID      // Part's
-	Delivery DeliveryID    // EPrompt: the message; EOpen: the one Input.Has is to answer for, if any
+	Delivery DeliveryID    // EPrompt: the message
+	Asks     []DeliveryID  // EOpen: the messages Input.Has is to answer for, each on its way in when the last session ended
 	Turn     TurnID        // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
 	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
@@ -591,9 +591,9 @@ type Input struct {
 	Ev       EvKind
 	Effect   EffectID
 	Turn     TurnID
-	New      bool // EvOpened: the session starts empty, also if one the provider lost was to be reopened
-	Has      Has  // EvOpened: whether it has the message asked about
-	Stale    bool // EvRejected: the session changed outside maiD since its last turn here
+	New      bool  // EvOpened: the session starts empty, also if one the provider lost was to be reopened
+	Has      []Has // EvOpened: whether it has each message in Effect.Asks; none if it can't tell
+	Stale    bool  // EvRejected: the session changed outside maiD since its last turn here
 	Key      int
 	Open     bool // IView
 	Steer    bool // CSend: the mode

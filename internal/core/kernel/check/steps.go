@@ -93,11 +93,14 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, cut []model.Thread
 // unsent returns a message in th that nothing stands before, or 0: one that may join the turn its
 // agent runs, or with none running, the first that isn't a child's answer.
 func (n *Node) unsent(s *k.State, th model.Thread) model.DeliveryID {
-	if th.Hold != model.HoldNone || th.Sending != 0 {
+	idle := !slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 })
+	if len(th.Queue) == 0 || th.Hold != model.HoldNone || blocked(s, s.Deliveries[th.Queue[0]].Thread, !idle, s.NextEffect+1) {
 		return 0
 	}
-	idle := !slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 })
 	for _, d := range th.Queue {
+		if sent(s, d) {
+			continue
+		}
 		dl, pk := s.Deliveries[d], n.PK.Deliveries[d]
 		p, answer := dl.To, dl.Kind == model.DReply
 		r := s.Parts[p].Running
@@ -230,8 +233,10 @@ func (n *Node) agentSpawns(c *Config, s *k.State, in model.Input) bool {
 	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Archived || s.Procs[in.Slot].State == model.PKilling
 	if r := s.Parts[in.Part].Running; r != 0 {
 		stopped = stopped || n.PK.Turns[r].Stopped
-	} else if d := s.Threads[caller].Sending; d != 0 && s.Deliveries[d].To == in.Part {
-		stopped = stopped || n.PK.Deliveries[d].Stopped
+	} else {
+		stopped = stopped || slices.ContainsFunc(s.Threads[caller].Queue, func(d model.DeliveryID) bool {
+			return sent(s, d) && s.Deliveries[d].To == in.Part && n.PK.Deliveries[d].Stopped
+		})
 	}
 	return taken(s, in) && !stopped && !s.Threads[caller].Deleted && (c.MaxDepth == 0 || depth(s, caller) < c.MaxDepth) &&
 		(c.MaxRunning == 0 || working < c.MaxRunning) &&

@@ -24,7 +24,9 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) {
 	for _, p := range th.Parts {
 		s.reconcilePart(p, b)
 	}
-	s.dispatch(t, b)
+	for id := s.next(t); id != 0; id = s.next(t) {
+		s.dispatch(t, id, b)
+	}
 }
 
 // reconcilePart runs the rules of one session: Stop, release, open, and what the session is to
@@ -103,13 +105,9 @@ func (s *State) answer(b *model.Batch, r model.RequestID, text string) {
 	s.issue(b, e)
 }
 
-// dispatch sends t's next message to its participant: one turn at a time per thread, so the
+// dispatch sends message id to its participant in t: one turn at a time per thread, so the
 // next speaker waits for the one that has the floor, then is handed what was said.
-func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
-	id := s.next(t)
-	if id == 0 {
-		return
-	}
+func (s *State) dispatch(t model.ThreadID, id model.DeliveryID, b *model.Batch) {
 	d := s.delivery(id)
 	p := d.To
 	pt := s.part(p)
@@ -117,7 +115,7 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
 	// Committed as Dispatching before the Prompt can leave (commit, then act). The thread's
 	// turns this participant hasn't seen go with it as handoff context.
 	th := s.thread(t)
-	th.Sending, d.State, d.Stopping = id, model.DDispatching, false
+	d.State = model.DDispatching
 	d.Lo, d.Hi = pt.Seen, len(th.Log)
 	th.LastActive = s.Now
 	e := s.effect(model.EPrompt, p)
@@ -218,7 +216,7 @@ func (s *State) settled(t model.ThreadID) bool {
 	if th.Deleted {
 		return true
 	}
-	if s.running(t) != 0 || len(th.Queue) > 0 && (th.Hold == model.HoldNone || th.Sending != 0) {
+	if s.running(t) != 0 || len(th.Queue) > 0 && (th.Hold == model.HoldNone || s.sends(t)) {
 		return false
 	}
 	for _, c := range th.Children {
@@ -303,7 +301,7 @@ func (s *State) open(b *model.Batch, p model.ParticipantID) {
 	e.Settings = merge(pt.Settings, pt.Pending)
 	for _, id := range s.Threads[pt.Thread].Queue {
 		if d := s.Deliveries[id]; d.To == p && d.Unsure {
-			e.Delivery = id
+			e.Asks = append(e.Asks, id)
 		}
 	}
 	if s.opening(p) {

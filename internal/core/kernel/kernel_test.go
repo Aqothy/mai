@@ -475,10 +475,10 @@ func TestCutMessage(t *testing.T) {
 	r.cut(0)
 	r.exits(0)
 	open = r.only(r.started(0, resumable), model.EOpen)
-	if open.Delivery != 1 {
+	if !slices.Equal(open.Asks, []model.DeliveryID{1}) {
 		t.Fatalf("%+v doesn't ask about d1", open)
 	}
-	if e := r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: model.HasNot}), model.EPrompt); e.Delivery != 1 {
+	if e := r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: []model.Has{model.HasNot}}), model.EPrompt); e.Delivery != 1 {
 		t.Fatalf("%+v, want d1 to go again", e)
 	}
 	r = newRig(t, 1)
@@ -517,8 +517,8 @@ func TestAskedMessage(t *testing.T) {
 		open = r.only(r.started(0, resumable), model.EOpen)
 		r.do(model.Input{Cmd: model.CSend, Part: 1, Delivery: 3})
 		prompt := r.only(r.do(model.Input{Cmd: model.CMove, Delivery: 3}), model.EPrompt)
-		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: tc.has})
-		if d, th := r.s.Deliveries[2], r.s.Threads[0]; d.State != tc.state || d.Held != tc.held || th.Sending != 3 || th.Hold != model.HoldNone {
+		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: []model.Has{tc.has}})
+		if d, th := r.s.Deliveries[2], r.s.Threads[0]; d.State != tc.state || d.Held != tc.held || r.s.Deliveries[3].State != model.DDispatching || th.Hold != model.HoldNone {
 			t.Errorf("has %d: %+v, t0 %+v", tc.has, d, th)
 		}
 		r.ev(1, model.Input{Ev: model.EvAccepted, Effect: prompt.ID, Turn: 2})
@@ -904,7 +904,7 @@ func TestCloneSharesNoRoom(t *testing.T) {
 	s.Items = map[model.ItemID]*model.Item{1: {Segs: make([]string, 1, 4)}}
 	c := s.Clone()
 	// Only ever replaced whole, never appended to.
-	replaced := map[string]bool{"Thread.Queue": true, "Participant.Settings": true, "Participant.Pending": true, "Effect.Settings": true}
+	replaced := map[string]bool{"Thread.Queue": true, "Participant.Settings": true, "Participant.Pending": true, "Effect.Settings": true, "Effect.Asks": true}
 	full := func(name string, v reflect.Value) {
 		if v.Cap() != v.Len() && !replaced[name] {
 			t.Errorf("%s has room in a copy", name)

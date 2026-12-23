@@ -256,8 +256,11 @@ func imported(s *k.State, in model.Input) bool {
 
 // gone reports whether th is deleted, and no message waits in it.
 func gone(s *k.State, th model.Thread) bool {
-	return th.Deleted && th.Archived && !th.Owes && !slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return d != th.Sending })
+	return th.Deleted && th.Archived && !th.Owes && !slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return !sent(s, d) })
 }
+
+// sent reports whether message d is on its way in: its agent hasn't read it yet.
+func sent(s *k.State, d model.DeliveryID) bool { return s.Deliveries[d].State == model.DDispatching }
 
 func pick[T any](cond bool, a, b T) T {
 	if cond {

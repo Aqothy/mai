@@ -289,10 +289,13 @@ func (n *Node) sent(old *kstate, in model.Input) {
 	}
 	switch {
 	case first:
-	case th.Sending != 0 && theirs(th.Sending):
-		d.After = th.Sending
 	case !works && len(th.Queue) > 0 && theirs(th.Queue[0]):
 		d.After = th.Queue[0]
+	}
+	for _, x := range th.Queue {
+		if !first && sent(&old.State, x) && theirs(x) {
+			d.After = x
+		}
 	}
 	if d.After != 0 {
 		n.PK.Deliveries[d.After].Leads = true
@@ -319,7 +322,7 @@ func (n *Node) overtaken(e model.Effect) model.DeliveryID {
 	for _, x := range s.Threads[e.Thread].Queue {
 		o := pk[x]
 		switch {
-		case x == e.Delivery, report(x), d.Now && !o.Top, e.Steer && (!o.Steer || s.Deliveries[x].To != e.Part):
+		case x == e.Delivery, sent(&s.State, x), report(x), d.Now && !o.Top, e.Steer && (!o.Steer || s.Deliveries[x].To != e.Part):
 		case report(e.Delivery), o.Top, x == d.After, !d.Steer && (o.Steer && !d.Leads || x < e.Delivery), d.Steer && o.Steer && x < e.Delivery:
 			return x
 		}
@@ -354,8 +357,10 @@ func (n *Node) stopped(old *kstate, t model.ThreadID) {
 	if int(t) >= len(old.Threads) {
 		return
 	}
-	if d := old.Threads[t].Sending; d != 0 {
-		n.PK.Deliveries[d].Stopped = true
+	for _, d := range old.Threads[t].Queue {
+		if sent(&old.State, d) {
+			n.PK.Deliveries[d].Stopped = true
+		}
 	}
 	for _, p := range old.Threads[t].Parts {
 		if r := old.Parts[p].Running; r != 0 {
@@ -499,10 +504,13 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		if in.New {
 			pk.Parts[p].Key = n.Parts[p].Key
 		}
-		if d := &pk.Deliveries[e.Delivery]; d.Unsure {
-			d.Unsure = false
+		for _, d := range e.Asks {
+			if !pk.Deliveries[d].Unsure {
+				continue // its person canceled it meanwhile
+			}
+			pk.Deliveries[d].Unsure = false
 			// What its person put before it is their decision.
-			if q := old.Threads[pt.Thread].Queue; in.Has != model.HasNot && len(q) > 0 && q[0] == e.Delivery {
+			if q := old.Threads[pt.Thread].Queue; len(q) > 0 && q[0] == d && said(e, in, d) != model.HasNot {
 				pk.Threads[pt.Thread].MustWait = true
 			}
 		}
@@ -613,11 +621,12 @@ func (n *Node) noteCuts(old *kstate, in model.Input, cut []model.ThreadID) {
 			worked[p] = true
 			tk.MustWait = tk.MustWait || !n.PK.Turns[r].Stopped
 		}
-		if d := old.Threads[pt.Thread].Sending; d != 0 && old.Deliveries[d].To == p {
-			worked[p] = true
-			if dk := &n.PK.Deliveries[d]; !dk.Stopped {
-				tk.MustWait = tk.MustWait || dk.Retried || in.Kind == model.IRecovered
-				dk.Unsure, dk.Retried = true, true
+		for _, d := range old.Threads[pt.Thread].Queue {
+			if sent(&old.State, d) && old.Deliveries[d].To == p {
+				worked[p] = true
+				dk := &n.PK.Deliveries[d]
+				tk.MustWait = tk.MustWait || !dk.Stopped && (dk.Retried || in.Kind == model.IRecovered)
+				dk.Stopped, dk.Unsure, dk.Retried = false, true, true
 			}
 		}
 	}
@@ -662,22 +671,22 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			was = old.Deliveries[d].State
 		}
 		p := &n.PK.Deliveries[d]
-		asked := in.Kind == model.IEvent && in.Ev == model.EvOpened && slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
-			return e.ID == in.Effect && int(e.Delivery) == d
-		})
-		if dl.State == model.DAccepted && was == model.DQueued && (!asked || in.Has != model.HasIt) {
+		has := model.HasNot // what a session that opened said of it, if it was asked
+		if i := slices.IndexFunc(old.Inflight, func(e model.Effect) bool { return e.ID == in.Effect && slices.Contains(e.Asks, model.DeliveryID(d)) }); i >= 0 && in.Ev == model.EvOpened {
+			has = said(old.Inflight[i], in, model.DeliveryID(d))
+		}
+		if dl.State == model.DAccepted && was == model.DQueued && has != model.HasIt {
 			return fmt.Errorf("d%d is on record as taken, though no agent said so", d)
 		}
 		if dl.State == model.DCanceled && was != model.DCanceled && !p.Canceled && !s.Threads[dl.Thread].Deleted {
 			return fmt.Errorf("d%d to p%d is gone, though nobody canceled it", d, dl.To)
 		}
 		if dl.State == model.DHeld && was != model.DHeld {
-			// Its session ended as it was on its way in, stopped or with an agent that can't tell if
-			// it has it, or an agent at rest refused it.
-			why, ok := model.HeldMaybe, was == model.DDispatching && p.Stopped || asked && in.Has == model.HasUnknown
-			if in.Kind == model.IEvent && !asked {
+			// Its agent can't tell if it has it, or refused it at rest.
+			why, ok := model.HeldMaybe, has == model.HasUnknown
+			if !ok {
 				why = model.HeldNotArrived
-				ok = was == model.DDispatching && !in.Stale && old.Parts[dl.To].Running == 0 && !slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
+				ok = in.Ev == model.EvRejected && !in.Stale && old.Parts[dl.To].Running == 0 && !slices.ContainsFunc(old.Inflight, func(e model.Effect) bool {
 					return e.ID == in.Effect && e.Steer
 				})
 			}
@@ -715,7 +724,7 @@ func working(s *k.State, t model.ThreadID) model.ThreadID {
 	if th.Deleted {
 		return model.NoThread
 	}
-	if th.Sending != 0 || len(th.Queue) > 0 && th.Hold == model.HoldNone ||
+	if slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return th.Hold == model.HoldNone || sent(s, d) }) ||
 		slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return s.Parts[p].Running != 0 }) {
 		return t
 	}
@@ -737,7 +746,7 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		return nil
 	}
 	tk, pk, dk := n.PK.Threads[e.Thread], n.PK.Parts[e.Part], deliveryP{}
-	if e.Delivery != 0 {
+	if e.Kind == model.EPrompt {
 		dk = n.PK.Deliveries[e.Delivery]
 	}
 	why := ""
@@ -758,10 +767,12 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		why = fmt.Sprintf("with d%d, ahead of d%d", e.Delivery, n.overtaken(e))
 	case e.Kind == model.EPrompt && n.untold(e.Part):
 		why = "before the settings its person chose"
+	case e.Kind == model.EPrompt && blocked(&n.K.State, e.Thread, e.Steer, e.ID):
+		why = "while another message is on its way in"
 	case e.Kind == model.EPrompt && dk.Unsure:
 		why = fmt.Sprintf("with d%d, which its agent may have", e.Delivery)
-	case e.Kind == model.EOpen && e.Delivery != 0 && (!dk.Unsure || n.K.Deliveries[e.Delivery].To != e.Part):
-		why = fmt.Sprintf("asking about d%d, which it was never sent", e.Delivery)
+	case e.Kind == model.EOpen && !slices.Equal(e.Asks, n.unsure(e.Part)):
+		why = fmt.Sprintf("asking about messages %v, but it may have %v", e.Asks, n.unsure(e.Part))
 	case e.Kind == model.EPrompt && dk.Canceled:
 		why = "with a message its person canceled"
 	case e.Kind == model.EPrompt && n.Parts[e.Part].Told:
@@ -780,6 +791,30 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 		n.PK.Turns[e.Turn].Interrupted = true
 	}
 	return nil
+}
+
+// said returns what in, which answers e, says of message d.
+func said(e model.Effect, in model.Input, d model.DeliveryID) model.Has {
+	if i := slices.Index(e.Asks, d); i < len(in.Has) {
+		return in.Has[i]
+	}
+	return model.HasUnknown
+}
+
+// unsure returns the messages p's agent may have, in the order they wait.
+func (n *Node) unsure(p model.ParticipantID) []model.DeliveryID {
+	return slices.DeleteFunc(slices.Clone(n.K.Threads[n.K.Parts[p].Thread].Queue), func(d model.DeliveryID) bool {
+		return n.K.Deliveries[d].To != p || !n.PK.Deliveries[d].Unsure
+	})
+}
+
+// blocked reports whether a message on its way in to t, but for effect id's, keeps another from going:
+// one that may start a turn, or hands over turns the session lacks. Steers wait in the running turn together.
+func blocked(s *k.State, t model.ThreadID, steer bool, id model.EffectID) bool {
+	return slices.ContainsFunc(s.Inflight, func(e model.Effect) bool {
+		return e.Kind == model.EPrompt && e.Thread == t && e.ID < id && (!steer || !e.Steer || e.Lo < e.Own ||
+			slices.ContainsFunc(s.Threads[t].Log[e.Lo:e.Hi], func(u model.TurnID) bool { return findTurn(s, u).Part != e.Part }))
+	})
 }
 
 // untold reports whether a setting p's person chose hasn't gone to its session.

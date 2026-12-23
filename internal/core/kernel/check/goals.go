@@ -25,7 +25,9 @@ func goals(c *Config, n *Node) error {
 	for _, e := range n.K.Inflight {
 		// A hung process answers nothing, and a cut session doesn't end while its turn ignores the
 		// interrupt; that is the agent's failure, and Force stop the cure.
-		if s := n.Slots[e.Slot]; (!s.Alive || !s.Hung || s.Gen != e.Gen) && (e.Kind != model.ERelease || !n.Parts[e.Part].Hung) {
+		// Nor does a turn that hangs, or waits for its person, read what was sent to it.
+		if s := n.Slots[e.Slot]; (!s.Alive || !s.Hung || s.Gen != e.Gen) && (e.Kind != model.ERelease || !n.Parts[e.Part].Hung) &&
+			(e.Kind != model.EPrompt || !n.Parts[e.Part].Hung && !n.Parts[e.Part].asks()) {
 			return fmt.Errorf("terminal state with effects never answered: %v", n.K.Inflight)
 		}
 	}
@@ -61,8 +63,9 @@ func quiet(s *k.State, p model.ParticipantID) bool {
 	th := s.Threads[pt.Thread]
 	return pt.Session == model.SLive && pt.Running == 0 && pt.Tasks == 0 && !pt.Refused &&
 		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
-		(th.Sending == 0 || s.Deliveries[th.Sending].To != p) &&
-		!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return s.Deliveries[d].To == p && th.Hold == model.HoldNone })
+		!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool {
+			return s.Deliveries[d].To == p && (th.Hold == model.HoldNone || sent(s, d))
+		})
 }
 
 // sessionGoals: maiD's record of p's session is its provider's, and nothing it should have

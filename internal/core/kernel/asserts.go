@@ -40,6 +40,11 @@ func (s *State) Asserts(b model.Batch) error {
 			if th.Hold != model.HoldNone {
 				return fmt.Errorf("prompt issued on held thread %d", e.Thread)
 			}
+			if s.hasInflight(func(f model.Effect) bool {
+				return f.Kind == model.EPrompt && f.Thread == e.Thread && f.ID < e.ID && (!e.Steer || !f.Steer)
+			}) {
+				return fmt.Errorf("d%d sent in t%d while another is on its way in", e.Delivery, e.Thread)
+			}
 			if e.Steer {
 				tu := s.findTurn(e.Turn)
 				if !s.caps(e.Part).Steer || tu == nil || !tu.Running || tu.Stopping || s.Parts[e.Part].Running != e.Turn {
@@ -66,7 +71,7 @@ func (s *State) Asserts(b model.Batch) error {
 		if dl := s.Deliveries[d]; dl.Kind == model.DReply {
 			// A reply carries the child's answer, so it may only appear once the child is quiet.
 			ch := s.Threads[dl.From]
-			if s.running(dl.From) != 0 || len(ch.Queue) > 0 && (ch.Hold == model.HoldNone || ch.Sending != 0) {
+			if s.running(dl.From) != 0 || len(ch.Queue) > 0 && (ch.Hold == model.HoldNone || s.sends(dl.From)) {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
 			for _, x := range s.index().delivers[dl.Thread] {
@@ -272,16 +277,9 @@ func (s *State) threadOK(t model.ThreadID) error {
 	th := s.Threads[t]
 	for i, d := range th.Queue {
 		dl := s.Deliveries[d]
-		want := model.DQueued
-		if d == th.Sending {
-			want = model.DDispatching
+		if slices.Contains(th.Queue[:i], d) || dl.State != model.DQueued && dl.State != model.DDispatching || dl.Thread != t || s.Parts[dl.To].Thread != t {
+			return fmt.Errorf("thread %d: queue %v malformed at d%d, in state %d", t, th.Queue, d, dl.State)
 		}
-		if slices.Contains(th.Queue[:i], d) || dl.State != want || dl.Thread != t || s.Parts[dl.To].Thread != t {
-			return fmt.Errorf("thread %d: queue %v malformed, with d%d on its way in", t, th.Queue, th.Sending)
-		}
-	}
-	if th.Sending != 0 && !slices.Contains(th.Queue, th.Sending) {
-		return fmt.Errorf("thread %d: d%d is on its way in, but not in the queue", t, th.Sending)
 	}
 	for _, c := range th.Children {
 		if s.Threads[c].Parent != t {
@@ -311,6 +309,9 @@ func (s *State) deliveryOK(d model.DeliveryID) error {
 	if (dl.State == model.DHeld) != (dl.Held != model.HeldNo) {
 		return fmt.Errorf("d%d: state %d with held reason %d", d, dl.State, dl.Held)
 	}
+	if dl.Stopping && dl.State == model.DQueued {
+		return fmt.Errorf("d%d is stopped, but it isn't on its way in", d)
+	}
 	if dl.Unsure && (dl.State != model.DQueued || s.Parts[dl.To].Session == model.SLive) {
 		return fmt.Errorf("d%d may have arrived, but it has state %d and p%d's session is open", d, dl.State, dl.To)
 	}
@@ -323,8 +324,8 @@ func (s *State) deliveryOK(d model.DeliveryID) error {
 			prompts++
 		}
 	}
-	if prompts > 1 {
-		return fmt.Errorf("d%d has %d prompts in flight", d, prompts)
+	if (dl.State == model.DDispatching) != (prompts == 1) || prompts > 1 {
+		return fmt.Errorf("d%d has state %d and %d prompts in flight", d, dl.State, prompts)
 	}
 	return nil
 }
