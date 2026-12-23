@@ -72,14 +72,11 @@ type partW struct {
 
 // sessW is what ends with a session.
 type sessW struct {
-	Open  bool
-	Turn  model.TurnID
-	Hung  bool // this turn ignores interrupt
-	Stale bool // a turn ran on this session outside maiD since it opened
-	Told  bool // maiD knows this session has what its thread lacks: a stale rejection said so, or a rebuild
-	// ByAgent: an agent's brief or reply started this turn, so it counts toward the tree's
-	// MaxRunning.
-	ByAgent  bool
+	Open     bool
+	Turn     model.TurnID
+	Hung     bool         // this turn ignores interrupt
+	Stale    bool         // a turn ran on this session outside maiD since it opened
+	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so, or a rebuild
 	Item     model.ItemID // the running item that isn't a task, and the turn it began in
 	ItemTurn model.TurnID
 	Task     model.ItemID // the running background task's item
@@ -185,7 +182,7 @@ func (n *Node) key(e *model.Enc) uint64 {
 	}
 	for i := range n.Parts {
 		p := &n.Parts[i]
-		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.ByAgent, p.Interrupted, p.Fresh, p.Lost, p.Rec.Done, p.Rec.Self} {
+		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Rec.Done, p.Rec.Self} {
 			e.Bool(b)
 		}
 		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Task), int(p.Req), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, len(p.Ctx)} {

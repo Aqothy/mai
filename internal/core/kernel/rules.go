@@ -152,13 +152,6 @@ func (s *State) dispatch(t model.ThreadID, b *model.Batch) {
 	case s.running(t) != 0:
 		return // another participant has the floor
 	}
-	if join == 0 && byAgent(d.Kind) && s.MaxRunning > 0 {
-		root := s.root(t)
-		if s.dirty.full == root || s.agentLoad(root) >= s.MaxRunning {
-			s.dirty.full = root // no rule frees any, so the others that wait needn't count again
-			return
-		}
-	}
 	if d.Kind == model.DContinue && !s.mayContinue(p) {
 		// Its thread was archived, or the daemon was down for long, before it could go.
 		s.cancel(t, head)
@@ -330,25 +323,6 @@ func (s *State) wants(p model.ParticipantID) bool {
 	h := s.head(pt.Thread)
 	return s.Threads[pt.Thread].Hold != model.HoldFrozen &&
 		(pt.Cut != model.CutNone || h != 0 && s.Deliveries[h].To == p && !s.held(pt.Thread) || s.eager(p))
-}
-
-// agentLoad counts the turns agents started that run in root's tree, and agents' messages on
-// their way in to start one.
-func (s *State) agentLoad(root model.ThreadID) int {
-	n := 0
-	for _, u := range s.subtree(root) {
-		for _, p := range s.Threads[u].Parts {
-			if r := s.Parts[p].Running; r != 0 && s.findTurn(r).ByAgent {
-				n++
-			}
-		}
-	}
-	for _, e := range s.Inflight {
-		if e.Kind == model.EPrompt && !e.Steer && byAgent(s.Deliveries[e.Delivery].Kind) && s.root(e.Thread) == root {
-			n++
-		}
-	}
-	return n
 }
 
 // opening reports whether p's thread waits to open as a fork or an import, which p's session

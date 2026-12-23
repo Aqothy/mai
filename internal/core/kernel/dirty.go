@@ -13,11 +13,10 @@ import (
 // next round), so reconciling only the dirty ones gives the full pass's state and batch.
 // The checker asserts that against StepAll on every step.
 type dirty struct {
-	all         bool           // StepAll: every thread and slot, every round
-	changed     []int          // threads the step changed, ascending
-	again       bool           // something was touched since the round began
-	warm        bool           // a thread changed since the warm set was last trimmed
-	full        model.ThreadID // the root of a tree the rules found at MaxRunning, or NoThread
+	all         bool  // StepAll: every thread and slot, every round
+	changed     []int // threads the step changed, ascending
+	again       bool  // something was touched since the round began
+	warm        bool  // a thread changed since the warm set was last trimmed
 	cur         int
 	threads     []int // this round's, ascending
 	procs       []int
@@ -25,7 +24,7 @@ type dirty struct {
 }
 
 func (d *dirty) reset(all bool) {
-	d.all, d.warm, d.full, d.cur = all, false, model.NoThread, -1
+	d.all, d.warm, d.cur = all, false, -1
 	d.changed, d.threads, d.procs, d.nextThreads = d.changed[:0], d.threads[:0], d.procs[:0], d.nextThreads[:0]
 }
 
@@ -66,17 +65,6 @@ func (s *State) touch(t model.ThreadID) {
 	}
 	for p := s.Threads[t].Parent; p != model.NoThread; p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
-	}
-}
-
-// freed marks t's tree: a turn an agent started, or its message, no longer counts toward
-// MaxRunning, so one that waits may go. Only events free any, never a rule.
-func (s *State) freed(t model.ThreadID) {
-	if s.MaxRunning == 0 || s.dirty.all {
-		return
-	}
-	for _, u := range s.subtree(s.root(t)) {
-		s.dirty.thread(int(u))
 	}
 }
 

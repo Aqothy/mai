@@ -27,7 +27,7 @@ type provider struct {
 func history(tb testing.TB, n int, shared bool) *provider {
 	s := New(n, 0, 1, shared)
 	s.ContinueWithin = 1 << 40
-	s.IdleAfter, s.WarmMax, s.MaxRunning = 60, 8, 4
+	s.IdleAfter, s.WarmMax = 60, 8
 	w := &provider{tb: tb, s: &s}
 	for t := range n {
 		w.send(model.ThreadID(t))
@@ -147,11 +147,11 @@ func BenchmarkDelta(b *testing.B) {
 	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
 }
 
-// BenchmarkTreeSend measures sending into a 16-thread subagent tree under MaxRunning.
+// BenchmarkTreeSend measures sending into a 16-thread subagent tree.
 func BenchmarkTreeSend(b *testing.B) {
 	s := New(1, 0, 1, true)
 	s.ContinueWithin = 1 << 40
-	s.IdleAfter, s.WarmMax, s.MaxRunning = 60, 8, 4
+	s.IdleAfter, s.WarmMax = 60, 8
 	w := &provider{tb: b, s: &s}
 	for child := model.ThreadID(1); child < 16; child++ {
 		w.seq++
@@ -168,12 +168,11 @@ func BenchmarkTreeSend(b *testing.B) {
 	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
 }
 
-// BenchmarkFanOut measures an agent that calls 100 subagents at once, four of which may run at
-// a time, until all have answered.
+// BenchmarkFanOut measures an agent that calls 100 subagents at once, until all have answered.
 func BenchmarkFanOut(b *testing.B) {
 	for range b.N {
 		s := New(1, 0, 1, true)
-		s.IdleAfter, s.ContinueWithin, s.WarmMax, s.MaxRunning = 60, 1<<40, 8, 4
+		s.IdleAfter, s.ContinueWithin, s.WarmMax = 60, 1<<40, 8
 		w := &provider{tb: b, s: &s, keep: true}
 		w.send(0)
 		for child := model.ThreadID(1); child <= 100; child++ {

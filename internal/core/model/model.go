@@ -93,7 +93,6 @@ type Turn struct {
 	Running     bool
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
-	ByAgent     bool // an agent's brief or reply started it: it counts toward MaxRunning
 	Seen        int  // the thread's turns its agent had been given or made when it last took a message for it
 	Rev         Rev
 }

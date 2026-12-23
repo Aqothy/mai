@@ -72,6 +72,9 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) err
 		if made := len(s.Spawns) > len(old.Spawns); made != want {
 			return fmt.Errorf("spawn call %d made a thread: %v, want %v", in.Key, made, want)
 		}
+		if want && s.Deliveries[s.Threads[in.Thread].Queue[0]].Kind != model.DBrief {
+			return fmt.Errorf("the brief of t%d isn't its caller's", in.Thread)
+		}
 	case model.IView:
 		if s.Threads[in.Thread].Open != in.Open || s.Threads[in.Thread].LastActive != s.Now {
 			return fmt.Errorf("t%d is shown: %v, but maiD has %v", in.Thread, in.Open, s.Threads[in.Thread].Open)
@@ -193,12 +196,20 @@ func (n *Node) killsOK(old *kstate, in model.Input, b model.Batch) error {
 	return nil
 }
 
-// agentSpawns reports whether an agent's spawn call makes a thread.
+// agentSpawns reports whether an agent's spawn call makes a thread: past a limit it is refused, as
+// Codex and Claude Code refuse one.
 func (n *Node) agentSpawns(c *Config, s *k.State, in model.Input) bool {
 	caller := s.Parts[in.Part].Thread
-	depth := 1
-	for t := caller; s.Threads[t].Parent != model.NoThread; t = s.Threads[t].Parent {
-		depth++
+	root := caller
+	for s.Threads[root].Parent != model.NoThread {
+		root = s.Threads[root].Parent
+	}
+	working := 0 // agents in the caller's tree whose answer hasn't come
+	for t, th := range s.Threads {
+		if u := model.ThreadID(t); th.Exists && !th.Deleted && th.Parent != model.NoThread && inTree(s, u, root) &&
+			!slices.ContainsFunc(s.Deliveries, func(d model.Delivery) bool { return d.Kind == model.DReply && d.From == u }) {
+			working++
+		}
 	}
 	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Frozen || s.Procs[in.Slot].KillGen == in.Gen
 	if r := s.Parts[in.Part].Running; r != 0 {
@@ -206,7 +217,8 @@ func (n *Node) agentSpawns(c *Config, s *k.State, in model.Input) bool {
 	} else if q := s.Threads[caller].Queue; len(q) > 0 && s.Deliveries[q[0]].State == model.DDispatching && s.Deliveries[q[0]].To == in.Part {
 		stopped = stopped || n.PK.Deliveries[q[0]].Stopped
 	}
-	return taken(s, in) && !stopped && !s.Threads[caller].Deleted && (c.MaxDepth == 0 || depth <= c.MaxDepth) &&
+	return taken(s, in) && !stopped && !s.Threads[caller].Deleted && (c.MaxDepth == 0 || depth(s, caller) < c.MaxDepth) &&
+		(c.MaxRunning == 0 || working < c.MaxRunning) &&
 		!slices.ContainsFunc(s.Spawns, func(sp model.Spawn) bool { return sp.Key == in.Key }) &&
 		(int(in.Thread) >= len(s.Threads) || !s.Threads[in.Thread].Exists) && hasInstance(s, in.Instance)
 }

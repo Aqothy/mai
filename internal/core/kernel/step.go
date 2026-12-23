@@ -206,13 +206,24 @@ func (s *State) agent(in model.Input) {
 	if s.stopped(caller) || p.KillGen == p.Gen || s.stopping(in.Part) {
 		return // a stopped agent starts no new work
 	}
-	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth {
+	if s.MaxDepth > 0 && s.depth(caller)+1 > s.MaxDepth || s.MaxRunning > 0 && s.working(s.root(caller)) >= s.MaxRunning {
 		return // the tree's ceiling: the call fails with ceiling_exceeded
 	}
 	if s.spawn(in.Part, in.Thread, in.Instance, model.DBrief) {
 		s.Spawns = append(s.Spawns, model.Spawn{Key: in.Key, Child: in.Thread})
 		s.index().spawns[in.Key] = in.Thread
 	}
+}
+
+// working counts the agents in root's tree that still owe their caller an answer.
+func (s *State) working(root model.ThreadID) int {
+	n := 0
+	for _, t := range s.subtree(root) {
+		if s.Threads[t].Owes {
+			n++
+		}
+	}
+	return n
 }
 
 // stopping reports whether a Stop applies to p's turn, running or about to start, whatever its
@@ -276,12 +287,10 @@ func (s *State) event(in model.Input) {
 		s.settle(pt.Thread, model.DAccepted, model.HeldNo)
 		if !e.Steer {
 			s.startTurn(in.Part, in.Turn, d.Stopping)
-			s.turn(in.Turn).ByAgent = byAgent(d.Kind)
 		}
 		s.turn(in.Turn).Seen = pt.Seen
 	case model.EvRejected:
 		d := s.delivery(e.Delivery)
-		s.freed(pt.Thread)
 		if in.Stale {
 			pt.Stale = true // reopened before anything is sent, which imports what ran outside
 		}

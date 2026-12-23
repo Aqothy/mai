@@ -190,10 +190,6 @@ func (s *State) running(t model.ThreadID) model.TurnID {
 	return 0
 }
 
-// byAgent reports whether a message of kind k is an agent's own, so the turn it starts counts
-// toward its tree's MaxRunning.
-func byAgent(k model.DKind) bool { return k == model.DBrief || k == model.DReply }
-
 func (s *State) startTurn(p model.ParticipantID, id model.TurnID, stopping bool) {
 	pt := s.part(p)
 	th := s.thread(pt.Thread)
@@ -209,9 +205,6 @@ func (s *State) endTurn(p model.ParticipantID) {
 	id := pt.Running
 	s.turn(id).Running = false
 	pt.Running = 0
-	if s.findTurn(id).ByAgent {
-		s.freed(pt.Thread)
-	}
 	th := s.thread(pt.Thread)
 	th.Log = append(th.Log, id)
 	s.undo.ended = append(s.undo.ended, p)

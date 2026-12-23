@@ -34,7 +34,6 @@ func (s *State) procLost(slot int, restart bool) {
 		if h := s.head(t); s.Deliveries[h].State == model.DDispatching && s.Deliveries[h].To == part {
 			d := s.delivery(h)
 			d.State, pt.Cut = model.DUncertain, model.CutMessage
-			s.freed(t)
 			if d.Stopping {
 				pt.Cut = model.CutCheckOnly
 			}

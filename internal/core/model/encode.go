@@ -206,7 +206,6 @@ func (e *Enc) Turn(t Turn) {
 	e.Bool(t.Running)
 	e.Bool(t.Stopping)
 	e.Bool(t.Interrupted)
-	e.Bool(t.ByAgent)
 	e.I(t.Seen)
 	e.Rev(t.Rev)
 }

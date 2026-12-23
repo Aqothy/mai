@@ -695,57 +695,25 @@ func TestSlots(t *testing.T) {
 	}
 }
 
-// Work waits at the tree's ceilings: agents' own turns and messages count, a person's don't.
-func TestTreeCeilings(t *testing.T) {
-	r := newRig(t, 2)
-	r.s.MaxRunning = 1
-	r.run(0, 1, model.Caps{})
-	call := func(key int, child model.ThreadID) model.Batch {
-		return r.step(model.Input{Kind: model.IAgent, Part: 0, Slot: r.s.Parts[0].Slot, Gen: 1, Key: key, Thread: child})
-	}
-	call(1, 2) // while a person's turn runs
-	first := r.only(r.started(2, model.Caps{}), model.EOpen)
-	b := r.ev(2, model.Input{Ev: model.EvOpened, Effect: first.ID})
-	prompt := r.only(b, model.EPrompt)
-	call(2, 3)
-	open := r.only(r.started(3, model.Caps{}), model.EOpen)
-	if b = r.ev(3, model.Input{Ev: model.EvOpened, Effect: open.ID}); len(b.Effects) != 0 {
-		t.Fatalf("a second brief went out beside one on its way in: %v", b.Effects)
-	}
-	if b = r.ev(2, model.Input{Ev: model.EvAccepted, Effect: prompt.ID, Turn: 2}); len(b.Effects) != 0 {
-		t.Fatalf("a second brief went out beside a running one: %v", b.Effects)
-	}
-	r.run(1, model.DeliveryID(len(r.s.Deliveries)), model.Caps{}) // another tree has its own
-	b = r.ev(2, model.Input{Ev: model.EvTurnEnded, Turn: 2})
-	if !slices.ContainsFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EPrompt && e.Part == 3 }) {
-		t.Fatalf("the second brief didn't follow the first: %v", b.Effects)
-	}
-}
-
-// Only an agent's message on its way in counts toward the tree's ceiling: not a person's, nor
-// one being checked after a cut.
-func TestTreeCeilingWaitsForNone(t *testing.T) {
+// Past the limit an agent's spawn is refused, its person's isn't, and an answer or a delete makes
+// room again.
+func TestSpawnLimit(t *testing.T) {
 	r := newRig(t, 1)
 	r.s.MaxRunning = 1
-	r.run(0, 1, model.Caps{})
-	for child := range model.ThreadID(3) {
-		r.step(model.Input{Kind: model.IAgent, Part: 0, Slot: r.s.Parts[0].Slot, Gen: 1, Key: int(child), Thread: child + 1})
+	r.run(0, 1, resumable)
+	calls := func(child model.ThreadID) bool {
+		r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: int(child), Thread: child})
+		return int(child) < len(r.s.Threads) && r.s.Threads[child].Exists
 	}
-	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 9}), model.EPrompt)
-	e := r.only(r.started(1, model.Caps{}), model.EOpen)
-	r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-
-	r.step(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[1].Slot})
-	r.only(r.started(1, model.Caps{}), model.EProbe)
-	e = r.only(r.started(2, model.Caps{}), model.EOpen)
-	r.only(r.ev(2, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-
-	e = r.only(r.started(3, model.Caps{}), model.EOpen)
-	r.ev(3, model.Input{Ev: model.EvOpened, Effect: e.ID})
-	b := r.step(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[2].Slot})
-	if !slices.ContainsFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EPrompt && e.Part == 3 }) {
-		t.Fatalf("a brief waits for one that was cut: %v", b.Effects)
+	if !calls(1) || calls(2) {
+		t.Fatal("the limit of one isn't kept")
+	}
+	r.do(model.Input{Cmd: model.CDelete, Thread: 1})
+	if !calls(2) {
+		t.Fatal("a deleted agent keeps its place")
+	}
+	if r.do(model.Input{Cmd: model.CSpawn, Part: 0, Thread: 3}); !r.s.Threads[3].Exists {
+		t.Fatal("a person's spawn is refused")
 	}
 }
 

@@ -1,9 +1,5 @@
 # Mutants nothing notices, and why that is right: one or more names, then the reason, indented.
 
-dirty.go freed: false for `s.MaxRunning == 0 || s.dirty.all`
-dirty.go freed: false for `s.MaxRunning == 0`
-dirty.go freed: false for `s.dirty.all`
-queue.go endTurn: true for `s.findTurn(id).ByAgent`
 dirty.go touch: false for `s.dirty.all`
 dirty.go touchProc: false for `s.dirty.all`
 dirty.go touchProc: true for `s.Parts[p].Slot == slot`
@@ -41,8 +37,6 @@ step.go step: without `s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)`
 step.go content: true for `in.Kind == model.IEvent`
 step.go cachedWake: true for `!x.wakeValid`
 step.go cachedWake: without `x.wakeValid = true`
-rules.go dispatch: false for `s.dirty.full == root`
-rules.go dispatch: without `s.dirty.full = root`
 undo.go changed: false for `len(l.ids) == 0 && l.n == len(rows)`
 undo.go itemChanges: false for `len(u.ids) == 0 && len(s.undo.ended) == 0`
 undo.go begin: without `clear(u.forgot)`

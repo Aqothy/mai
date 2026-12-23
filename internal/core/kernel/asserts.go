@@ -53,9 +53,6 @@ func (s *State) Asserts(b model.Batch) error {
 			if r := s.running(e.Thread); r != 0 {
 				return fmt.Errorf("prompt to p%d while turn %d runs in t%d", e.Part, r, e.Thread)
 			}
-			if byAgent(s.Deliveries[e.Delivery].Kind) && s.MaxRunning > 0 && s.agentLoad(s.root(e.Thread)) > s.MaxRunning {
-				return fmt.Errorf("prompt to t%d past its tree's MaxRunning", e.Thread)
-			}
 		case model.EInterrupt:
 			if tu := s.findTurn(e.Turn); tu == nil || !tu.Stopping {
 				return fmt.Errorf("interrupt issued for t%d's turn %d, which isn't stopped", e.Thread, e.Turn)

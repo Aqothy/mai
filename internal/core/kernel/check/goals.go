@@ -186,23 +186,25 @@ func stale(c *Config, n *Node, t model.ThreadID) bool {
 }
 
 // waits reports whether t may wait for a person to answer or stop an agent: one of its own, or
-// one whose turn holds up its tree, by the answer it owes or by MaxRunning.
+// one that owes an answer it waits for.
 func waits(c *Config, n *Node, t model.ThreadID) bool {
 	for p, w := range n.Parts {
 		// A stale session reopens once its task ends, which may take the person.
 		stuck := w.Req != 0 || w.Serves && n.K.Parts[p].Stale || w.Hung || n.slot(model.ParticipantID(p)).Alive && n.slot(model.ParticipantID(p)).Hung
-		if u := n.K.Parts[p].Thread; stuck && (inTree(&n.K.State, u, t) || c.MaxRunning > 0 && inTree(&n.K.State, u, root(&n.K.State, t))) {
+		if u := n.K.Parts[p].Thread; stuck && inTree(&n.K.State, u, t) {
 			return true
 		}
 	}
 	return false
 }
 
-func root(s *k.State, t model.ThreadID) model.ThreadID {
-	for s.Threads[t].Parent != model.NoThread {
-		t = s.Threads[t].Parent
+// depth is how many levels t is below its root.
+func depth(s *k.State, t model.ThreadID) int {
+	d := 0
+	for ; s.Threads[t].Parent != model.NoThread; t = s.Threads[t].Parent {
+		d++
 	}
-	return t
+	return d
 }
 
 // hung reports whether one of t's agents hangs, or its process does: nothing in t moves until
@@ -233,9 +235,12 @@ func invariants(c *Config, n *Node) error {
 			return fmt.Errorf("request %d was answered %d times", r, c)
 		}
 	}
-	if c.MaxDepth > 0 || c.MaxRunning > 0 {
-		if err := ceilings(c, n); err != nil {
-			return err
+	// A person's own spawn has no ceiling; the checker's people make at most one level.
+	if c.MaxDepth > 0 && c.Budget[Free] == 0 {
+		for t := range n.D.Threads {
+			if d := depth(&n.D.State, model.ThreadID(t)); d > c.MaxDepth {
+				return fmt.Errorf("t%d is %d levels below its root, past the limit %d", t, d, c.MaxDepth)
+			}
 		}
 	}
 	// Handoff: what each provider was given is a prefix of the others' turns in its thread,
@@ -249,33 +254,6 @@ func invariants(c *Config, n *Node) error {
 		want := given(&n.D.State, p, len(n.D.Threads[n.D.Parts[p].Thread].Log), w.LostAt)
 		if (len(w.Ctx) > len(want) || !slices.Equal(w.Ctx, want[:len(w.Ctx)])) && !mayRepeat(n, p) {
 			return fmt.Errorf("handoff: p%d was given turns %v, but the turns it lacks are %v", p, w.Ctx, want)
-		}
-	}
-	return nil
-}
-
-// ceilings checks the tree's limits.
-func ceilings(c *Config, n *Node) error {
-	agents := map[model.ThreadID]int{}
-	for t, th := range n.D.Threads {
-		if !th.Exists {
-			continue
-		}
-		root, depth := model.ThreadID(t), 0
-		for ; n.D.Threads[root].Parent != model.NoThread; root = n.D.Threads[root].Parent {
-			depth++
-		}
-		// A person's own spawn has no ceiling; the checker's people make at most one level.
-		if c.MaxDepth > 0 && depth > c.MaxDepth && c.Budget[Free] == 0 {
-			return fmt.Errorf("t%d is %d levels below its root, past the limit %d", t, depth, c.MaxDepth)
-		}
-		for _, p := range th.Parts {
-			if w := n.Parts[p]; w.Turn != 0 && w.ByAgent {
-				agents[root]++
-				if c.MaxRunning > 0 && agents[root] > c.MaxRunning {
-					return fmt.Errorf("t%d's tree runs %d turns agents started, past the limit %d", root, agents[root], c.MaxRunning)
-				}
-			}
 		}
 	}
 	return nil

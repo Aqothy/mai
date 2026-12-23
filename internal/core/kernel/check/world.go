@@ -636,7 +636,7 @@ func (n *Node) endTurn(p model.ParticipantID) {
 	if w.asks() {
 		w.Req = 0
 	}
-	w.Turn, w.ByAgent, w.Interrupted = 0, false, false
+	w.Turn, w.Interrupted = 0, false
 }
 
 func (n *Node) endTask(p model.ParticipantID) {
@@ -676,8 +676,6 @@ func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 	n.NextTurn++
 	*at(&n.Had, n.NextTurn) = int8(len(w.Ctx))
 	w.Rec = recW{Turn: n.NextTurn, Delivery: e.Delivery, Title: w.Rec.Title}
-	kind := s.Deliveries[e.Delivery].Kind
-	w.ByAgent = kind == model.DBrief || kind == model.DReply
 	w.Turn = n.NextTurn
 	return w.Turn
 }

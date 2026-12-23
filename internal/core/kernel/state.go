@@ -32,8 +32,8 @@ type State struct {
 	// ContinueWithin: a cut older than this many ticks/ms isn't continued by itself (Claude's
 	// app uses 24 hours).
 	ContinueWithin int64
-	// The tree's ceilings, 0 = none: how many levels below its root a thread may spawn into,
-	// and how many turns agents started may run in a tree at once.
+	// What an agent may spawn, 0 = no limit: how many levels below its tree's root, and while how
+	// many agents in the tree still owe an answer.
 	MaxDepth, MaxRunning int
 	Now                  int64     // wall-clock ms (or ticks in the checker)
 	Rev                  model.Rev // the last revision assigned
