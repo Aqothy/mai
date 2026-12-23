@@ -167,7 +167,7 @@ func choices(c *Config, n *Node) []*model.Input {
 				add(model.Input{Cmd: model.CSpawn, Part: p, Thread: newThread, Instance: inst})
 			}
 		}
-		if len(th.Parts) < 2 {
+		if agents := slices.DeleteFunc(slices.Clone(th.Parts), func(p model.ParticipantID) bool { return s.Parts[p].Removed }); len(agents) < 2 && len(th.Parts) < 4 {
 			add(model.Input{Cmd: model.CPartAdd, Thread: t, Instance: inst})
 		}
 		for _, tree := range []bool{false, true}[:1+min(1, len(th.Children))] {
@@ -182,6 +182,10 @@ func choices(c *Config, n *Node) []*model.Input {
 			add(fork)
 			fork.Delivery = newDelivery
 			add(fork)
+			if len(th.Log) > 1 {
+				fork.Turn = th.Log[0]
+				add(fork)
+			}
 		}
 		if len(th.Queue) > 1 {
 			add(model.Input{Cmd: model.CMove, Delivery: th.Queue[len(th.Queue)-1]})

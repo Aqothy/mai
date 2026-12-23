@@ -70,23 +70,24 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 	s, w, pk := &n.D.State, &n.Parts[p], n.PK.Parts[p]
 	pt := s.Parts[p]
 	th, tk := s.Threads[pt.Thread], n.PK.Threads[pt.Thread]
-	task := pt.Tasks != 0
-	if pt.Running != w.Turn || (pt.Session == model.SLive) != w.Open || task != (w.Task != 0) {
-		return fmt.Errorf("p%d: maiD says session %d, turn %d, %d tasks; its provider says open %v, turn %d, task %d",
-			p, pt.Session, pt.Running, pt.Tasks, w.Open, w.Turn, w.Task)
+	if pt.Running != w.Turn || (pt.Session == model.SLive) != w.Open || int(pt.Tasks) != len(w.Tasks) {
+		return fmt.Errorf("p%d: maiD says session %d, turn %d, %d tasks; its provider says open %v, turn %d, tasks %v",
+			p, pt.Session, pt.Running, pt.Tasks, w.Open, w.Turn, w.Tasks)
 	}
 	for i, it := range s.Items {
-		if it.Part == p && it.Status == model.ItemRunning && i != w.Task {
+		if it.Part == p && it.Status == model.ItemRunning && !w.runs(i) {
 			return fmt.Errorf("p%d's item %d runs, though its agent ended it", p, i)
 		}
 	}
 	for _, r := range s.Asking {
-		if s.Requests[r].Part == p && r != w.Req {
-			return fmt.Errorf("p%d's request %d stays open, though its agent waits on %d", p, r, w.Req)
+		if s.Requests[r].Part == p && !slices.ContainsFunc(w.Reqs, func(x reqW) bool { return x.ID == r }) {
+			return fmt.Errorf("p%d's request %d stays open, though its agent waits on %v", p, r, w.Reqs)
 		}
 	}
-	if w.Req != 0 && s.Requests[w.Req].State == model.ReqClosed {
-		return fmt.Errorf("p%d waits on request %d, which maiD closed", p, w.Req)
+	for _, r := range w.Reqs {
+		if s.Requests[r.ID].State == model.ReqClosed {
+			return fmt.Errorf("p%d waits on request %d, which maiD closed", p, r.ID)
+		}
 	}
 	if (tk.Stop || tk.Frozen) && w.Turn != 0 {
 		return fmt.Errorf("p%d's turn %d still runs in a stopped or frozen thread", p, w.Turn)
@@ -180,7 +181,8 @@ func excused(c *Config, n *Node, t model.ThreadID) bool {
 func waits(c *Config, n *Node, t model.ThreadID) bool {
 	for p, w := range n.Parts {
 		// A stale session reopens once its task ends, which may take the person.
-		stuck := w.Req != 0 || w.Serves && n.K.Parts[p].Stale || w.Hung || n.slot(model.ParticipantID(p)).Alive && n.slot(model.ParticipantID(p)).Hung
+		serves := slices.ContainsFunc(w.Tasks, func(t taskW) bool { return t.Serves })
+		stuck := len(w.Reqs) > 0 || serves && n.K.Parts[p].Stale || w.Hung || n.slot(model.ParticipantID(p)).Alive && n.slot(model.ParticipantID(p)).Hung
 		if u := n.K.Parts[p].Thread; stuck && !n.K.Threads[u].Deleted && (inTree(&n.K.State, u, t)) {
 			return true
 		}

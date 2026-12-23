@@ -1011,6 +1011,16 @@ func setNonZero(v reflect.Value) {
 	}
 }
 
+// A call of a process that ended makes nothing.
+func TestOldCall(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
+	if len(r.s.Threads) != 1 {
+		t.Fatal("a call of an older process made a thread")
+	}
+}
+
 // A chat that is undone as it is made leaves nothing behind, also under an ID that was left out.
 func TestContainedGap(t *testing.T) {
 	r := newRig(t, 1)

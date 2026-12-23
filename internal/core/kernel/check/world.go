@@ -336,11 +336,13 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 
 // sessionActs is what p's open session w does by itself.
 func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
-	if w.Task != 0 && !w.Serves {
-		ms.ends(labelf("p%d's background task ends", p), func(m *Node) error {
-			m.endTask(p)
-			return nil
-		})
+	for _, t := range w.Tasks {
+		if !t.Serves {
+			ms.ends(labelf("p%d's background task %d ends", p, t.Item), func(m *Node) error {
+				m.endTask(p, t.Item)
+				return nil
+			})
+		}
 	}
 	// The agent changes one of its own settings, as Claude Code leaving plan mode does.
 	for _, id := range settingIDs {
@@ -370,20 +372,17 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 			return nil
 		})
 	}
-	if w.Req == 0 {
-		ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
-			m.NextReq++
-			m.Parts[p].Req, m.Parts[p].ReqTurn = m.NextReq, w.Turn
-			m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
-			return nil
-		})
-	} else {
-		ms.spend(Requests, labelf("p%d's agent withdraws its request", p), func(m *Node) error {
-			m.Parts[p].Req = 0
-			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: w.Req})
-			if w.Interrupted {
-				m.endTurn(p)
-			}
+	ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
+		m.NextReq++
+		push(&m.Parts[p].Reqs, reqW{m.NextReq, w.Turn})
+		m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
+		return nil
+	})
+	for _, r := range w.Reqs {
+		ms.spend(Requests, labelf("p%d's agent withdraws request %d", p, r.ID), func(m *Node) error {
+			m.Parts[p].closes(r.ID)
+			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: r.ID})
+			m.interrupted(p)
 			return nil
 		})
 	}
@@ -408,12 +407,12 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		}
 		return
 	}
-	if w.Task == 0 && !ms.c.NoResume { // ACP reports none
+	if !ms.c.NoResume { // ACP reports none
 		for _, serves := range []bool{false, true} {
 			ms.join = serves
 			ms.spend(Tasks, labelf("turn %d starts a background task, which ends only when stopped: %v", w.Turn, serves), func(m *Node) error {
 				m.NextItem++
-				m.Parts[p].Task, m.Parts[p].Serves = m.NextItem, serves
+				push(&m.Parts[p].Tasks, taskW{m.NextItem, serves})
 				m.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: m.NextItem, Turn: w.Turn})
 				return nil
 			})
@@ -675,15 +674,20 @@ func (n *Node) endTurn(p model.ParticipantID) {
 		w.Rec.Done = true
 	}
 	n.emit(p, model.Input{Ev: model.EvTurnEnded, Turn: w.Turn})
-	if w.asks() {
-		w.Req = 0
-	}
 	w.Turn, w.Interrupted = 0, false
 }
 
-func (n *Node) endTask(p model.ParticipantID) {
-	n.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: n.Parts[p].Task, Status: model.ItemDone})
-	n.Parts[p].Task = 0
+// interrupted ends p's turn if an interrupt waited only for its requests.
+func (n *Node) interrupted(p model.ParticipantID) {
+	if w := &n.Parts[p]; w.Interrupted && !w.asks() {
+		n.endTurn(p)
+	}
+}
+
+func (n *Node) endTask(p model.ParticipantID, task model.ItemID) {
+	n.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: task, Status: model.ItemDone})
+	w := &n.Parts[p]
+	w.Tasks = slices.DeleteFunc(slices.Clone(w.Tasks), func(t taskW) bool { return t.Item == task })
 }
 
 func promptTakeable(n *Node, e model.Effect) bool {
@@ -848,26 +852,23 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERespond:
-		if w.Req != e.Request {
+		if !w.closes(e.Request) {
 			answer(model.Input{Ev: model.EvFailed})
 			return
 		}
 		n.Responds[e.Request]++
-		w.Req = 0
 		answer(model.Input{Ev: model.EvDone})
-		if w.Interrupted {
-			n.endTurn(e.Part)
-		}
+		n.interrupted(e.Part)
 	case model.EStopTask:
-		if w.Task == e.Item {
-			n.endTask(e.Part)
+		if w.runs(e.Item) {
+			n.endTask(e.Part, e.Item)
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERelease:
 		// A session with work keeps it: Claude Code at
 		// stdin EOF finishes its work first. The kernel learns it by the failure. A person who ends
 		// the session ends its task with it.
-		if w.Turn != 0 || w.Task != 0 && e.Why != model.WhyPerson {
+		if w.Turn != 0 || len(w.Tasks) > 0 && e.Why != model.WhyPerson {
 			answer(model.Input{Ev: model.EvFailed})
 			return
 		}
@@ -902,13 +903,11 @@ func worldRefuses(n *Node, e model.Effect) {
 	case model.EInterrupt:
 		w.Hung = w.Turn == e.Turn // the turn goes on
 	case model.ERespond:
-		if w.Req == e.Request {
-			w.Req = 0 // the agent withdrew it
-		}
+		w.closes(e.Request) // the agent withdrew it
 	}
 	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
-	if e.Kind == model.ERespond && w.Interrupted && w.Req == 0 {
-		n.endTurn(e.Part)
+	if e.Kind == model.ERespond {
+		n.interrupted(e.Part)
 	}
 }
 

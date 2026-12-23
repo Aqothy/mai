@@ -81,12 +81,10 @@ type sessW struct {
 	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so, or a rebuild
 	Item     model.ItemID // the running item that isn't a task, and the turn it began in
 	ItemTurn model.TurnID
-	Task     model.ItemID // the running background task's item
-	Serves   bool         // it ends only when stopped, as a dev server does
-	Req      model.RequestID
-	ReqTurn  model.TurnID // the turn that waits on it, or 0
-	// Interrupted: an interrupt came while the turn waited on its request; it ends once the
-	// request is answered.
+	Tasks    []taskW
+	Reqs     []reqW
+	// Interrupted: an interrupt came while the turn waited on its requests; it ends once they are
+	// answered.
 	Interrupted bool
 	Settings    []model.Setting // what the session has
 	// Fresh: the provider couldn't fork this participant's source, so the session that opens
@@ -96,8 +94,31 @@ type sessW struct {
 	Lost bool
 }
 
+type taskW struct {
+	Item   model.ItemID
+	Serves bool // it ends only when stopped, as a dev server does
+}
+
+type reqW struct {
+	ID   model.RequestID
+	Turn model.TurnID // the turn that waits on it, or 0
+}
+
 // asks reports whether the running turn waits on a request, so it can't end.
-func (w *sessW) asks() bool { return w.Req != 0 && w.Turn != 0 && w.ReqTurn == w.Turn }
+func (w *sessW) asks() bool {
+	return w.Turn != 0 && slices.ContainsFunc(w.Reqs, func(r reqW) bool { return r.Turn == w.Turn })
+}
+
+// closes takes request id off w, if it is there.
+func (w *sessW) closes(id model.RequestID) bool {
+	n := len(w.Reqs)
+	w.Reqs = slices.DeleteFunc(slices.Clone(w.Reqs), func(r reqW) bool { return r.ID == id })
+	return len(w.Reqs) < n
+}
+
+func (w *sessW) runs(task model.ItemID) bool {
+	return slices.ContainsFunc(w.Tasks, func(t taskW) bool { return t.Item == task })
+}
 
 // recW is the agent's own record of a session's last turn (Claude Code's session file, Codex's
 // rollout): it survives the process.
@@ -183,8 +204,18 @@ func (n *Node) encode(e *model.Enc) {
 		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Made, p.Rec.Done, p.Rec.Self} {
 			e.Bool(b)
 		}
-		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Task), int(p.Req), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
+		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
 			e.I(x)
+		}
+		e.I(len(p.Tasks))
+		for _, t := range p.Tasks {
+			e.I(int(t.Item))
+			e.Bool(t.Serves)
+		}
+		e.I(len(p.Reqs))
+		for _, r := range p.Reqs {
+			e.I(int(r.ID))
+			e.I(int(r.Turn))
 		}
 		e.Settings(p.Settings)
 		e.S(p.Rec.Title)
