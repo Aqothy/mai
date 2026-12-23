@@ -82,6 +82,12 @@ func Run(c Config) Result {
 		if next.Err != nil {
 			return fail(n, next.Label, "%v", next.Err)
 		}
+		if n.commitsNext(&c) {
+			next = n.edge(&c, label{next.Label.format + ", and commits", next.Label.args}, commit)
+			if n = next.Next; next.Err != nil {
+				return fail(n, next.Label, "%v", next.Err)
+			}
+		}
 		key := n.key(&enc)
 		over, seen := done[key]
 		switch {

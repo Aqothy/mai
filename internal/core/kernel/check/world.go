@@ -3,6 +3,7 @@ package check
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -47,14 +48,17 @@ func (ms *moves) add(l label, do func(m *Node) error) {
 		ms.out = append(ms.out, Group{})
 	}
 	g := &ms.out[len(ms.out)-1]
-	g.Moves = append(g.Moves, func() Edge {
-		m := ms.n.clone()
-		err := do(m)
-		if err == nil {
-			err = invariants(ms.c, m)
-		}
-		return Edge{l, m, err}
-	})
+	g.Moves = append(g.Moves, func() Edge { return ms.n.edge(ms.c, l, do) })
+}
+
+// edge carries out do on a copy of n.
+func (n *Node) edge(c *Config, l label, do func(m *Node) error) Edge {
+	m := n.clone()
+	err := do(m)
+	if err == nil {
+		err = invariants(c, m)
+	}
+	return Edge{l, m, err}
 }
 
 // ends is add, for the end of an agent's work.
@@ -153,13 +157,12 @@ func (ms *moves) clients() {
 			return nil
 		})
 	}
-	// The person decides on what the client shows: the committed state. A client sends its
-	// commands in order, so another waits until the last one left.
-	decide := func(budget int, ins func() []*model.Input) {
+	// A client sends its commands in order, so another decision waits until the last one left.
+	for _, budget := range decisions {
 		if n.Sent < len(n.Script) || n.Left[budget] == 0 {
-			return
+			continue
 		}
-		all := ins()
+		all := n.offers(c, budget)
 		// By command, so that each is one group.
 		slices.SortStableFunc(all, func(a, b *model.Input) int { return int(a.Cmd) - int(b.Cmd) })
 		for i, in := range all {
@@ -176,29 +179,6 @@ func (ms *moves) clients() {
 		}
 		ms.join = false
 	}
-	decide(Persons, func() []*model.Input { return answers(n) })
-	decide(Free, func() []*model.Input { return choices(c, n) })
-	decide(Configs, func() []*model.Input {
-		var ins []*model.Input
-		for p := range n.D.Parts {
-			for _, id := range settingIDs {
-				for _, v := range []string{"c", "r"} {
-					ins = append(ins, &model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p),
-						Settings: []model.Setting{{ID: id, Value: fmt.Sprintf("%s%d", v, n.NextValue+1)}}})
-				}
-			}
-		}
-		return ins
-	})
-	decide(Titles, func() []*model.Input {
-		var ins []*model.Input
-		for t, th := range n.D.Threads {
-			if th.Exists && !th.Deleted {
-				ins = append(ins, &model.Input{Cmd: model.CUpdate, Thread: model.ThreadID(t), Fields: model.FieldTitle, Text: fmt.Sprintf("n%d", n.NextValue+1)})
-			}
-		}
-		return ins
-	})
 	// Agents call spawn in a turn or from a background task; a retry repeats the call's key.
 	for i, sc := range c.Spawns {
 		if int(sc.Caller) >= len(n.Parts) || !n.Parts[sc.Caller].Open { // a child not spawned yet, or no session
@@ -221,6 +201,58 @@ func (ms *moves) clients() {
 			ms.spend(Retries, labelf("p%d's agent repeats its call of spawn %d", sc.Caller, sc.Key), call)
 		}
 	}
+}
+
+// decisions are the budgets a person's commands use up.
+var decisions = [...]int{Persons, Free, Configs, Titles}
+
+// offers returns what a person may decide on one budget, from what the client shows: the
+// committed state.
+func (n *Node) offers(c *Config, budget int) []*model.Input {
+	var ins []*model.Input
+	switch budget {
+	case Persons:
+		return answers(n)
+	case Free:
+		return choices(c, n)
+	case Configs:
+		for p := range n.D.Parts {
+			for _, id := range settingIDs {
+				for _, v := range []string{"c", "r"} {
+					ins = append(ins, &model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p),
+						Settings: []model.Setting{{ID: id, Value: fmt.Sprintf("%s%d", v, n.NextValue+1)}}})
+				}
+			}
+		}
+	case Titles:
+		for t, th := range n.D.Threads {
+			if th.Exists && !th.Deleted {
+				ins = append(ins, &model.Input{Cmd: model.CUpdate, Thread: model.ThreadID(t), Fields: model.FieldTitle, Text: fmt.Sprintf("n%d", n.NextValue+1)})
+			}
+		}
+	}
+	return ins
+}
+
+// commitsNext reports whether n's other moves can wait for the disk to catch up: the kernel
+// takes nothing before it does, and whatever else could happen first ends in the same state if it
+// happens after. Not so with a crash, which loses what isn't committed, or a decision the client
+// offers only until then.
+func (n *Node) commitsNext(c *Config) bool {
+	if len(n.Pending) < c.MaxPending || n.Left[Crashes] > 0 {
+		return false
+	}
+	after := *n
+	after.D = n.K
+	return !slices.ContainsFunc(decisions[:], func(b int) bool {
+		if n.Left[b] == 0 {
+			return false
+		}
+		then := after.offers(c, b)
+		return slices.ContainsFunc(n.offers(c, b), func(in *model.Input) bool {
+			return !slices.ContainsFunc(then, func(x *model.Input) bool { return reflect.DeepEqual(x, in) })
+		})
+	})
 }
 
 // kernelTakes steps the kernel on what waits for it, from any source.

@@ -18,7 +18,9 @@ type mutant struct {
 
 // runtimeSource is added to the mutated kernel. Each function leaves its value alone unless its
 // mutant is the one switched on, and notes when the mutant would have changed it: a run where
-// it never would needs no second run to know that it can't tell.
+// it never would needs no second run to know that it can't tell. A mutant can make a loop without
+// end, so one passed ten times as often as in any run ends in a panic: a timeout would burn a core
+// until then, and depend on what else the machine does.
 const runtimeSource = `package kernel
 
 import (
@@ -29,29 +31,33 @@ import (
 
 var Mutant, _ = strconv.Atoi(os.Getenv("MAID_MUTANT"))
 
-var Differs = map[int]bool{}
+var Differs [%d]bool
+
+var Passed int
+
+func pass(i int, differs bool) {
+	if Mutant == 0 {
+		Differs[i] = Differs[i] || differs
+	} else if Passed++; Passed > 1<<27 {
+		panic("a loop without end")
+	}
+}
 
 func mutIs(i int, v, to bool) bool {
-	if v == to {
-		return v
+	pass(i, v != to)
+	if Mutant == i {
+		return to
 	}
-	if Mutant == 0 {
-		Differs[i] = true
-	}
-	return v != (Mutant == i)
+	return v
 }
 
 func mutRun(i int) bool {
-	if Mutant == 0 {
-		Differs[i] = true
-	}
+	pass(i, true)
 	return Mutant != i
 }
 
 func mutPick[T comparable](i int, v, to T) T {
-	if v != to && Mutant == 0 {
-		Differs[i] = true
-	}
+	pass(i, v != to)
 	if Mutant == i {
 		return to
 	}
@@ -59,9 +65,7 @@ func mutPick[T comparable](i int, v, to T) T {
 }
 
 func mutZero[T any](i int, v T) T {
-	if Mutant == 0 && !Differs[i] && !reflect.ValueOf(&v).Elem().IsZero() {
-		Differs[i] = true
-	}
+	pass(i, Mutant == 0 && !Differs[i] && !reflect.ValueOf(&v).Elem().IsZero())
 	if Mutant == i {
 		var zero T
 		return zero

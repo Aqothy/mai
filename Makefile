@@ -60,25 +60,26 @@ fff-verify: fff
 
 # The checks (docs/v2/verification.md). `check` is for every edit, `verify` for a finished
 # change, `verify-long` for a milestone. Each result is kept until a file it read changes: Go
-# keeps its tests', and build/checked the rest. GOMAXPROCS bounds the cores they all use.
+# keeps its tests', and build/checked the rest. GOMAXPROCS bounds the cores they use, and nice
+# leaves those to whatever else the machine does.
 export GOMAXPROCS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 
 CHECKED := build/checked
 
 check: fff
-	golangci-lint run ./...
-	go test -short ./...
+	nice golangci-lint run ./...
+	nice go test -short ./...
 
 verify: fff
-	golangci-lint run ./...
-	go test ./...
+	nice golangci-lint run ./...
+	nice go test ./...
 	$(MAKE) $(CHECKED)/mutate
 
 verify-long: verify
-	go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
+	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check.
 $(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model -type f)
-	go run ./internal/core/kernel/mutate
+	nice go run ./internal/core/kernel/mutate
 	@mkdir -p $(@D) && touch $@

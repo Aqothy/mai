@@ -18,18 +18,18 @@ const switchSource = `package main
 import "github.com/Aqothy/maiD/internal/core/kernel"
 
 func init() {
-	mutantOn = func(i int) { kernel.Mutant = i }
-	differs = func() map[int]bool {
+	mutantOn = func(i int) { kernel.Mutant, kernel.Passed = i, 0 }
+	differs = func() []bool {
 		d := kernel.Differs
-		kernel.Differs = map[int]bool{}
-		return d
+		clear(kernel.Differs[:])
+		return d[:]
 	}
 }
 `
 
 var (
 	mutantOn func(i int)
-	differs  func() map[int]bool // the mutants that would have changed something since the last call
+	differs  func() []bool // per mutant, whether it would have changed something since the last call
 )
 
 // probe is one thing to run the kernel through: a scope, or a block of random walks.
@@ -50,7 +50,7 @@ type task struct {
 type answer struct {
 	Violation string
 	States    int
-	Differs   map[int]bool // without a mutant: those that would have changed something
+	Differs   []bool // without a mutant: per mutant, whether it would have changed something
 }
 
 // worker answers the tasks on its input.
@@ -75,7 +75,10 @@ func worker() {
 			pick := rand.New(rand.NewPCG(t.Walks, i)).IntN
 			r = check.Walk(check.Swarm(pick), pick)
 		}
-		a := answer{Violation: r.Violation, States: r.States, Differs: differs()}
+		a := answer{Violation: r.Violation, States: r.States}
+		if t.Mutant == 0 {
+			a.Differs = differs()
+		}
 		if err := out.Encode(a); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -40,7 +40,7 @@ func main() {
 		worker()
 		return
 	}
-	d := &driver{noticed: map[int]string{}, differs: map[int]bool{}}
+	d := &driver{noticed: map[int]string{}}
 	only := flag.String("run", "", "only mutants whose name matches")
 	flag.StringVar(&d.by, "by", "", "run only the unit tests (unit) or the checker (checker)")
 	flag.BoolVar(&d.all, "all", false, "run the mutants survivors.txt lists too, to find those something notices now")
@@ -66,7 +66,7 @@ type driver struct {
 
 	mu      sync.Mutex
 	noticed map[int]string // by what
-	differs map[int]bool   // the mutants that changed a value the checker met
+	differs []bool         // per mutant, whether it would have changed a value the checker met
 }
 
 func (d *driver) run() error {
@@ -190,7 +190,8 @@ func (d *driver) build() error {
 			return err
 		}
 	}
-	if err := put(filepath.Join(kernel, "zz_mutants.go"), runtimeSource); err != nil {
+	d.differs = make([]bool, len(d.mutants)+1)
+	if err := put(filepath.Join(kernel, "zz_mutants.go"), fmt.Sprintf(runtimeSource, len(d.differs))); err != nil {
 		return err
 	}
 	if err := put(filepath.Join(kernel, "mutate", "zz_switch.go"), switchSource); err != nil {
@@ -293,7 +294,9 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 		}
 		d.mu.Lock()
 		base[probes[i]], failed = a, cmp.Or(failed, err)
-		maps.Copy(d.differs, a.Differs)
+		for i, differs := range a.Differs {
+			d.differs[i] = d.differs[i] || differs
+		}
 		d.mu.Unlock()
 	})
 	if failed != nil {
@@ -327,17 +330,14 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 	return nil
 }
 
-// proc is a worker process, started when first asked. A mutant can make it loop or run out of
-// stack; the next question then starts another.
+// proc is a worker process, started when first asked. A mutant can end it; the next question
+// then starts another.
 type proc struct {
 	path string
 	cmd  *exec.Cmd
 	in   io.WriteCloser
 	out  *json.Decoder
 }
-
-// limit is far over what the slowest scope takes.
-const limit = time.Minute
 
 func (p *proc) ask(t task) (a answer, err error) {
 	if p.cmd == nil {
@@ -355,8 +355,6 @@ func (p *proc) ask(t task) (a answer, err error) {
 		}
 		p.out = json.NewDecoder(out)
 	}
-	watch := time.AfterFunc(limit, func() { _ = p.cmd.Process.Kill() })
-	defer watch.Stop()
 	if err = json.NewEncoder(p.in).Encode(t); err == nil {
 		err = p.out.Decode(&a)
 	}
