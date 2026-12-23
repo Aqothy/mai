@@ -2,13 +2,107 @@ package journal
 
 import (
 	"bytes"
+	"errors"
+	"hash/fnv"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/kernel/check"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
+
+// TestMain caps the heap as the checker's own tests do (check.MaxHeap).
+func TestMain(m *testing.M) {
+	debug.SetMemoryLimit(int64(check.MaxHeap))
+	os.Exit(m.Run())
+}
+
+// recorded walks a scope at random, its daemon crashing after the first run took 20 inputs, if
+// it may, and returns the journal of its runs with the kernel's last state.
+func recorded(name string) ([]Segment, *k.State) {
+	scopes := check.Scopes()
+	cfg := scopes[slices.IndexFunc(scopes, func(c check.Config) bool { return c.Name == name })]
+	cfg.Journal = true
+	r := rand.New(rand.NewPCG(1, 0))
+	n := check.Initial(&cfg)
+	for succ := check.All(check.Successors(&cfg, n)); len(succ) > 0; succ = check.All(check.Successors(&cfg, n)) {
+		e := succ[r.IntN(len(succ))]()
+		if len(e.Next.Segs) > len(n.Segs) && len(n.Segs[0].Inputs) < 20 {
+			e = succ[0]() // the crash is offered last
+		}
+		n = e.Next
+	}
+	var out []Segment
+	for _, s := range n.Segs {
+		out = append(out, Segment(s))
+	}
+	return out, &n.K.State
+}
+
+// A journal of two daemon runs replays to the state the kernel reached, and survives its file
+// format but for the content that is taken out.
+func TestReplayAcrossCrash(t *testing.T) {
+	segs, end := recorded("codex/tree+crash+answer")
+	if len(segs) != 2 {
+		t.Fatalf("a journal of %d runs, want 2", len(segs))
+	}
+	if v := Replay(segs, func(s *k.State, _ model.Input, b model.Batch) error { return s.Asserts(b) }); v != nil {
+		t.Fatal(v)
+	}
+	var e model.Enc
+	end.Encode(&e)
+	h := fnv.New64a()
+	h.Write(e.B)
+	if prints := Fingerprints(segs); prints[len(prints)-1] != h.Sum64() {
+		t.Fatal("replaying the journal didn't reach the kernel's state")
+	}
+	got, err := Decode(Encode(segs))
+	if err != nil || !reflect.DeepEqual(got, Redact(segs)) {
+		t.Fatalf("the journal didn't survive its file format: %v", err)
+	}
+}
+
+// A bug report replays to the failure it reports, at its last input, and shrinks to the few
+// inputs that make it.
+func TestReportAndMinimize(t *testing.T) {
+	segs, _ := recorded("codex/one+view+tick+answer")
+	bug := errors.New("a turn ended")
+	newCheck := func() Check {
+		return func(s *k.State, _ model.Input, b model.Batch) error {
+			if len(s.Threads[0].Log) > 0 {
+				return bug
+			}
+			return s.Asserts(b)
+		}
+	}
+	v := Replay(segs, newCheck())
+	if v == nil {
+		t.Fatal("no turn ended")
+	}
+	r := Report{Check: v.Err.Error(), Journal: []Segment{{segs[0].Snapshot, segs[0].Inputs[:v.Step+1]}}, Frozen: []model.ThreadID{0}}
+	got, err := DecodeReport(r.Encode())
+	if err != nil || got.Check != r.Check || !slices.Equal(got.Frozen, r.Frozen) {
+		t.Fatalf("the report didn't survive its file format: %+v, %v", got, err)
+	}
+	if w := Replay(got.Journal, newCheck()); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {
+		t.Fatalf("the report replays to %v, want %v", w, v)
+	}
+	small := Minimize(got.Journal, newCheck)[0].Inputs
+	for i := range small {
+		if v := Replay([]Segment{{segs[0].Snapshot, slices.Delete(slices.Clone(small), i, i+1)}}, newCheck()); v != nil && errors.Is(v.Err, bug) {
+			t.Fatalf("input %d of %d isn't needed", i, len(small))
+		}
+	}
+	if len(small) == len(got.Journal[0].Inputs) {
+		t.Fatalf("none of %d inputs was dropped", len(small))
+	}
+}
 
 // TestRedacted checks that a journal file holds no content, and that its replay makes the same
 // decisions as the run it records: the same effects, and texts that match where the run's did.

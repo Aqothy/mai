@@ -1,0 +1,285 @@
+package check
+
+import (
+	"hash/maphash"
+	"slices"
+
+	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// Node is one state of the kernel and its world. Nodes share what they don't change: kernel
+// states and person records are never written once made, and a queue is only replaced.
+type Node struct {
+	K, D    *kstate  // the kernel's state, and the disk's: what it last committed
+	Live    *k.State // in a walk: K, as one state that took every step
+	PK, PD  *person  // the person's record, as of each
+	Pending []model.Batch
+
+	Slots      []slotW
+	Parts      []partW
+	Deliveries []deliveryW
+	Responds   []int8 // per request: answers the provider got
+	Had        []int8 // per turn: how many of the others' turns its agent had been given (partW.Ctx)
+	SpawnLeft  []int8
+
+	FromClient []model.Input
+	Script     []model.Input // the config's, then what the person decided to do
+	Sent       int
+	Acked      []int8 // per command: times it was acknowledged as applied
+
+	NextTurn  model.TurnID
+	NextItem  model.ItemID
+	NextReq   model.RequestID
+	NextValue int            // makes every setting and title a new one
+	NextChild model.ThreadID // the thread ID the daemon gives the next spawn call
+	Left      Budget
+
+	Violations []string // found while the world acted
+	Segs       []Seg    // Config.Journal only
+	Journaled  int      // the last segment's inputs committed so far
+}
+
+// kstate is a kernel state with its fingerprint, and when it asked to be woken.
+type kstate struct {
+	k.State
+	key  uint64
+	wake int64
+}
+
+// slotW is a process slot in the world.
+type slotW struct {
+	ToWorld  []model.Effect
+	ToKernel []model.Input // the adapter's ordered stream
+	FromSup  []model.Input // the supervisor's process notices: a separate source
+	FromMCP  []model.Input // agents' tool calls
+	Gen      model.Gen
+	Alive    bool
+	Hung     bool      // answers nothing; only a kill ends it
+	Forced   model.Gen // the latest generation a committed Force stop named
+	Released model.Gen // the generation whose release already ended its per-session process
+}
+
+// partW is a participant's session in the world, and its agent's own record.
+type partW struct {
+	sessW
+	Rec recW
+	Ctx []model.TurnID // the thread's turns its provider was given, in order
+	// LostAt is the thread's log length when its provider last opened a session after losing
+	// one (NoResume): its own turns before it are gone, and are handed over.
+	LostAt int
+}
+
+// sessW is what ends with a session.
+type sessW struct {
+	Open  bool
+	Turn  model.TurnID
+	Hung  bool // this turn ignores interrupt
+	Stale bool // a turn ran on this session outside maiD since it opened
+	Told  bool // maiD knows this session has what its thread lacks: a stale rejection said so, or a rebuild
+	// ByAgent: an agent's brief or reply started this turn, so it counts toward the tree's
+	// MaxRunning.
+	ByAgent  bool
+	Item     model.ItemID // the running item that isn't a task, and the turn it began in
+	ItemTurn model.TurnID
+	Task     model.ItemID // the running background task's item
+	Serves   bool         // it ends only when stopped, as a dev server does
+	Req      model.RequestID
+	ReqTurn  model.TurnID // the turn that waits on it, or 0
+	// Interrupted: an interrupt came while the turn waited on its request; it ends once the
+	// request is answered.
+	Interrupted bool
+	Settings    []model.Setting // what the session has
+	// Fresh: the provider couldn't fork this participant's source, so the session that opens
+	// next is new, without what a fork maiD lost in a crash was given.
+	Fresh bool
+	// Lost: the session ended on a provider that can't reopen one, so the next one is empty.
+	Lost bool
+}
+
+// asks reports whether the running turn waits on a request, so it can't end.
+func (w *sessW) asks() bool { return w.Req != 0 && w.Turn != 0 && w.ReqTurn == w.Turn }
+
+// recW is the agent's own record of a session's last turn (Claude Code's session file, Codex's
+// rollout): it survives the process, and the check after a cut reads it.
+type recW struct {
+	Turn     model.TurnID
+	Delivery model.DeliveryID // the message that started it
+	Done     bool
+	Self     bool // the provider started it by itself
+	Title    string
+}
+
+type deliveryW struct {
+	Taken   int8 // times the provider took it
+	Resends int8 // times a person approved sending it again, as committed
+	Probes  int8 // checks the provider answered
+}
+
+func (n *Node) clone() *Node {
+	m := *n
+	m.Pending = slices.Clip(n.Pending)
+	m.Slots = slices.Clone(n.Slots)
+	m.Parts = slices.Clone(n.Parts)
+	m.Deliveries = slices.Clone(n.Deliveries)
+	m.Responds = slices.Clone(n.Responds)
+	m.Had = slices.Clone(n.Had)
+	m.SpawnLeft = slices.Clone(n.SpawnLeft)
+	m.FromClient = slices.Clip(n.FromClient)
+	m.Script = slices.Clip(n.Script)
+	m.Acked = slices.Clone(n.Acked)
+	m.Violations = slices.Clip(n.Violations)
+	m.Segs = slices.Clone(n.Segs)
+	return &m
+}
+
+// push appends to a queue other nodes may share.
+func push[T any](q *[]T, x T) { *q = append(slices.Clip(*q), x) }
+
+func pop[T any](q *[]T) T {
+	x := (*q)[0]
+	*q = (*q)[1:]
+	return x
+}
+
+// seed makes this process's fingerprints. States are told apart by 64 bits, as TLC's are: at
+// ten million states, two share one with a chance of three in a million, and each run draws
+// another seed.
+var seed = maphash.MakeSeed()
+
+func newState(s k.State, wake int64) *kstate {
+	e := model.Enc{NoRevs: true}
+	s.Encode(&e)
+	return &kstate{State: s, key: maphash.Bytes(seed, e.B), wake: wake}
+}
+
+func (n *Node) key(e *model.Enc) uint64 {
+	e.B = e.B[:0]
+	for _, k := range []uint64{n.K.key, n.D.key, n.PK.key(), n.PD.key()} {
+		e.I64(int64(k))
+	}
+	e.I(len(n.Pending))
+	for _, b := range n.Pending {
+		e.Batch(b)
+	}
+	inputs := func(q []model.Input) {
+		e.I(len(q))
+		for _, in := range q {
+			e.Input(in)
+		}
+	}
+	for i := range n.Slots {
+		s := &n.Slots[i]
+		e.I(len(s.ToWorld))
+		for _, x := range s.ToWorld {
+			e.Effect(x)
+		}
+		inputs(s.ToKernel)
+		inputs(s.FromSup)
+		inputs(s.FromMCP)
+		e.I(int(s.Gen))
+		e.Bool(s.Alive)
+		e.Bool(s.Hung)
+		e.I(int(s.Forced))
+		e.I(int(s.Released))
+	}
+	for i := range n.Parts {
+		p := &n.Parts[i]
+		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.ByAgent, p.Interrupted, p.Fresh, p.Lost, p.Rec.Done, p.Rec.Self} {
+			e.Bool(b)
+		}
+		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Task), int(p.Req), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, len(p.Ctx)} {
+			e.I(x)
+		}
+		e.Settings(p.Settings)
+		e.S(p.Rec.Title)
+		for _, id := range p.Ctx {
+			e.I(int(id))
+		}
+	}
+	e.I(len(n.Deliveries))
+	for _, d := range n.Deliveries {
+		e.I(int(d.Taken))
+		e.I(int(d.Resends))
+		e.I(int(d.Probes))
+	}
+	small(e, n.Responds)
+	small(e, n.Had)
+	small(e, n.SpawnLeft)
+	small(e, n.Acked)
+	inputs(n.FromClient)
+	inputs(n.Script[min(len(n.Script), n.scripted()):])
+	small(e, []int{n.Sent, int(n.NextTurn), int(n.NextItem), int(n.NextReq), n.NextValue, int(n.NextChild)})
+	small(e, n.Left[:])
+	return maphash.Bytes(seed, e.B)
+}
+
+// scripted is where the part of the script that tells nodes apart starts: with no resend left,
+// only what is still to be sent.
+func (n *Node) scripted() int {
+	if n.Left[Retries] > 0 || n.Left[Crashes] > 0 {
+		return 0
+	}
+	return n.Sent
+}
+
+func small[T ~int | ~int8](e *model.Enc, xs []T) {
+	e.I(len(xs))
+	for _, x := range xs {
+		e.I(int(x))
+	}
+}
+
+// Initial is c's first state: its Setup applied, and nothing in motion.
+func Initial(c *Config) *Node {
+	s := k.New(c.Threads, 0, 1, c.Shared)
+	s.IdleAfter, s.WarmMax, s.ContinueWithin = c.IdleAfter, c.WarmMax, c.ContinueWithin
+	s.MaxDepth, s.MaxRunning, s.HopLimit = c.MaxDepth, c.MaxRunning, c.HopLimit
+	for t, open := range c.Open {
+		s.Threads[t].Open = open
+	}
+	for _, t := range c.Extra {
+		s.AddPart(t, 0)
+	}
+	for i, in := range c.Setup {
+		in.Client, in.Seq = 1, i+1
+		if b := s.Step(in); b.Replies[0].Result != model.ROK || len(b.Effects) > 0 {
+			panic("check: a setup command was refused or had effects")
+		}
+	}
+	start := newState(s.Clone(), 0)
+	n := &Node{K: start, D: start, Script: c.Script, Left: c.Budget, NextChild: model.ThreadID(len(s.Threads))}
+	for range c.Spawns {
+		n.SpawnLeft = append(n.SpawnLeft, 1)
+	}
+	if c.Journal {
+		n.Segs = []Seg{{Snapshot: s.Clone()}}
+	}
+	pk := &person{}
+	pk.fit(&start.State)
+	n.PK, n.PD = pk, pk
+	n.fit()
+	return n
+}
+
+// fit grows the world's records to the kernel's threads, participants and process slots.
+func (n *Node) fit() {
+	grow(&n.Slots, len(n.K.Procs))
+	grow(&n.Parts, len(n.K.Parts))
+	grow(&n.Deliveries, len(n.K.Deliveries))
+	grow(&n.Responds, len(n.K.Requests))
+}
+
+func grow[T any](s *[]T, n int) {
+	if len(*s) < n {
+		*s = append(slices.Clip(*s), make([]T, n-len(*s))...)
+	}
+}
+
+// at returns &(*s)[i], growing the slice.
+func at[T any, I ~int](s *[]T, i I) *T {
+	grow(s, int(i)+1)
+	return &(*s)[i]
+}
+
+func (n *Node) slot(p model.ParticipantID) *slotW { return &n.Slots[n.K.Parts[p].Slot] }

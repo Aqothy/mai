@@ -1,0 +1,100 @@
+// Package check explores the kernel together with a simulated world: a client that retries, a
+// person who may give any command at any moment, a provider that may hang, refuse, take a
+// message and die, or start work by itself, a supervisor, a clock, memory pressure, a disk the
+// kernel may run ahead of, steps that fail their self-checks, and daemon crashes at any point.
+//
+// Every reachable state is checked against the invariants and every terminal state against the
+// goals, and the state graph must be acyclic. So the goals hold on every path, with no
+// fairness assumption.
+package check
+
+import (
+	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// Budget is how often each thing the kernel doesn't decide may happen on one path.
+type Budget [budgets]int8
+
+const (
+	Crashes    = iota // the daemon crashes and restarts
+	ProcDeaths        // a process dies
+	Hangs             // a turn ignores its interrupt
+	SelfTurns         // an open session starts a turn by itself
+	Retries           // a client resends a command, or an agent a call
+	Persons           // the person answers what the client shows: sends a held message, continues a thread, answers a request
+	Free              // the person gives any command the client offers (person.go, choices)
+	ProcHangs         // a process stops answering at any instant: starting, opening, taking a Prompt
+	Fails             // the provider refuses an effect, or a process never starts
+	Faults            // a kernel step fails its self-checks, which freezes the threads it touched
+	Tasks             // a turn starts a background task, which ends by itself or only when stopped
+	Ticks             // the clock moves on, alone or with any input
+	Pressures         // the OS reports memory pressure
+	Outside           // a turn runs on an open session outside maiD (`claude --resume` in a terminal)
+	Views             // a client starts or stops showing a thread
+	Items             // a running turn starts an item, or an item's text grows
+	Requests          // an open session's agent asks its person, and a turn that asked can't end until it is closed; or withdraws it
+	Configs           // the person, or an open session's agent, changes a setting
+	Titles            // an open session's agent names it
+	budgets
+)
+
+// SpawnCall is an agent's spawn tool call, made while its turn runs.
+type SpawnCall struct {
+	Caller model.ParticipantID
+	Key    int
+}
+
+type Config struct {
+	Name    string
+	Threads int
+	// Extra adds a participant to each thread listed, after the threads' first ones: thread
+	// t's first participant is t, and Extra[i]'s is Threads+i.
+	Extra      []model.ThreadID
+	Spawns     []SpawnCall
+	Setup      []model.Input // commands applied before the start, for a state New can't make
+	Script     []model.Input // the person's commands, in order
+	MaxPending int           // kernel steps that may run ahead of the disk (group commit)
+	Budget     Budget
+
+	Shared     bool // instance 0 hosts every session in one process
+	Steer      bool // the agent takes a message into its running turn
+	Fork       bool // the provider forks a session through a turn
+	NoHistory  bool // the agent can't show its history (ACP v1), so a cut can't be checked, nor stop a task
+	NoResume   bool // the provider can't reopen a session (ACP without session/load or session/resume)
+	NaturalEnd bool // a turn may end on its own; false: agents run until stopped
+	DiesOnOpen bool // the process exits whenever a session opens on it (a broken install, a bad flag)
+
+	// The kernel's bounds, as in its State.
+	IdleAfter, ContinueWithin               int64
+	WarmMax, MaxDepth, MaxRunning, HopLimit int
+
+	Open []bool // threads a client shows
+	// Patience is about how many moves a walk makes between two that can wait (Group.Late): with
+	// none, every trouble and command is spent before anything runs.
+	Patience int
+	// ActBeforeCommit releases effects as soon as the kernel steps, before the commit.
+	// It exists to show that commit-then-act is necessary.
+	ActBeforeCommit bool
+	MaxStates       int
+	// Journal records every kernel input along each path, as the daemon's repro journal does,
+	// so a violation comes with what is needed to replay it (internal/core/journal). Off by
+	// default: it makes every node carry its history.
+	Journal bool
+
+	// Saw is told of each input the kernel took, and what came of it.
+	Saw func(in model.Input, b model.Batch)
+
+	steps map[stepKey]stepped // the run's
+}
+
+// Seg is one daemon run as the repro journal holds it: the state the run started from (the
+// recovered state, after a crash) and every input the kernel stepped, in order.
+type Seg struct {
+	Snapshot k.State
+	Inputs   []model.Input
+}
+
+func (c *Config) caps() model.Caps {
+	return model.Caps{Steer: c.Steer, Resumable: !c.NoResume, NoHistory: c.NoHistory, Fork: c.Fork, StopTask: !c.NoHistory}
+}

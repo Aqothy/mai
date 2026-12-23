@@ -1,0 +1,878 @@
+package check
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	k "github.com/Aqothy/maiD/internal/core/kernel"
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// Edge is one transition.
+type Edge struct {
+	Label label
+	Next  *Node
+	Err   error // an invariant broken by this transition
+}
+
+// Group is moves of one kind. A walk picks a kind first, so that the person's many commands
+// don't crowd out what the world does, nor the commands on many things those on few.
+type Group struct {
+	Late  bool // they can wait for the rest: what uses up a budget, or ends an agent's work
+	Moves []func() Edge
+}
+
+func All(gs []Group) []func() Edge {
+	var out []func() Edge
+	for _, g := range gs {
+		out = append(out, g.Moves...)
+	}
+	return out
+}
+
+// moves collects what may happen next in n. Each is only carried out when taken, so a walk
+// pays for one, and the exhaustive search holds one successor of each state on its path.
+type moves struct {
+	c    *Config
+	n    *Node
+	out  []Group
+	join bool // what is added joins the last group
+}
+
+// add offers a move: do carries it out on a copy of the node.
+func (ms *moves) add(l label, do func(m *Node) error) {
+	if !ms.join {
+		ms.out = append(ms.out, Group{})
+	}
+	g := &ms.out[len(ms.out)-1]
+	g.Moves = append(g.Moves, func() Edge {
+		m := ms.n.clone()
+		err := do(m)
+		if err == nil {
+			err = invariants(ms.c, m)
+		}
+		return Edge{l, m, err}
+	})
+}
+
+// ends is add, for the end of an agent's work.
+func (ms *moves) ends(l label, do func(m *Node) error) {
+	ms.add(l, do)
+	ms.out[len(ms.out)-1].Late = true
+}
+
+// spend is add, for a move that uses up one of budget b, if any is left.
+func (ms *moves) spend(b int, l label, do func(m *Node) error) {
+	if ms.n.Left[b] > 0 {
+		ms.add(l, func(m *Node) error {
+			m.Left[b]--
+			return do(m)
+		})
+		ms.out[len(ms.out)-1].Late = true
+	}
+}
+
+// Successors enumerates every action enabled in n.
+func Successors(c *Config, n *Node) []Group {
+	ms := &moves{c: c, n: n}
+	ms.clients()
+	if len(n.Pending) < c.MaxPending {
+		ms.kernelTakes()
+	}
+	if len(n.Pending) > 0 { // the disk catches up, then the batches leave the process
+		ms.add(labelf("commit"), commit)
+	}
+	for s, w := range n.Slots {
+		if len(w.ToWorld) > 0 {
+			ms.providerTakes(s, w.ToWorld[0])
+		}
+	}
+	for p, w := range n.Parts {
+		if p := model.ParticipantID(p); w.Open && !n.slot(p).Hung {
+			ms.sessionActs(p, w)
+		}
+	}
+	for s, w := range n.Slots {
+		if !w.Alive {
+			continue
+		}
+		if !w.Hung {
+			ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs: it answers nothing", s, w.Gen), func(m *Node) error {
+				m.Slots[s].Hung = true
+				return nil
+			})
+		}
+		ms.spend(ProcDeaths, labelf("slot %d's process (gen %d) dies", s, w.Gen), func(m *Node) error {
+			m.exit(c, s)
+			return nil
+		})
+	}
+	restart := func(fault bool) func(m *Node) error {
+		return func(m *Node) error {
+			m.crash(c)
+			return m.step(c, model.Input{Kind: model.IRecovered}, fault)
+		}
+	}
+	ms.spend(Crashes, labelf("the daemon crashes and restarts"), restart(false))
+	if n.Left[Faults] > 0 {
+		ms.spend(Crashes, labelf("the daemon crashes and restarts, which fails its self-checks"), func(m *Node) error {
+			m.Left[Faults]--
+			return restart(true)(m)
+		})
+	}
+	if len(ms.out) == 0 && n.K.wake > 0 {
+		ms.steps(labelf("the clock reaches the time the kernel asked to be woken at"), model.Input{Kind: model.ITick, At: n.K.wake})
+	}
+	return ms.out
+}
+
+func (ms *moves) steps(l label, in model.Input) {
+	ms.add(l, func(m *Node) error { return m.step(ms.c, in, false) })
+}
+
+// clients act: the script's next command, a resend, what the person decides, and agents' calls.
+func (ms *moves) clients() {
+	c, n := ms.c, ms.n
+	send := func(m *Node, seq int) {
+		in := m.Script[seq-1]
+		in.Kind, in.Seq = model.ICommand, seq
+		push(&m.FromClient, in)
+	}
+	if n.Sent < len(n.Script) {
+		ms.add(labelf("client sends %v", &n.Script[n.Sent]), func(m *Node) error {
+			m.Sent++
+			send(m, m.Sent)
+			return nil
+		})
+	}
+	for seq := 1; seq <= n.Sent; seq++ {
+		ms.spend(Retries, labelf("client resends command %d", seq), func(m *Node) error {
+			send(m, seq)
+			return nil
+		})
+	}
+	// The person decides on what the client shows: the committed state. A client sends its
+	// commands in order, so another waits until the last one left.
+	decide := func(budget int, ins func() []*model.Input) {
+		if n.Sent < len(n.Script) || n.Left[budget] == 0 {
+			return
+		}
+		all := ins()
+		// By command, so that each is one group.
+		slices.SortStableFunc(all, func(a, b *model.Input) int { return int(a.Cmd) - int(b.Cmd) })
+		for i, in := range all {
+			ms.join = i > 0 && all[i-1].Cmd == in.Cmd
+			ms.spend(budget, labelf("person decides: %v", in), func(m *Node) error {
+				if len(in.Settings) > 0 || in.Cmd == model.CUpdate {
+					m.NextValue++
+				}
+				push(&m.Script, *in)
+				m.Sent++
+				send(m, m.Sent)
+				return nil
+			})
+		}
+		ms.join = false
+	}
+	decide(Persons, func() []*model.Input { return answers(n) })
+	decide(Free, func() []*model.Input { return choices(c, n) })
+	decide(Configs, func() []*model.Input {
+		var ins []*model.Input
+		for p := range n.D.Parts {
+			for _, id := range settingIDs {
+				for _, v := range []string{"c", "r"} {
+					ins = append(ins, &model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p),
+						Settings: []model.Setting{{ID: id, Value: fmt.Sprintf("%s%d", v, n.NextValue+1)}}})
+				}
+			}
+		}
+		return ins
+	})
+	decide(Titles, func() []*model.Input {
+		var ins []*model.Input
+		for t, th := range n.D.Threads {
+			if th.Exists && !th.Deleted {
+				ins = append(ins, &model.Input{Cmd: model.CUpdate, Thread: model.ThreadID(t), Fields: model.FieldTitle, Text: fmt.Sprintf("n%d", n.NextValue+1)})
+			}
+		}
+		return ins
+	})
+	// Agents call spawn while their turn runs; a retry repeats the call's key.
+	for i, sc := range c.Spawns {
+		if int(sc.Caller) >= len(n.Parts) || n.Parts[sc.Caller].Turn == 0 { // a child not spawned yet, or no turn
+			continue
+		}
+		slot := n.K.Parts[sc.Caller].Slot
+		call := func(m *Node) error {
+			// The daemon gives every call a new thread ID, a retry too: the key is what makes it one.
+			push(&m.Slots[slot].FromMCP, model.Input{Kind: model.IAgent, Cmd: model.CSpawn, Part: sc.Caller,
+				Key: sc.Key, Thread: m.NextChild, Slot: slot, Gen: n.Slots[slot].Gen})
+			m.NextChild++
+			return nil
+		}
+		if n.SpawnLeft[i] > 0 {
+			ms.add(labelf("p%d's agent calls spawn %d", sc.Caller, sc.Key), func(m *Node) error {
+				m.SpawnLeft[i]--
+				return call(m)
+			})
+		} else {
+			ms.spend(Retries, labelf("p%d's agent repeats its call of spawn %d", sc.Caller, sc.Key), call)
+		}
+	}
+}
+
+// kernelTakes steps the kernel on what waits for it, from any source.
+func (ms *moves) kernelTakes() {
+	c, n := ms.c, ms.n
+	take := func(q func(m *Node) *[]model.Input) {
+		if len(*q(n)) == 0 {
+			return
+		}
+		in := (*q(n))[0]
+		if in.Delivery == newDelivery {
+			in.Delivery = model.DeliveryID(max(1, len(n.K.Deliveries)))
+		}
+		do := func(fault bool) func(m *Node) error {
+			return func(m *Node) error {
+				pop(q(m))
+				return m.step(c, in, fault)
+			}
+		}
+		ms.add(labelf("kernel takes %v", &in), do(false))
+		// Any input may be the first to tell of time gone by: the machine slept.
+		ms.spend(Ticks, labelf("the clock moves, and kernel takes %v", &in), func(m *Node) error {
+			late := pop(q(m))
+			late.Delivery, late.At = in.Delivery, m.K.Now+max(c.IdleAfter, c.ContinueWithin)
+			return m.step(c, late, false)
+		})
+		ms.spend(Faults, labelf("kernel takes %v, which fails its self-checks", &in), do(true))
+	}
+	for s := range n.Slots {
+		take(func(m *Node) *[]model.Input { return &m.Slots[s].FromMCP })
+		take(func(m *Node) *[]model.Input { return &m.Slots[s].ToKernel })
+		take(func(m *Node) *[]model.Input { return &m.Slots[s].FromSup })
+	}
+	take(func(m *Node) *[]model.Input { return &m.FromClient })
+	step := func(in model.Input) func(m *Node) error {
+		return func(m *Node) error { return m.step(c, in, false) }
+	}
+	ms.spend(Ticks, labelf("the clock ticks"), step(model.Input{Kind: model.ITick, At: n.K.Now + 1}))
+	ms.spend(Pressures, labelf("the OS reports memory pressure"), step(model.Input{Kind: model.IPressure}))
+	for t, th := range n.D.Threads {
+		if th.Exists {
+			ms.spend(Views, labelf("a client shows t%d: %v", t, !th.Open),
+				step(model.Input{Kind: model.IView, Thread: model.ThreadID(t), Open: !th.Open}))
+		}
+	}
+}
+
+// providerTakes hands e, the next effect of slot s, to its provider, which does what it says,
+// refuses it, or takes a Prompt and dies.
+func (ms *moves) providerTakes(s int, e model.Effect) {
+	c, n := ms.c, ms.n
+	ms.add(labelf("provider handles %v", &e), func(m *Node) error {
+		pop(&m.Slots[s].ToWorld)
+		worldHandle(c, m, e)
+		return nil
+	})
+	if canRefuse(n, e) {
+		ms.spend(Fails, labelf("provider refuses %v", &e), func(m *Node) error {
+			pop(&m.Slots[s].ToWorld)
+			worldRefuses(m, e)
+			return nil
+		})
+	}
+	if e.Kind == model.EPrompt && promptTakeable(n, e) {
+		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), func(m *Node) error {
+			pop(&m.Slots[s].ToWorld)
+			takePrompt(c, m, e)
+			m.exit(c, s)
+			return nil
+		})
+	}
+}
+
+// sessionActs is what p's open session w does by itself.
+func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
+	if w.Task != 0 && !w.Serves {
+		ms.ends(labelf("p%d's background task ends", p), func(m *Node) error {
+			m.endTask(p)
+			return nil
+		})
+	}
+	// The agent changes one of its own settings, as Claude Code leaving plan mode does.
+	for _, id := range settingIDs {
+		ms.spend(Configs, labelf("p%d's agent sets its %s", p, id), func(m *Node) error {
+			m.NextValue++
+			st := model.Setting{ID: id, Value: fmt.Sprintf("a%d", m.NextValue)}
+			m.Parts[p].Settings = setSetting(w.Settings, st)
+			m.emit(p, model.Input{Ev: model.EvConfig, Settings: []model.Setting{st}})
+			return nil
+		})
+	}
+	ms.spend(Titles, labelf("p%d's agent names its session", p), func(m *Node) error {
+		m.NextValue++
+		m.Parts[p].Rec.Title = fmt.Sprintf("a%d", m.NextValue)
+		m.emit(p, model.Input{Ev: model.EvTitle, Text: m.Parts[p].Rec.Title})
+		return nil
+	})
+	if w.Item != 0 {
+		// It may outlive its turn, as a command Codex runs on does.
+		ms.spend(Items, labelf("p%d's item %d streams its text", p, w.Item), func(m *Node) error {
+			m.emit(p, model.Input{Ev: model.EvAppend, Item: w.Item, Text: "x"})
+			return nil
+		})
+		ms.ends(labelf("p%d's item %d ends", p, w.Item), func(m *Node) error {
+			m.Parts[p].Item = 0
+			m.emit(p, model.Input{Ev: model.EvItem, Item: w.Item, Turn: w.ItemTurn, Status: model.ItemDone})
+			return nil
+		})
+	}
+	if w.Req == 0 {
+		ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
+			m.NextReq++
+			m.Parts[p].Req, m.Parts[p].ReqTurn = m.NextReq, w.Turn
+			m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
+			return nil
+		})
+	} else {
+		ms.spend(Requests, labelf("p%d's agent withdraws its request", p), func(m *Node) error {
+			m.Parts[p].Req = 0
+			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: w.Req})
+			if w.Interrupted {
+				m.endTurn(p)
+			}
+			return nil
+		})
+	}
+	if w.Turn == 0 {
+		ms.spend(SelfTurns, labelf("p%d's provider starts a turn by itself", p), func(m *Node) error {
+			m.NextTurn++
+			m.Parts[p].Turn = m.NextTurn
+			m.Parts[p].Rec = recW{Turn: m.NextTurn, Self: true, Title: w.Rec.Title}
+			*at(&m.Had, m.NextTurn) = int8(len(w.Ctx))
+			m.emit(p, model.Input{Ev: model.EvTurnStarted, Turn: m.NextTurn})
+			return nil
+		})
+		if !w.Stale {
+			// It finishes, and maiD learns of it only when it next sends (the adapter's stale
+			// check) or opens the session.
+			ms.spend(Outside, labelf("a turn runs on p%d's session outside maiD", p), func(m *Node) error {
+				m.NextTurn++
+				m.Parts[p].Stale = true
+				m.Parts[p].Rec = recW{Turn: m.NextTurn, Done: true, Title: w.Rec.Title}
+				return nil
+			})
+		}
+		return
+	}
+	if w.Task == 0 && !ms.c.NoHistory { // ACP reports none
+		for _, serves := range []bool{false, true} {
+			ms.join = serves
+			ms.spend(Tasks, labelf("turn %d starts a background task, which ends only when stopped: %v", w.Turn, serves), func(m *Node) error {
+				m.NextItem++
+				m.Parts[p].Task, m.Parts[p].Serves = m.NextItem, serves
+				m.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: m.NextItem, Turn: w.Turn})
+				return nil
+			})
+		}
+		ms.join = false
+	}
+	if w.Item == 0 {
+		ms.spend(Items, labelf("turn %d starts an item", w.Turn), func(m *Node) error {
+			m.NextItem++
+			m.Parts[p].Item, m.Parts[p].ItemTurn = m.NextItem, w.Turn
+			m.emit(p, model.Input{Ev: model.EvItem, Item: m.NextItem, Turn: w.Turn})
+			return nil
+		})
+	}
+	if !w.Hung {
+		if !w.asks() && ms.c.NaturalEnd {
+			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
+				m.endTurn(p)
+				return nil
+			})
+		}
+		ms.spend(Hangs, labelf("turn %d hangs: it ignores interrupt", w.Turn), func(m *Node) error {
+			m.Parts[p].Hung = true
+			return nil
+		})
+	}
+}
+
+// stepped is what the kernel does with one input in one state, whatever its world: worlds
+// that differ meet the same step again and again, so each is computed and checked once.
+type stepped struct {
+	k   *kstate
+	b   model.Batch
+	err error
+}
+
+type stepKey struct {
+	k, in uint64
+	fault bool
+}
+
+const maxSteps = 1 << 9 // remembered per run: a depth-first search meets the same steps close together
+
+// step gives the kernel in, failing its first self-check if fault, and holds the result
+// against the person's record.
+func (n *Node) step(c *Config, in model.Input, fault bool) error {
+	if len(n.Segs) > 0 && !fault {
+		last := &n.Segs[len(n.Segs)-1]
+		push(&last.Inputs, in)
+	}
+	old := n.K
+	r, key := stepped{}, stepKey{old.key, inputKey(in), fault}
+	ok := false
+	if c.steps != nil {
+		r, ok = c.steps[key]
+	}
+	if !ok {
+		r.k, r.b, r.err = kernelStep(old, in, fault)
+		if c.steps != nil {
+			if len(c.steps) >= maxSteps {
+				clear(c.steps)
+			}
+			c.steps[key] = r
+		}
+	}
+	if errors.Is(r.err, errStops) {
+		n.crash(c)
+		return n.step(c, model.Input{Kind: model.IRecovered}, false)
+	}
+	if r.err != nil {
+		return r.err
+	}
+	if n.Live != nil {
+		// Where the checker copies the state for each step, the daemon keeps one, with what it
+		// caches from step to step.
+		var b model.Batch
+		if fault {
+			b, _ = failing(n.Live, in)
+		} else {
+			b = n.Live.Step(in)
+		}
+		if b.Wake != r.b.Wake || !sameStep(n.Live, b, &r.k.State, r.b) {
+			return fmt.Errorf("a state that took every step before this one steps unlike a copy of it")
+		}
+		if err := n.Live.Invariants(); err != nil {
+			return fmt.Errorf("in a state that took every step: %v", err)
+		}
+	}
+	if c.Saw != nil {
+		c.Saw(in, r.b)
+	}
+	n.K = r.k
+	n.PK = n.PK.clone()
+	n.PK.fit(&n.K.State)
+	n.fit()
+	if err := n.note(c, old, in, fault, r.b); err != nil {
+		return err
+	}
+	push(&n.Pending, r.b)
+	if c.ActBeforeCommit {
+		n.release(r.b)
+		n.Pending[len(n.Pending)-1] = model.Batch{Replies: r.b.Replies}
+	}
+	return nil
+}
+
+var (
+	errFault = errors.New("a fault the checker made")
+	errStops = errors.New("a failed step touched no thread to freeze, so the daemon stops")
+)
+
+// failing steps s on in, whose first self-check fails.
+func failing(s *k.State, in model.Input) (model.Batch, error) {
+	failed := false
+	return s.Contained(in, func(s *k.State, b model.Batch) error {
+		if !failed {
+			failed = true
+			return errFault
+		}
+		return s.Asserts(b)
+	})
+}
+
+// nothing is an input's kind that no input has: a step that only runs the rules.
+const nothing model.IKind = 254
+
+// kernelStep steps a copy of old and runs every check that needs only the kernel: its own
+// asserts, reconciling the dirty set against reconciling everything, undoing the step, and the
+// changes it reports against the rows that changed.
+func kernelStep(old *kstate, in model.Input, fault bool) (out *kstate, b model.Batch, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("kernel panic: %v", r)
+		}
+	}()
+	s := old.Clone()
+	if fault {
+		b, err = failing(&s, in)
+		if len(b.Changes) == 0 { // it touched no thread to freeze, so the daemon stops
+			return nil, b, errStops
+		}
+		if !errors.Is(err, errFault) {
+			return nil, b, err
+		}
+	} else {
+		full := old.Clone()
+		fb := full.StepAll(in)
+		b = s.Step(in)
+		if !sameStep(&s, b, &full, fb) {
+			return nil, b, fmt.Errorf("reconciling the dirty set differs from reconciling everything")
+		}
+		if fb = full.StepAll(model.Input{Kind: nothing}); len(fb.Changes)+len(fb.Effects) > 0 {
+			return nil, b, fmt.Errorf("the rules weren't done: run again, they change %v and send %v", fb.Changes, fb.Effects)
+		}
+		u := s.Undone()
+		if !sameState(&u, &old.State) {
+			return nil, b, fmt.Errorf("undoing the step doesn't restore the state before it")
+		}
+		if err := checkChanges(&old.State, &s, in, b); err != nil {
+			return nil, b, err
+		}
+		if err := s.Asserts(b); err != nil {
+			return nil, b, err
+		}
+	}
+	if err := s.Invariants(); err != nil {
+		return nil, b, fmt.Errorf("the step's self-checks, over what it touched, missed: %v", err)
+	}
+	return newState(s.Clone(), b.Wake), b, nil
+}
+
+// commit lets the disk catch up with the kernel, then releases what waited for it.
+func commit(m *Node) error {
+	m.D, m.PD = m.K, m.PK
+	if len(m.Segs) > 0 {
+		m.Journaled = len(m.Segs[len(m.Segs)-1].Inputs)
+	}
+	for s, p := range m.D.Procs {
+		m.Slots[s].Forced = max(m.Slots[s].Forced, p.KillGen)
+	}
+	for d, dl := range m.D.Deliveries {
+		m.Deliveries[d].Resends = max(m.Deliveries[d].Resends, int8(dl.Resends))
+	}
+	for _, b := range m.Pending {
+		m.release(b)
+		for _, r := range b.Replies {
+			if r.Result == model.ROK && !r.Replay {
+				a := at(&m.Acked, r.Seq)
+				if *a++; *a > 1 {
+					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
+				}
+			}
+		}
+	}
+	m.Pending = nil
+	return nil
+}
+
+func (n *Node) release(b model.Batch) {
+	for _, e := range b.Effects {
+		push(&n.Slots[e.Slot].ToWorld, e)
+	}
+}
+
+// crash ends the daemon: memory and everything not yet committed are gone; children die with
+// it (supervisor containment); the client reconnects and learns lastSeq.
+func (n *Node) crash(c *Config) {
+	for s := range n.Slots {
+		n.die(c, s)
+		w := &n.Slots[s]
+		w.ToWorld, w.ToKernel, w.FromSup, w.FromMCP = nil, nil, nil, nil
+	}
+	n.K, n.PK, n.Pending, n.FromClient = n.D, n.PD, nil, nil
+	if n.Live != nil {
+		s := n.D.Clone()
+		n.Live = &s
+	}
+	n.Slots, n.Parts = n.Slots[:len(n.D.Procs)], n.Parts[:len(n.D.Parts)]
+	n.Sent = n.D.Clients[0].LastSeq
+	if len(n.Segs) > 0 {
+		// The daemon journals what it commits: the inputs since are lost with it.
+		last := &n.Segs[len(n.Segs)-1]
+		last.Inputs = last.Inputs[:n.Journaled:n.Journaled]
+		push(&n.Segs, Seg{Snapshot: n.D.Clone()})
+		n.Journaled = 0
+	}
+}
+
+// emit sends the kernel an event of p's session.
+func (n *Node) emit(p model.ParticipantID, in model.Input) {
+	slot := n.K.Parts[p].Slot
+	in.Kind, in.Part, in.Slot, in.Gen = model.IEvent, p, slot, n.Slots[slot].Gen
+	push(&n.Slots[slot].ToKernel, in)
+}
+
+// die ends slot's process and every session on it.
+func (n *Node) die(c *Config, slot int) {
+	n.Slots[slot].Alive, n.Slots[slot].Hung = false, false
+	for p := range n.Parts {
+		if n.K.Parts[p].Slot == slot {
+			w := &n.Parts[p]
+			w.sessW = sessW{Lost: c.NoResume && (w.Open || w.Lost), Fresh: w.Fresh}
+		}
+	}
+}
+
+// exit is die, and the supervisor's word of it.
+func (n *Node) exit(c *Config, slot int) {
+	n.die(c, slot)
+	push(&n.Slots[slot].FromSup, model.Input{Kind: model.IProcExited, Slot: slot, Gen: n.Slots[slot].Gen})
+}
+
+// endTurn ends p's running turn in the world, by its own end or an interrupt, and records it.
+func (n *Node) endTurn(p model.ParticipantID) {
+	w := &n.Parts[p]
+	if w.Rec.Turn == w.Turn {
+		w.Rec.Done = true
+	}
+	n.emit(p, model.Input{Ev: model.EvTurnEnded, Turn: w.Turn})
+	if w.asks() {
+		w.Req = 0
+	}
+	w.Turn, w.ByAgent, w.Interrupted = 0, false, false
+}
+
+func (n *Node) endTask(p model.ParticipantID) {
+	n.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: n.Parts[p].Task, Status: model.ItemDone})
+	n.Parts[p].Task = 0
+}
+
+func promptTakeable(n *Node, e model.Effect) bool {
+	s, w := n.Slots[e.Slot], n.Parts[e.Part]
+	if !s.Alive || s.Hung || s.Gen != e.Gen || !w.Open {
+		return false
+	}
+	if e.Steer {
+		return w.Turn == e.Turn
+	}
+	return w.Turn == 0 && !w.Stale
+}
+
+// takePrompt gives e's message to its agent, and returns the turn it starts or joins.
+func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
+	w := &n.Parts[e.Part]
+	n.Deliveries[e.Delivery].Taken++
+	// The state as committed with the Prompt; under ActBeforeCommit, the disk doesn't have it.
+	s, hops := &n.D.State, 0
+	if c.ActBeforeCommit {
+		s = &n.K.State
+	} else {
+		hops = n.PD.Deliveries[e.Delivery].Hops
+	}
+	for i, id := range s.Threads[e.Thread].Log[e.Lo:e.Hi] {
+		if findTurn(s, id).Part != e.Part || e.Lo+i < e.Own {
+			push(&w.Ctx, id)
+		}
+	}
+	if e.Steer {
+		*at(&n.Had, e.Turn) = int8(len(w.Ctx))
+		return e.Turn
+	}
+	n.NextTurn++
+	*at(&n.Had, n.NextTurn) = int8(len(w.Ctx))
+	w.Rec = recW{Turn: n.NextTurn, Delivery: e.Delivery, Title: w.Rec.Title}
+	kind := s.Deliveries[e.Delivery].Kind
+	if c.HopLimit > 0 && kind != model.DPerson && hops > c.HopLimit {
+		push(&n.Violations, fmt.Sprintf("t%d started a turn %d hops from a person, past the limit %d", e.Thread, hops, c.HopLimit))
+	}
+	w.ByAgent = kind == model.DBrief || kind == model.DReply
+	w.Turn = n.NextTurn
+	return w.Turn
+}
+
+func worldHandle(c *Config, n *Node, e model.Effect) {
+	s := &n.Slots[e.Slot]
+	switch e.Kind {
+	case model.EStart:
+		s.Gen, s.Alive, s.Hung = e.Gen, true, false
+		push(&s.FromSup, model.Input{Kind: model.IProcStarted, Slot: e.Slot, Gen: e.Gen, Caps: c.caps()})
+		return
+	case model.EKill, model.EStop:
+		if !s.Alive || s.Gen != e.Gen {
+			return
+		}
+		// Only a Force stop or a freeze ends a process, and only the generation it named, as
+		// committed before the kill left.
+		if e.Kind == model.EKill && n.D.Procs[e.Slot].KillGen != e.Gen {
+			push(&n.Violations, fmt.Sprintf("kill of slot %d gen %d, which no committed Force stop named", e.Slot, e.Gen))
+		}
+		n.exit(c, e.Slot)
+		return
+	}
+	perSession := n.K.Instances[n.K.Parts[e.Part].Instance].Scope == model.ScopeSession
+	if !s.Alive || s.Gen != e.Gen || s.Hung {
+		if e.Kind == model.EOpen && perSession && s.Released == e.Gen {
+			push(&n.Violations, fmt.Sprintf("open sent to per-session slot %d gen %d after its release already ended it", e.Slot, e.Gen))
+		}
+		return // that process is gone (the kernel voids the effect when it learns so), or hung
+	}
+	w := &n.Parts[e.Part]
+	answer := func(in model.Input) {
+		in.Effect = e.ID
+		n.emit(e.Part, in)
+	}
+	switch e.Kind {
+	case model.EOpen:
+		if c.DiesOnOpen {
+			n.exit(c, e.Slot)
+			return
+		}
+		if w.Fresh || w.Lost {
+			w.Ctx = nil
+		}
+		if w.Lost {
+			w.LostAt = len(n.D.Threads[e.Thread].Log)
+			w.Rec.Title = ""
+		}
+		w.sessW = sessW{Open: true}
+		if o := e.Origin; o.Kind == model.OriginFork {
+			// The forked session holds what its source's did through turn At: the source's own
+			// turns and the turns handed to it.
+			w.Ctx, w.Rec.Title = nil, n.Parts[o.From].Rec.Title
+			for _, id := range n.D.Threads[e.Thread].Log {
+				if findTurn(&n.D.State, id).Part == o.From || slices.Contains(n.had(o), id) {
+					push(&w.Ctx, id)
+				}
+			}
+		}
+		for _, st := range e.Settings {
+			if strings.HasPrefix(st.Value, "r") {
+				st.Value = defaultSetting
+			}
+			w.Settings = setSetting(w.Settings, st)
+		}
+		answer(model.Input{Ev: model.EvOpened, Settings: w.Settings})
+		if w.Rec.Title != "" {
+			n.emit(e.Part, model.Input{Ev: model.EvTitle, Text: w.Rec.Title})
+		}
+	case model.ETitle:
+		w.Rec.Title = e.Text
+		answer(model.Input{Ev: model.EvDone})
+	case model.EConfigure:
+		// A refusal changes nothing, as Codex refuses a settings update whole.
+		result := model.EvDone
+		if slices.ContainsFunc(e.Settings, func(st model.Setting) bool { return strings.HasPrefix(st.Value, "r") }) {
+			result = model.EvFailed
+		} else {
+			for _, st := range e.Settings {
+				w.Settings = setSetting(w.Settings, st)
+			}
+		}
+		var has []model.Setting
+		for _, st := range e.Settings {
+			if v, ok := setting(w.Settings, st.ID); ok {
+				has = append(has, model.Setting{ID: st.ID, Value: v})
+			}
+		}
+		answer(model.Input{Ev: result, Settings: has})
+	case model.EPrompt:
+		if !promptTakeable(n, e) {
+			// A steer whose turn has ended, or a session that ran turns outside maiD: the
+			// adapter compares the session file with what maiD recorded, before sending.
+			answer(model.Input{Ev: model.EvRejected, Stale: !e.Steer && w.Open && w.Turn == 0 && w.Stale})
+			return
+		}
+		answer(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: takePrompt(c, n, e)})
+	case model.EInterrupt:
+		// An agent waiting on an answer can't end its turn: ACP requires the client to answer
+		// open permission requests with cancelled.
+		switch {
+		case w.Turn != e.Turn || w.Hung:
+		case w.asks():
+			w.Interrupted = true
+		default:
+			n.endTurn(e.Part)
+		}
+		answer(model.Input{Ev: model.EvDone})
+	case model.ERespond:
+		if w.Req != e.Request {
+			answer(model.Input{Ev: model.EvFailed})
+			return
+		}
+		n.Responds[e.Request]++
+		w.Req = 0
+		answer(model.Input{Ev: model.EvDone})
+		if w.Interrupted {
+			n.endTurn(e.Part)
+		}
+	case model.EStopTask:
+		if w.Task == e.Item {
+			n.endTask(e.Part)
+		}
+		answer(model.Input{Ev: model.EvDone})
+	case model.ERelease:
+		// A session with work keeps it: Codex unloads only an idle thread, and Claude Code at
+		// stdin EOF finishes its work first. The kernel learns it by the failure. A person who ends
+		// the session ends its task with it.
+		if w.Turn != 0 || w.Task != 0 && e.Why != model.WhyPerson {
+			answer(model.Input{Ev: model.EvFailed})
+			return
+		}
+		w.sessW = sessW{Lost: c.NoResume}
+		answer(model.Input{Ev: model.EvDone})
+		if perSession { // Claude Code exits once its session ends
+			s.Released = e.Gen
+			n.exit(c, e.Slot)
+		}
+	case model.EProbe:
+		in := model.Input{Ev: model.EvProbed, Probe: model.ProbeNotTaken, Finished: w.Rec.Turn == 0 || w.Rec.Done}
+		if e.Delivery != 0 {
+			d := &n.Deliveries[e.Delivery]
+			if d.Probes++; d.Taken > 0 {
+				in.Probe = model.ProbeTaken
+			}
+		}
+		answer(in)
+	}
+}
+
+// canRefuse reports whether e's provider can turn it down: a process that never starts (the
+// agent isn't installed), or anything a session is asked but to change its settings, where the
+// values that start with "r" are refused.
+func canRefuse(n *Node, e model.Effect) bool {
+	s := &n.Slots[e.Slot]
+	return e.Kind == model.EStart || e.Part != model.NoPart && s.Alive && s.Gen == e.Gen && !s.Hung && e.Kind != model.EConfigure
+}
+
+func worldRefuses(n *Node, e model.Effect) {
+	if e.Kind == model.EStart {
+		push(&n.Slots[e.Slot].FromSup, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
+		return
+	}
+	w, ev := &n.Parts[e.Part], model.EvFailed
+	switch e.Kind {
+	case model.EOpen:
+		w.Fresh = w.Fresh || e.Origin.Kind == model.OriginFork
+	case model.EPrompt:
+		ev = model.EvRejected // too large a message, or a turn that takes no steer (Codex's review and compact turns)
+	case model.EInterrupt:
+		w.Hung = w.Turn == e.Turn // the turn goes on
+	case model.ERespond:
+		if w.Req == e.Request {
+			w.Req = 0 // the agent withdrew it
+		}
+	}
+	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
+	if e.Kind == model.ERespond && w.Interrupted && w.Req == 0 {
+		n.endTurn(e.Part)
+	}
+}
+
+// had is the others' turns o's source had been given when the turn forked at began.
+func (n *Node) had(o model.Origin) []model.TurnID { return n.Parts[o.From].Ctx[:n.Had[o.At]] }
+
+func findTurn(s *k.State, id model.TurnID) *model.Turn {
+	for i := range s.Turns {
+		if s.Turns[i].ID == id {
+			return &s.Turns[i]
+		}
+	}
+	return nil
+}
