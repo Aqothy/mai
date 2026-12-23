@@ -1,0 +1,80 @@
+# Mutants nothing notices, and why that is right: one or more names, then the reason, indented.
+
+dirty.go freed: false for `s.MaxRunning == 0 || s.dirty.all`
+dirty.go freed: false for `s.MaxRunning == 0`
+dirty.go freed: false for `s.dirty.all`
+queue.go endTurn: true for `s.findTurn(id).ByAgent`
+dirty.go touch: false for `s.dirty.all`
+dirty.go touchProc: false for `s.dirty.all`
+dirty.go touchProc: true for `s.Parts[p].Slot == slot`
+dirty.go reconcile: true for `d.all`
+dirty.go reconcile: true for `(d.all || d.warm)`
+dirty.go reconcile: without `d.threads, d.procs = d.threads[:0], d.procs[:0]`
+dirty.go reconcile: without `d.warm = false`
+	Extra or repeated marks only make the dirty set larger, and TestScopes shows it already equals reconciling everything.
+
+dirty.go reconcile: without `d.cur = -1`
+dirty.go thread: `>=` for `t > d.cur`
+	A thread behind the cursor waits a round longer; the state the rules settle in is the same.
+
+dirty.go reconcile: false for `round > MaxRounds+len(s.Threads)`
+dirty.go reconcile: `>=` for `round > MaxRounds+len(s.Threads)`
+	A bound on the kernel's own bugs: no rule loops, so nothing reaches it.
+
+encode.go Encode: without `e.I(len(s.Items))`
+encode.go Encode: without `e.I(len(s.Asking))`
+encode.go Encode: without `e.I(int(i))`
+encode.go Encode: without `e.I(int(r))`
+encode.go encodeAll: without `e.I(len(rows))`
+	The encoding's framing: without a length or key, two states could in theory encode alike, which would hide a state from the checker rather than fail.
+
+index.go index: without `s.idx = x`
+index.go index: false for `s.idx != nil`
+index.go live: true for `!s.dirty.all`
+index.go live: false for `!s.dirty.all`
+index.go onSlot: true for `s.dirty.all || len(ps) <= 1`
+index.go onSlot: false for `len(ps) <= 1`
+index.go onSlot: `<` for `len(ps) <= 1`
+rules.go trimWarm: `<` for `count <= s.WarmMax`
+step.go step: true for `!content(in)`
+step.go step: without `s.idx.live = slices.DeleteFunc(s.idx.live, s.dormant)`
+step.go content: true for `in.Kind == model.IEvent`
+step.go cachedWake: true for `!x.wakeValid`
+step.go cachedWake: without `x.wakeValid = true`
+rules.go dispatch: false for `s.dirty.full == root`
+rules.go dispatch: without `s.dirty.full = root`
+undo.go changed: false for `len(l.ids) == 0 && l.n == len(rows)`
+undo.go itemChanges: false for `len(u.ids) == 0 && len(s.undo.ended) == 0`
+undo.go begin: without `clear(u.forgot)`
+undo.go changes: without `u.keys = keys`
+undo.go itemChanges: without `s.undo.keys = keys`
+undo.go itemChanges: true for `s.settledItem(it)`
+	The index, its caches and shortcuts save time: without them the same answer is computed again.
+
+index.go grow: `>=` for `n > 0`
+queue.go hold: `>=` for `h > th.Hold`
+step.go step: `>=` for `in.At > s.Now`
+step.go nextWake: `<=` for `due < wake`
+	The bound's own value gives the same result either way.
+
+rules.go lessUsed: `<=` for `ta.LastActive < tb.LastActive`
+	Two sessions used equally long ago: either may go first.
+
+commands.go setup: `<=` for `in.Instance < 0`
+	Instance 0 is always there, so adding it is refused either way.
+commands.go send: zero for `Kind: model.DPerson`
+	The constant is the zero value; it is named for the reader.
+
+step.go step: true for `s.Procs[slot].State != model.PDown`
+step.go step: true for `s.Threads[t].Open`
+step.go step: true for `s.Parts[p].Refused`
+	The guard saves writing a row that already says so, or going through a process nothing runs on.
+
+step.go stopWork: true for `s.Deliveries[h].State == model.DDispatching`
+	The mark is cleared when a message is sent, and means nothing before.
+
+step.go stopping: true for `h.State == model.DDispatching`
+	A message back in the queue may keep the mark until it is sent again. Only a call made outside any turn could meet it.
+
+undo.go item: true for `!slices.Contains(u.items.ids, int(i))`
+	No step writes an item twice today. If one does, its undo needs the first pre-image.

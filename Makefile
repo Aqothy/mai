@@ -18,7 +18,7 @@ FFF_HEADER_SHA256 := a74f5051edf60b4209aad2ded20e67bba85c72e0c1d3bc8e1ad0818e8e8
 FFF_DIR := build/fff/$(FFF_TAG)
 FFF_STAMP := $(FFF_DIR)/.$(FFF_TAG)
 
-.PHONY: client-gen-setup generate build run fff test fff-verify
+.PHONY: client-gen-setup generate build run fff test fff-verify check verify verify-long
 
 client-gen-setup: $(CLIENT_GEN_STAMP)
 
@@ -57,3 +57,28 @@ $(FFF_STAMP):
 # daemon would load it.
 fff-verify: fff
 	sh tools/fff-smoke/verify_staged.sh $(FFF_DIR)/lib
+
+# The checks (docs/v2/verification.md). `check` is for every edit, `verify` for a finished
+# change, `verify-long` for a milestone. Each result is kept until a file it read changes: Go
+# keeps its tests', and build/checked the rest. GOMAXPROCS bounds the cores they all use.
+export GOMAXPROCS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
+
+CHECKED := build/checked
+
+check: fff
+	golangci-lint run ./...
+	go test -short ./...
+
+verify: fff
+	golangci-lint run ./...
+	go test ./...
+	$(MAKE) $(CHECKED)/mutate
+
+verify-long: verify
+	go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
+	go test ./internal/core/... -run '^$$' -bench . -benchmem
+
+# Every small change to the kernel must be noticed by a check.
+$(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model -type f)
+	go run ./internal/core/kernel/mutate
+	@mkdir -p $(@D) && touch $@
