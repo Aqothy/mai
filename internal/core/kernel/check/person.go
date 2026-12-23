@@ -287,11 +287,15 @@ func (n *Node) sent(old *kstate, in model.Input) {
 	cut := tk.MustWait && !tk.Stop
 	d.Steer, d.Now, d.Top = true, cut, cut
 	works := slices.ContainsFunc(th.Parts, func(p model.ParticipantID) bool { return old.Parts[p].Running != 0 })
+	// theirs reports whether message x is a person's, or an agent's answer they sent themselves.
+	theirs := func(x model.DeliveryID) bool {
+		return old.Deliveries[x].Kind != model.DReply || n.PK.Deliveries[x].Steer
+	}
 	switch {
 	case cut:
-	case th.Sending != 0:
+	case th.Sending != 0 && theirs(th.Sending):
 		d.After = th.Sending
-	case !works && len(th.Queue) > 0 && (old.Deliveries[th.Queue[0]].Kind != model.DReply || n.PK.Deliveries[th.Queue[0]].Steer):
+	case !works && len(th.Queue) > 0 && theirs(th.Queue[0]):
 		d.After = th.Queue[0]
 	}
 	if d.After != 0 {
