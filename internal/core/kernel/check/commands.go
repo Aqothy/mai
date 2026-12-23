@@ -185,8 +185,7 @@ func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 		return message(s.Parts[in.Part].Thread, in.Part)
 	case model.CSendNow:
 		was, d := old.Deliveries[in.Delivery], s.Deliveries[in.Delivery]
-		again := was.State == model.DHeld && was.Held != model.HeldStopped
-		return d.Steer && next(in.Delivery) && goesOn(d.Thread) && (d.Resends > was.Resends) == again
+		return d.Steer && next(in.Delivery) && goesOn(d.Thread) && (d.Resends > was.Resends) == (was.State == model.DHeld)
 	case model.CCancel:
 		return s.Deliveries[in.Delivery].State == model.DCanceled
 	case model.CMove:

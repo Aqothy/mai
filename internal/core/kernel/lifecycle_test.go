@@ -351,6 +351,18 @@ func TestFrozenItems(t *testing.T) {
 	}
 }
 
+// The first message after a Stop goes first, also before a steer sent while the stopped turn ends.
+func TestFirstAfterStop(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	r.do(model.Input{Cmd: model.CStop})
+	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
+	r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})
+	if q := r.s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{2, 3}) {
+		t.Fatalf("queue %v", q)
+	}
+}
+
 // A provider may refuse to end even a deleted or archived thread's session. The next tick asks
 // again, as for any its person ended.
 func TestReleaseRefused(t *testing.T) {
@@ -679,8 +691,7 @@ func TestAnswerToClosing(t *testing.T) {
 	}
 }
 
-// A child's answer the stopped turn didn't take waits for the person's next message: a Stop holds
-// only instructions.
+// A child's answer the stopped turn didn't take waits for the person's next message.
 func TestStopKeepsAnswer(t *testing.T) {
 	caps := model.Caps{Steer: true}
 	r := newRig(t, 1)

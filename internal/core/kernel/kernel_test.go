@@ -700,10 +700,13 @@ func TestArchiveEndsWork(t *testing.T) {
 		r.ev(p, model.Input{Ev: model.EvDone, Effect: e.ID})
 		r.exits(p)
 	}
-	if d := r.s.Deliveries[9]; d.State != model.DHeld || r.s.Threads[1].Owes {
-		t.Fatalf("d9 is %+v, and t1 owes an answer: %v", d, r.s.Threads[1].Owes)
+	if r.s.Threads[1].Owes {
+		t.Fatal("t1 owes an answer")
 	}
 	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 99}), model.EStart)
+	if q := r.s.Threads[0].Queue; q[0] != 99 || !slices.Contains(q, 9) {
+		t.Fatalf("queue %v, want the new message before what waited", q)
+	}
 	if r.s.Threads[0].Archived || r.s.Threads[1].Archived {
 		t.Fatal("a message leaves the chat, or its subagent, archived")
 	}
@@ -720,7 +723,7 @@ func TestArchiveEndsWork(t *testing.T) {
 		t.Fatal("a message to a subagent brings back more, or less, than its chat")
 	}
 	r.do(archive)
-	if !r.s.stopped(1) || r.s.Deliveries[200].State != model.DHeld {
+	if !r.s.stopped(1) {
 		t.Fatal("the subagent works on in a chat that was archived again")
 	}
 

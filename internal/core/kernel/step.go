@@ -135,15 +135,12 @@ func (s *State) nextWake() int64 {
 	return wake
 }
 
-// stop applies a person's Stop to one thread: its work is ended, its queue waits, and the
-// messages queued in it as instructions (a person's, a brief) are held until the
-// person sends them now, as the Codex TUI puts queued messages back in its composer after an
-// interrupt (`codex-rs/tui/src/app/tests.rs`). Replies stay queued: they go with the person's
-// next message. Force stop also ends the processes the thread runs on, at once.
+// stop applies a person's Stop to one thread: its work is ended, and its queue waits for the
+// person's next message, which goes first (place), as in t3code and Zed. Force stop also ends
+// the processes the thread runs on, at once.
 func (s *State) stop(t model.ThreadID, force bool) {
-	th := s.thread(t)
 	if force {
-		for _, p := range th.Parts {
+		for _, p := range s.Threads[t].Parts {
 			// A shared process t has nothing on runs other threads' work, or starts for it.
 			slot := s.Parts[p].Slot
 			pr := s.Procs[slot]
@@ -156,16 +153,6 @@ func (s *State) stop(t model.ThreadID, force bool) {
 	s.hold(t, model.HoldStopped)
 	s.stopWork(t)
 	s.touch(t)
-	kept := th.Queue[:0:0]
-	for _, id := range th.Queue {
-		d := s.delivery(id)
-		if d.Kind == model.DReply || id == th.Sending {
-			kept = append(kept, id)
-			continue
-		}
-		d.State, d.Held = model.DHeld, model.HeldStopped
-	}
-	th.Queue = kept
 }
 
 // stopWork records a Stop on what it ends: each turn running in t, and the one a message on
@@ -308,9 +295,6 @@ func (s *State) event(in model.Input) {
 			pt.Stale = true // reopened before anything is sent, which imports what ran outside
 		}
 		switch {
-		case d.Stopping && d.Kind != model.DReply:
-			// The person's Stop holds it, like any message queued before it.
-			s.settle(pt.Thread, model.DHeld, model.HeldStopped)
 		case in.Stale, e.Steer, pt.Running != 0:
 			th.Sending, d.State = 0, model.DQueued // it goes once the session is reopened, or as the next turn
 			if e.Steer {

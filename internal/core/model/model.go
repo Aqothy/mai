@@ -46,7 +46,6 @@ type HeldWhy uint8
 
 const (
 	HeldNo         HeldWhy = iota
-	HeldStopped            // it was queued when the person pressed Stop
 	HeldNotArrived         // the agent refused it
 	HeldMaybe              // it was on its way in when the process ended
 )
@@ -66,7 +65,7 @@ type Delivery struct {
 	State  DState
 	Held   HeldWhy
 	// Steer: its person wants it next. It joins the running turn where the agent can steer, as an
-	// answer does, and otherwise goes before the messages that aren't.
+	// answer does, and otherwise waits ahead of the messages that aren't.
 	Steer bool
 	// Stopping: a Stop came while it was on its way in, so it applies to the turn it starts.
 	Stopping bool

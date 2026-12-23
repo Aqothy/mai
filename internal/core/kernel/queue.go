@@ -30,16 +30,17 @@ func (s *State) proceed(t model.ThreadID) {
 	}
 }
 
-// place returns where in t's queue a person's new message goes. A steer goes behind their earlier
-// steers and what is on its way in or about to start a turn, or first of all if it takes up work
-// that was cut; any other message goes behind all of theirs. An agent's answer goes last: a person
-// who changes course isn't kept waiting by it.
+// place returns where in t's queue a person's new message goes. The first after a Stop or a cut
+// goes before everything. Otherwise a steer goes behind their earlier steers and what is on its way
+// in or about to start a turn, and any other message behind all of theirs. An agent's answer goes
+// last: a person who changes course isn't kept waiting by it.
 func (s *State) place(t model.ThreadID, steer bool) int {
 	th := &s.Threads[t]
-	if steer && th.Hold == model.HoldCut {
+	if th.Hold >= model.HoldCut {
 		return 0
 	}
-	i, idle := len(th.Queue), s.running(t) == 0
+	r := s.running(t)
+	i, idle := len(th.Queue), r == 0 || s.findTurn(r).Stopping
 	for ; i > 0; i-- {
 		d := s.Deliveries[th.Queue[i-1]]
 		if (d.Kind != model.DReply || d.Steer) && (!steer || d.Steer || d.State == model.DDispatching || idle && i == 1) {

@@ -105,9 +105,7 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		d := s.delivery(in.Delivery)
 		switch d.State {
 		case model.DHeld:
-			if d.Held != model.HeldStopped {
-				d.Resends++ // it may have been taken before: the person chose to send it again
-			}
+			d.Resends++ // it may have been taken before: the person chose to send it again
 			d.State, d.Held = model.DQueued, model.HeldNo
 		case model.DQueued:
 			s.unqueue(t, in.Delivery)
