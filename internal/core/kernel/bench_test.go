@@ -170,7 +170,7 @@ func BenchmarkTreeSend(b *testing.B) {
 func BenchmarkFanOut(b *testing.B) {
 	for range b.N {
 		s := New(1, 0, 1, true)
-		s.IdleAfter, s.WarmMax = 60, 8
+		s.IdleAfter, s.WarmMax, s.MaxRunning = 60, 8, 100
 		w := &provider{tb: b, s: &s, keep: true}
 		w.send(0)
 		for child := model.ThreadID(1); child <= 100; child++ {

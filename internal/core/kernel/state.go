@@ -30,7 +30,8 @@ type State struct {
 	IdleAfter  int64 // release an unwatched idle session after this many ticks/ms
 	WarmMax    int   // quiet sessions no client shows kept open at most; 0 = no bound
 	// What an agent may spawn, 0 = no limit: how many levels below its tree's root, and while how
-	// many agents in the tree still owe an answer.
+	// many agents in the tree still owe an answer. New's are Claude Code's
+	// (https://code.claude.com/docs/en/sub-agents).
 	MaxDepth, MaxRunning int
 	Now                  int64     // wall-clock ms (or ticks in the checker)
 	Rev                  model.Rev // the last revision assigned
@@ -48,6 +49,8 @@ func New(threads, deliveries, clients int, shared bool) State {
 		Deliveries: make([]model.Delivery, deliveries+1),
 		Items:      map[model.ItemID]*model.Item{},
 		Clients:    make([]model.Client, clients),
+		MaxDepth:   3,
+		MaxRunning: 64,
 	}
 	scope := model.ScopeSession
 	if shared {

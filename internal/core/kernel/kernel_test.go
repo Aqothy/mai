@@ -672,6 +672,9 @@ func TestSlots(t *testing.T) {
 // room again.
 func TestSpawnLimit(t *testing.T) {
 	r := newRig(t, 1)
+	if r.s.MaxDepth != 3 || r.s.MaxRunning != 64 {
+		t.Fatalf("limits %d and %d", r.s.MaxDepth, r.s.MaxRunning)
+	}
 	r.s.MaxRunning = 1
 	r.run(0, 1, resumable)
 	calls := func(child model.ThreadID) bool {
