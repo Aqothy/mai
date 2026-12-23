@@ -107,7 +107,7 @@ func Swarm(pick func(n int) int) Config {
 	if pick(2) == 0 {
 		c.WarmMax, c.MaxRunning = pick(3), pick(3)
 	}
-	c.Mixed = pick(2) == 0
+	c.Mixed, c.Gaps = pick(2) == 0, pick(2) == 0
 	c.IdleAfter = int64(1 + pick(2))
 	if pick(2) == 0 {
 		c.Spawns = [][]SpawnCall{{{0, 1}, {0, 2}, {1, 3}}, {{0, 1}, {1, 2}, {1, 3}}}[pick(2)]

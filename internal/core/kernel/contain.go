@@ -33,7 +33,7 @@ func (s *State) Contained(in model.Input, check func(s *State, b model.Batch) er
 		n := len(freeze)
 		for _, t := range changed {
 			// A thread the step made is gone with it.
-			if t := model.ThreadID(t); int(t) < len(s.Threads) && !slices.Contains(freeze, t) {
+			if t := model.ThreadID(t); inRange(s.Threads, t) && s.Threads[t].Exists && !slices.Contains(freeze, t) {
 				freeze = append(freeze, t)
 			}
 		}
@@ -69,6 +69,11 @@ func (s *State) freeze(t model.ThreadID) {
 	s.stopWork(t)
 	for _, p := range s.Threads[t].Parts {
 		s.undo.ended = append(s.undo.ended, p)
+		for _, i := range s.index().items[p] {
+			if it := s.Items[i]; it.Status == model.ItemRunning && !runningTask(it) {
+				s.item(i).Status = model.ItemFailed // its end won't be taken
+			}
+		}
 		if s.perSession(p) {
 			s.kill(s.Parts[p].Slot)
 		}

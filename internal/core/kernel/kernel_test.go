@@ -1010,3 +1010,21 @@ func setNonZero(v reflect.Value) {
 		panic("unhandled kind " + v.Kind().String())
 	}
 }
+
+// A chat that is undone as it is made leaves nothing behind, also under an ID that was left out.
+func TestContainedGap(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Project: model.NoProject})
+	in := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CCreate, Thread: 1, Project: model.NoProject}
+	var seeded error
+	_, err := r.s.Contained(in, func(*State, model.Batch) error {
+		if seeded != nil {
+			return nil
+		}
+		seeded = errors.New("seeded")
+		return seeded
+	})
+	if th := r.s.Threads[1]; err != seeded || th.Exists || th.Hold != model.HoldNone {
+		t.Fatalf("error %v, and t1 is left as %+v", err, th)
+	}
+}

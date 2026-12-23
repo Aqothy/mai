@@ -129,7 +129,12 @@ func choices(c *Config, n *Node) []*model.Input {
 	inst := c.instance(len(s.Parts))
 	value := func(prefix string) string { return fmt.Sprintf("%s%d", prefix, n.NextValue+1) }
 	newThread := model.ThreadID(len(s.Threads))
-	room := len(s.Threads) < c.Threads+2
+	if gap := slices.IndexFunc(s.Threads, func(th model.Thread) bool { return !th.Exists }); gap >= 0 {
+		newThread = model.ThreadID(gap)
+	} else if c.Gaps {
+		newThread++
+	}
+	room := int(newThread) < c.Threads+2
 	for t, th := range s.Threads {
 		t := model.ThreadID(t)
 		if !th.Exists || th.Deleted {

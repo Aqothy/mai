@@ -116,9 +116,7 @@ func (s *State) issue(b *model.Batch, e model.Effect) {
 	e.ID = s.NextEffect
 	s.Inflight = append(s.Inflight, e)
 	b.Effects = append(b.Effects, e)
-	if e.Thread != model.NoThread {
-		s.noteChanged(e.Thread)
-	}
+	s.noteChanged(e.Thread)
 }
 
 func (s *State) hasInflight(match func(model.Effect) bool) bool {
@@ -179,19 +177,13 @@ func (s *State) endTurn(p model.ParticipantID) {
 
 // settledItem reports whether nothing more comes for it: it ended, and its turn did. A command
 // may outlive its turn (Codex reports its end late: `codex-rs/core/src/unified_exec/async_watcher.rs`).
-// A frozen thread takes nothing for its items but the end of a background task: its rebuild
-// imports them.
+// A frozen thread takes nothing for its items but the end of a background task.
 func (s *State) settledItem(it *model.Item) bool {
-	switch {
-	case runningTask(it):
-		return false
-	case s.Threads[it.Thread].Hold == model.HoldFrozen:
-		return true
-	case it.Status == model.ItemRunning:
+	if it.Status == model.ItemRunning {
 		return false
 	}
 	tu := s.findTurn(it.Turn)
-	return tu == nil || !tu.Running
+	return tu == nil || !tu.Running || s.Threads[it.Thread].Hold == model.HoldFrozen
 }
 
 // forget drops p's settled items from memory.

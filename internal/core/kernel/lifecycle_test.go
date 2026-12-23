@@ -339,14 +339,29 @@ func TestCantTake(t *testing.T) {
 	refused(r, model.Input{Cmd: model.CItemStop, Item: 1}, model.RFrozen)
 }
 
-// A frozen thread's items leave memory, but for a background task, whose end is still to come.
+// A freeze ends what the thread's items run, and they leave memory, so what comes after a rebuild
+// can't be joined to text with a gap. A background task's end is still to come.
 func TestFrozenItems(t *testing.T) {
 	r := newRig(t, 1)
 	r.run(0, 1, resumable)
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1, ItemKind: model.ItemTask})
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 2, Turn: 1})
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 3, Turn: 1, Status: model.ItemDone})
+	b, _ := r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
+	var items []model.Item
+	for _, c := range b.Changes {
+		if c.Item != nil {
+			items = append(items, *c.Item)
+		}
+	}
+	if len(items) != 1 || items[0].Status != model.ItemFailed || len(r.s.Items) != 1 || r.s.Items[1].Status != model.ItemRunning {
+		t.Fatalf("changed items %+v", items)
+	}
+	r = newRig(t, 1) // one that ended leaves too
+	r.run(0, 1, resumable)
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1, Status: model.ItemDone})
 	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	if r.s.Items[1] == nil || r.s.Items[2] != nil {
+	if len(r.s.Items) != 0 {
 		t.Fatalf("items %v", r.s.Items)
 	}
 }

@@ -61,6 +61,7 @@ type Config struct {
 	Mixed    bool // an instance 1 hosts them the other way, and new agents run on either
 	Steer    bool // the agent takes a message into its running turn
 	Fork     bool // the provider forks a session through a turn
+	Gaps     bool // the person's first new thread leaves an ID out, which the next one takes
 	NoResume bool // the provider can't reopen a session (ACP without session/load or session/resume), and has no background tasks
 
 	// The kernel's bounds, as in its State.

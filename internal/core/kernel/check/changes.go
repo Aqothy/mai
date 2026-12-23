@@ -123,7 +123,7 @@ func sameChange(a, b model.Change) bool {
 
 // diffItems expects a put for each item that is new or whose fields changed, and an append
 // from its old length for each whose text grew. One that ended after its turn, or with its
-// session, left memory with a put; one that ended before, or whose thread froze, without.
+// session or a freeze, left memory with a put; one that ended before, without.
 func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 	ids := slices.AppendSeq(slices.Collect(maps.Keys(before.Items)), maps.Keys(after.Items))
 	upsert := false
@@ -149,7 +149,7 @@ func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 				it = model.Item{Exists: true, Thread: after.Parts[in.Part].Thread, Part: in.Part, Turn: in.Turn, Kind: in.ItemKind}
 			}
 			it.Status, it.Fields = in.Status, in.Text
-		case pre.Status == model.ItemRunning && after.Parts[pre.Part].Session != model.SLive:
+		case pre.Status == model.ItemRunning && (after.Parts[pre.Part].Session != model.SLive || after.Threads[pre.Thread].Hold == model.HoldFrozen):
 			it.Status = model.ItemFailed
 		}
 		was, segs := pre.Len, len(pre.Segs)

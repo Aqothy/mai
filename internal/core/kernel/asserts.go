@@ -290,7 +290,7 @@ func (s *State) threadOK(t model.ThreadID) error {
 		return fmt.Errorf("thread %d: d%d is on its way in, but not in the queue", t, th.Sending)
 	}
 	for _, c := range th.Children {
-		if s.Threads[c].Parent != t || c < t { // rules run in thread order, and count on a parent's going first
+		if s.Threads[c].Parent != t {
 			return fmt.Errorf("thread %d lists child %d, whose parent is %d", t, c, s.Threads[c].Parent)
 		}
 	}
