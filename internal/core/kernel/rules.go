@@ -15,11 +15,8 @@ func (s *State) reconcileThread(t model.ThreadID, b *model.Batch) {
 	// running turn.
 	if th.Owes && s.settled(t) {
 		th.Owes = false
-		par, to := th.Parent, th.By
-		if s.Parts[to].Removed {
-			to = s.Threads[par].Address
-		}
-		d := s.newDelivery(0, model.Delivery{Thread: par, To: to, State: model.DQueued, Kind: model.DReply, From: t})
+		par := th.Parent
+		d := s.newDelivery(0, model.Delivery{Thread: par, To: th.By, State: model.DQueued, Kind: model.DReply, From: t})
 		s.enqueue(par, d, len(s.Threads[par].Queue))
 		s.noteChanged(t)
 		s.touch(par)
@@ -57,10 +54,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 		s.issue(b, e)
 	}
 
-	switch {
-	case pt.Removed && s.quiet(p):
-		s.release(b, p, model.WhyPerson)
-	case pt.Stale && s.free(p):
+	if pt.Stale && s.free(p) {
 		// Changed outside maiD, or rebuilt after a freeze: the next open imports the changes.
 		s.release(b, p, model.WhyStale)
 	}
@@ -291,11 +285,11 @@ func (s *State) wants(p model.ParticipantID) bool {
 		th.Draft && th.Open && !th.Archived && th.Address == p)
 }
 
-// opening reports whether p's thread waits to open as a fork or an import, which p's session
-// does: Origin belongs to the thread's first participant, whoever is addressed now.
+// opening reports whether p's session is still to open as its thread's Origin says, which is empty
+// for a new thread. Origin belongs to the thread's first participant, whoever is addressed now.
 func (s *State) opening(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
-	return th.Origin.Kind != model.OriginNew && th.Origin.Via == model.ViaPending && th.Parts[0] == p
+	return th.Origin.Via == model.ViaPending && th.Parts[0] == p
 }
 
 // open opens p's session with the person's settings: as its thread's fork or import while that

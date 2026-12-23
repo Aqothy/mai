@@ -104,7 +104,7 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 				shown, session, recorded)
 		}
 	}
-	if w.Open && !pk.Untold && !th.Deleted && !tk.Frozen && !pt.Removed {
+	if w.Open && !pk.Untold && !th.Deleted && !tk.Frozen {
 		// Two agents in one thread each name their own session.
 		if (pk.Named || len(th.Parts) == 1) && th.Title != w.Rec.Title {
 			return fmt.Errorf("t%d is titled %q, but p%d's session is named %q", pt.Thread, th.Title, p, w.Rec.Title)
@@ -120,8 +120,6 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 		switch {
 		case w.Told:
 			return fmt.Errorf("p%d's session has turns maiD lacks, and was never reopened", p)
-		case pt.Removed:
-			return fmt.Errorf("p%d's quiet session stays open, though it was removed", p)
 		case !th.Open && (!c.NoResume || th.Draft) && s.Now-th.LastActive >= c.IdleAfter:
 			return fmt.Errorf("p%d's quiet session outlived the idle time with no client showing it", p)
 		}

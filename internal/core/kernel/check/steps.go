@@ -39,7 +39,7 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) err
 		case e.Kind == model.EOpen && e.Origin.Kind != model.OriginImport && (!th.Draft || !th.Open) &&
 			(len(th.Queue) == 0 || s.Deliveries[th.Queue[0]].To != e.Part):
 			return fmt.Errorf("p%d's session opens, though nothing waits for it", e.Part)
-		case e.Kind == model.ERelease && e.Why == model.WhyPerson && !th.Archived && !s.Parts[e.Part].Removed && in.Cmd != model.CPartRelease:
+		case e.Kind == model.ERelease && e.Why == model.WhyPerson && !th.Archived && in.Cmd != model.CPartRelease:
 			return fmt.Errorf("p%d's session is released as its person's wish, which it isn't", e.Part)
 		}
 	}

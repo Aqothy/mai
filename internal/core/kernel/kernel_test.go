@@ -153,7 +153,6 @@ func TestInvalidIDs(t *testing.T) {
 		{Cmd: model.CCancel},
 		{Cmd: model.CMove, Delivery: -1},
 		{Cmd: model.CMove, Delivery: 1}, // its agent has it
-		{Cmd: model.CPartRemove, Part: 99},
 		{Cmd: model.CPartRelease, Part: -1},
 		{Cmd: model.CConfig, Part: 99},
 		{Cmd: model.CSpawn, Part: 99, Thread: 2},
@@ -165,8 +164,6 @@ func TestInvalidIDs(t *testing.T) {
 		{Cmd: model.CStop, Thread: 99},
 		{Cmd: model.CUpdate, Thread: -1, Fields: model.FieldPin, Pin: true},
 		{Cmd: model.CDelete, Thread: 99},
-		{Cmd: model.CHandoff, Part: 99},
-		{Cmd: model.CHandoff, Part: 1},
 		{Cmd: model.CPartAdd, Instance: 99},
 		{Cmd: model.CProjectAdd, Project: -1},
 		{Cmd: model.CProjectUpdate, Project: 99},
@@ -237,9 +234,7 @@ func TestIDGaps(t *testing.T) {
 	}
 	r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 0})
 	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 2})
-	r.do(model.Input{Cmd: model.CPartAdd, Thread: 5, Instance: 2})
-	r.do(model.Input{Cmd: model.CPartRemove, Part: model.ParticipantID(len(r.s.Parts) - 1)})
-	r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 2}) // only a removed agent was on it
+	r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 2})
 	r.do(model.Input{Cmd: model.CDelete, Thread: 5})
 	r.do(model.Input{Cmd: model.CProjectRemove, Project: 4})
 	if b := r.s.Step(model.Input{Kind: model.ICommand, Client: 3, Seq: 1, Cmd: model.CDelete, Thread: 5}); len(b.Changes) != 1 || b.Changes[0].Key != 3 {
@@ -733,88 +728,11 @@ func TestArchiveEndsWork(t *testing.T) {
 	}
 }
 
-// Removing an agent cancels what waits for it but a child's answer, and leaves who is addressed.
-func TestRemovePart(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.do(model.Input{Cmd: model.CHandoff, Part: 1})
-	r.do(model.Input{Cmd: model.CSend, Part: 2, Delivery: 1})
-	r.do(model.Input{Cmd: model.CStop})
-	r.do(model.Input{Cmd: model.CSend, Part: 1, Delivery: 2})
-	r.do(model.Input{Cmd: model.CSend, Part: 2, Delivery: 3})
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 2})
-	if th := r.s.Threads[0]; th.Address != 1 || !slices.Equal(th.Queue, []model.DeliveryID{2}) ||
-		r.s.Deliveries[1].State != model.DCanceled || r.s.Deliveries[3].State != model.DCanceled {
-		t.Fatalf("%+v, deliveries %+v", th, r.s.Deliveries)
-	}
-
-	// An answer its agent refused is still an answer.
-	r = newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.do(model.Input{Cmd: model.CSpawn, Part: 0, Thread: 1})
-	e := r.only(r.started(2, model.Caps{}), model.EOpen)
-	e = r.only(r.ev(2, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-	r.ev(2, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 1})
-	r.ev(2, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	e = r.only(r.started(0, model.Caps{}), model.EOpen)
-	e = r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt)
-	r.ev(0, model.Input{Ev: model.EvRejected, Effect: e.ID})
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 0})
-	if d := r.s.Deliveries[e.Delivery]; d.State != model.DHeld || d.To != 1 {
-		t.Fatalf("a held answer to the removed agent is %+v", d)
-	}
-
-	// One it took stays its own.
-	r = newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.run(0, 1, model.Caps{Steer: true})
-	e = r.only(r.end(r.brief(0, 1, 2, model.Caps{})), model.EPrompt)
-	r.ev(0, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 1})
-	r.end(0)
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 0})
-	if to := r.s.Deliveries[e.Delivery].To; to != 0 {
-		t.Fatalf("an answer p0 took went to p%d", to)
-	}
-
-	// Its session goes at once, and no longer names the thread.
-	r = newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.run(0, 1, model.Caps{})
-	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	r.only(r.do(model.Input{Cmd: model.CPartRemove, Part: 0}), model.ERelease)
-	r.ev(0, model.Input{Ev: model.EvTitle, Text: "late"})
-	if title := r.s.Threads[0].Title; title != "" {
-		t.Fatalf("a removed agent named the thread %q", title)
-	}
-
-	// The agent whose session opens as the fork stays until it has.
-	r = newRig(t, 1)
-	r.run(0, 1, model.Caps{})
-	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	r.do(model.Input{Cmd: model.CFork, Thread: 1, Turn: 1, Delivery: 2})
-	r.do(model.Input{Cmd: model.CPartAdd, Thread: 1})
-	if _, res := r.try(model.Input{Cmd: model.CPartRemove, Part: 1}); res != model.RInvalid {
-		t.Fatal("removed the agent that is to open the fork")
-	}
-}
-
-// A failed open says nothing to a thread whose agent was removed, nor takes a frozen import away.
+// A failed open takes no frozen import away.
 func TestOpenFailedLate(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
-	e := r.only(r.started(0, model.Caps{}), model.EOpen)
-	r.do(model.Input{Cmd: model.CCancel, Delivery: 1})
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 0})
-	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
-	if h := r.s.Threads[0].Hold; h != model.HoldNone {
-		t.Fatalf("a removed agent's failed open holds the thread: %d", h)
-	}
-
-	r = newRig(t, 0)
+	r := newRig(t, 0)
 	r.do(model.Input{Cmd: model.CImport, Project: model.NoProject, Text: "k"})
-	e = r.only(r.started(0, model.Caps{}), model.EOpen)
+	e := r.only(r.started(0, model.Caps{}), model.EOpen)
 	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
 	r.s.Procs[r.s.Parts[0].Slot].State = model.PUp // as on a process it shares
 	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
@@ -829,7 +747,7 @@ func TestDraftOpensOne(t *testing.T) {
 	r.do(model.Input{Cmd: model.CCreate, Project: model.NoProject})
 	r.do(model.Input{Cmd: model.CPartAdd})
 	e := r.only(r.step(model.Input{Kind: model.IView, Open: true}), model.EStart)
-	if e.Slot != r.s.Parts[0].Slot {
+	if e.Slot != r.s.Parts[1].Slot {
 		t.Fatalf("started process %d", e.Slot)
 	}
 }
@@ -1008,6 +926,9 @@ func TestOldCall(t *testing.T) {
 func TestContainedGap(t *testing.T) {
 	r := newRig(t, 1)
 	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Project: model.NoProject})
+	if _, res := r.try(model.Input{Cmd: model.CSend, Thread: 1, Part: model.NoPart, Delivery: 1}); res != model.RInvalid {
+		t.Fatalf("a message to a chat that isn't there: %v", res)
+	}
 	in := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CCreate, Thread: 1, Project: model.NoProject}
 	var seeded error
 	_, err := r.s.Contained(in, func(*State, model.Batch) error {

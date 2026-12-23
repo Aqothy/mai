@@ -184,20 +184,6 @@ func TestStopFrozenChild(t *testing.T) {
 	}
 }
 
-// A removed agent's cut work is nobody's: it isn't left to the person.
-func TestRemovedAgentIsCut(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.run(0, 1, resumable)
-	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1, ItemKind: model.ItemTask})
-	r.end(0)
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 0})
-	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 2})
-	if b := r.exits(0); len(b.Effects) != 0 || r.s.Threads[0].Hold != model.HoldNone {
-		t.Fatalf("effects %v, hold %d", b.Effects, r.s.Threads[0].Hold)
-	}
-}
-
 // Force stop spares a shared process the thread has nothing on.
 func TestForceStopReach(t *testing.T) {
 	r := newRig(t, 1)
@@ -508,13 +494,11 @@ func TestRefusedAnswerAfterStop(t *testing.T) {
 	}
 }
 
-// A turn can be forked wherever a thread still shows it, its agent there or not.
+// A turn can be forked wherever a thread still shows it.
 func TestForkShownTurn(t *testing.T) {
 	r := newRig(t, 1)
 	r.run(0, 1, resumable)
 	r.end(0)
-	r.do(model.Input{Cmd: model.CPartAdd})
-	r.do(model.Input{Cmd: model.CPartRemove, Part: 0})
 	r.do(model.Input{Cmd: model.CFork, Thread: 1, Turn: 1})
 	r.do(model.Input{Cmd: model.CDelete})
 	r.do(model.Input{Cmd: model.CFork, Thread: 2, Turn: 1})

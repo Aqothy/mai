@@ -318,7 +318,7 @@ func (s *State) event(in model.Input) {
 		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
 		s.Asking = append(s.Asking, in.Request)
 	case model.EvTitle:
-		if in.Text != pt.SessionTitle && !pt.PendingTitle && !pt.Removed {
+		if in.Text != pt.SessionTitle && !pt.PendingTitle {
 			th.Title = in.Text
 		}
 		pt.SessionTitle = in.Text

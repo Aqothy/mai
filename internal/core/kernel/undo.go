@@ -230,7 +230,7 @@ func sameProc(a, b *model.Proc) bool {
 }
 
 func samePart(a, b *model.Participant) bool {
-	return a.Thread == b.Thread && a.Instance == b.Instance && a.Slot == b.Slot && a.Removed == b.Removed &&
+	return a.Thread == b.Thread && a.Instance == b.Instance && a.Slot == b.Slot &&
 		a.Session == b.Session && a.Running == b.Running && a.Seen == b.Seen && a.Lost == b.Lost &&
 		a.Tasks == b.Tasks && a.Stale == b.Stale && a.Refused == b.Refused &&
 		a.PendingTitle == b.PendingTitle && a.SessionTitle == b.SessionTitle && a.Rev == b.Rev &&

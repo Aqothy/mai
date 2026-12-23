@@ -163,7 +163,6 @@ func (e *Enc) Part(p Participant) {
 	e.I(int(p.Thread))
 	e.I(int(p.Instance))
 	e.I(p.Slot)
-	e.Bool(p.Removed)
 	e.U(uint8(p.Session))
 	e.I(int(p.Running))
 	e.I(p.Seen)

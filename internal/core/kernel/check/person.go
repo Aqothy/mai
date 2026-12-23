@@ -147,27 +147,18 @@ func choices(c *Config, n *Node) []*model.Input {
 		}
 		for _, p := range th.Parts {
 			pt := s.Parts[p]
-			if pt.Removed {
-				continue
-			}
 			add(model.Input{Cmd: model.CSend, Thread: t, Part: p, Delivery: newDelivery})
 			add(model.Input{Cmd: model.CSend, Thread: t, Part: p, Delivery: newDelivery, Steer: true})
 			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: value("c")}}})
 			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: value("r")}}})
-			if len(th.Parts) > 1 {
-				add(model.Input{Cmd: model.CPartRemove, Part: p})
-			}
 			if pt.Session == model.SLive {
 				add(model.Input{Cmd: model.CPartRelease, Part: p})
-			}
-			if p != th.Address {
-				add(model.Input{Cmd: model.CHandoff, Thread: t, Part: p})
 			}
 			if room {
 				add(model.Input{Cmd: model.CSpawn, Part: p, Thread: newThread, Instance: inst})
 			}
 		}
-		if agents := slices.DeleteFunc(slices.Clone(th.Parts), func(p model.ParticipantID) bool { return s.Parts[p].Removed }); len(agents) < 2 && len(th.Parts) < 4 {
+		if len(th.Parts) < 2 {
 			add(model.Input{Cmd: model.CPartAdd, Thread: t, Instance: inst})
 		}
 		for _, tree := range []bool{false, true}[:1+min(1, len(th.Children))] {
@@ -270,7 +261,7 @@ func answers(n *Node) []*model.Input {
 			// The person continues the participant whose work was cut, if one's was.
 			to := th.Address
 			for _, p := range th.Parts {
-				if w := n.Parts[p]; !s.Parts[p].Removed && w.Rec.Turn != 0 && !w.Rec.Done && w.Turn == 0 {
+				if w := n.Parts[p]; w.Rec.Turn != 0 && !w.Rec.Done && w.Turn == 0 {
 					to = p
 				}
 			}
@@ -462,9 +453,7 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		}
 		if in.Fields&model.FieldTitle != 0 {
 			for _, p := range n.K.Threads[in.Thread].Parts {
-				if !n.K.Parts[p].Removed {
-					pk.Parts[p].Named, pk.Parts[p].Untold = true, false
-				}
+				pk.Parts[p].Named, pk.Parts[p].Untold = true, false
 			}
 		}
 	case model.CConfig:
@@ -547,7 +536,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		switch {
 		case e.Kind == model.EOpen && e.Origin.Kind == model.OriginFork:
 			pk.Parts[p].Opening = false // the provider can't fork it, so a new session is maiD's to open
-		case e.Kind == model.EOpen && !pt.Removed && !pk.Threads[pt.Thread].Frozen && !old.Threads[pt.Thread].Deleted &&
+		case e.Kind == model.EOpen && !pk.Threads[pt.Thread].Frozen && !old.Threads[pt.Thread].Deleted &&
 			(e.Origin.Kind == model.OriginImport && !pk.Threads[pt.Thread].Stop || n.awaited(old, p)):
 			pk.Threads[e.Thread].OpenFailed = true
 			if e.Origin.Kind == model.OriginImport { // an import that fails leaves nothing
@@ -572,7 +561,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		}
 	case model.EvTitle:
 		was, repeat := old.Threads[pt.Thread].Title, in.Text == pk.Parts[p].Heard
-		if (repeat || pt.PendingTitle || pt.Removed) && th.Title != was {
+		if (repeat || pt.PendingTitle) && th.Title != was {
 			push(&n.Violations, fmt.Sprintf("t%d was renamed %q over %q, the later name", pt.Thread, th.Title, was))
 		}
 		pk.Parts[p].Heard = in.Text
@@ -628,7 +617,7 @@ func (n *Node) noteCuts(old *kstate, in model.Input) {
 	worked := func(p model.ParticipantID) (works, cut bool) {
 		pt := old.Parts[p]
 		if r := pt.Running; r != 0 {
-			works, cut = true, !n.PK.Turns[r].Stopped && !pt.Removed
+			works, cut = true, !n.PK.Turns[r].Stopped
 		}
 		if d := old.Threads[pt.Thread].Sending; d != 0 && old.Deliveries[d].To == p {
 			works, cut = true, cut || !n.PK.Deliveries[d].Stopped
@@ -643,7 +632,7 @@ func (n *Node) noteCuts(old *kstate, in model.Input) {
 	}
 	for i, pt := range old.Parts {
 		p, th, tk, proc := model.ParticipantID(i), old.Threads[pt.Thread], &n.PK.Threads[pt.Thread], old.Procs[pt.Slot]
-		if in.Kind != model.IProcExited || !lost(pt.Slot) || proc.State == model.PKilling || pt.Removed || th.Deleted || tk.Frozen || tk.Stop {
+		if in.Kind != model.IProcExited || !lost(pt.Slot) || proc.State == model.PKilling || th.Deleted || tk.Frozen || tk.Stop {
 			continue
 		}
 		if works, _ := worked(p); works || proc.State != model.PStarting && pt.Session != model.SOpening && pt.Session != model.SLive {
@@ -683,8 +672,7 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			was = old.Deliveries[d].State
 		}
 		p := &n.PK.Deliveries[d]
-		if dl.State == model.DCanceled && was != model.DCanceled && !p.Canceled && !s.Threads[dl.Thread].Deleted &&
-			(!s.Parts[dl.To].Removed || dl.Kind == model.DReply) {
+		if dl.State == model.DCanceled && was != model.DCanceled && !p.Canceled && !s.Threads[dl.Thread].Deleted {
 			return fmt.Errorf("d%d to p%d is gone, though nobody canceled it", d, dl.To)
 		}
 		if dl.State == model.DHeld && was != model.DHeld {
@@ -710,11 +698,7 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			if u := working(s, dl.From); u != model.NoThread {
 				return fmt.Errorf("t%d replied, though t%d still works", dl.From, u)
 			}
-			by := s.Threads[dl.From].By
-			if s.Parts[by].Removed {
-				by = s.Threads[dl.Thread].Address
-			}
-			if dl.To != by {
+			if by := s.Threads[dl.From].By; dl.To != by {
 				return fmt.Errorf("t%d's reply goes to p%d, not p%d", dl.From, dl.To, by)
 			}
 		}
@@ -761,8 +745,6 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	}
 	why := ""
 	switch {
-	case n.K.Parts[e.Part].Removed && (e.Kind == model.EPrompt || e.Kind == model.EOpen):
-		why = "whose agent its person removed"
 	case tk.Frozen && (e.Kind != model.ERelease || !tk.Archived) && e.Kind != model.EInterrupt && e.Kind != model.ERespond:
 		why = "which is frozen"
 	case (e.Kind == model.EPrompt || e.Kind == model.EOpen) && tk.Stop:

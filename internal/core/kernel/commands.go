@@ -50,7 +50,7 @@ func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 			in.Part = s.Threads[t].Address
 		}
 		t, ok = s.threadOf(in.Part)
-	case model.CPartRemove, model.CPartRelease, model.CConfig, model.CSpawn:
+	case model.CPartRelease, model.CConfig, model.CSpawn:
 		t, ok = s.threadOf(in.Part)
 	case model.CSendNow, model.CCancel, model.CMove:
 		if ok = inRange(s.Deliveries, in.Delivery); ok {
@@ -77,7 +77,7 @@ func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 }
 
 func (s *State) threadOf(p model.ParticipantID) (model.ThreadID, bool) {
-	if !inRange(s.Parts, p) || s.Parts[p].Removed {
+	if !inRange(s.Parts, p) {
 		return 0, false
 	}
 	return s.Parts[p].Thread, true
@@ -147,18 +147,12 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			return model.RInvalid
 		}
 		s.archive(t, false) // the answer comes here
-	case model.CHandoff:
-		if of, ok := s.threadOf(in.Part); !ok || of != t {
-			return model.RInvalid
-		}
-		th.Address = in.Part
 	case model.CPartAdd:
 		if !s.instanceOK(in.Instance) {
 			return model.RInvalid
 		}
 		s.AddPart(t, in.Instance)
-	case model.CPartRemove:
-		return s.removePart(t, in.Part)
+		s.touch(t) // the new agent too: in a shown draft, its session opens
 	case model.CPartRelease:
 		if pt := s.Parts[in.Part]; !s.reachable(in.Part) || pt.Running != 0 || s.busy(in.Part) {
 			return model.RInvalid
@@ -196,13 +190,15 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 	return model.ROK
 }
 
-// send queues a person's message to participant p of t. It continues a held thread.
+// send queues a person's message to participant p of t, whom the next ones go to as well unless
+// they name another. It continues a held thread.
 func (s *State) send(t model.ThreadID, p model.ParticipantID, id model.DeliveryID, steer bool) model.Result {
 	if !s.freeDelivery(id) {
 		return model.RInvalid
 	}
 	s.newDelivery(id, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer})
 	s.enqueue(t, id, s.place(t, steer))
+	s.thread(t).Address = p
 	s.proceed(t)
 	return model.ROK
 }
@@ -292,7 +288,7 @@ func (s *State) adopted(inst model.InstanceID, key string) bool {
 
 // inUse reports whether p has a session, or may get one.
 func (s *State) inUse(p model.Participant) bool {
-	return p.Session != model.SNone || !p.Removed && !s.Threads[p.Thread].Deleted
+	return p.Session != model.SNone || !s.Threads[p.Thread].Deleted
 }
 
 // archive puts root and every thread under it away, or takes them out again, as Codex does. Work
@@ -335,32 +331,6 @@ func (s *State) delete(root model.ThreadID) {
 			}
 		}
 	}
-}
-
-// removePart takes p out of t once it has no turn running, no pending fork or import, and no
-// message on its way in. Its session is released once quiet, and messages to it are canceled,
-// except a child's answer, which goes to the thread's next agent.
-func (s *State) removePart(t model.ThreadID, p model.ParticipantID) model.Result {
-	pt, th := s.part(p), s.thread(t)
-	next := slices.IndexFunc(th.Parts, func(q model.ParticipantID) bool { return q != p && !s.Parts[q].Removed })
-	if next < 0 || // a thread keeps one agent; delete it instead
-		pt.Running != 0 || s.opening(p) || th.Sending != 0 && s.Deliveries[th.Sending].To == p {
-		return model.RInvalid
-	}
-	pt.Removed, pt.PendingTitle = true, false
-	if th.Address == p {
-		th.Address = th.Parts[next]
-	}
-	for _, d := range s.index().delivers[t] {
-		switch dl := s.Deliveries[d]; {
-		case dl.To != p:
-		case dl.Kind == model.DReply && (dl.State == model.DQueued || dl.State == model.DHeld):
-			s.delivery(d).To = th.Address
-		default:
-			s.cancel(t, d)
-		}
-	}
-	return model.ROK
 }
 
 func (s *State) instanceOK(i model.InstanceID) bool {

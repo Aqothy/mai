@@ -125,7 +125,7 @@ type Thread struct {
 	Pinned   bool
 	Project  ProjectID
 	Parts    []ParticipantID // its agents, each with its own session
-	Address  ParticipantID   // the participant a message goes to unless it names one
+	Address  ParticipantID   // whom a message goes to unless it names one: the last one added or written to
 	Queue    []DeliveryID    // the messages no agent has taken yet, in order
 	Sending  DeliveryID      // the one in Queue on its way in, or 0: until its agent answers, no other goes
 	Hold     Hold
@@ -150,8 +150,7 @@ type Thread struct {
 type Participant struct {
 	Thread   ThreadID
 	Instance InstanceID
-	Slot     int  // the process slot its session runs on
-	Removed  bool // taken out of its thread: its session is released once quiet
+	Slot     int // the process slot its session runs on
 	Session  SState
 	Running  TurnID
 	Seen     int // the thread's turns (Thread.Log) its provider has been given or made itself
@@ -505,10 +504,8 @@ const (
 	CUpdate         // thread.update: the Fields given, of Text (title), Pin and Archive
 	CCreate         // thread.create: Thread, with a participant on Instance and, if Delivery, its first message
 	CDelete         // thread.delete: Thread and every thread under it
-	CHandoff        // thread.handoff: messages to Thread go to Part unless they name one
 	CMove           // delivery.move: Delivery moves to Index among the queued messages
-	CPartAdd        // participant.add: an agent of Instance joins Thread
-	CPartRemove     // participant.remove: Part leaves its thread
+	CPartAdd        // participant.add: an agent of Instance joins Thread, whose next message goes to it
 	CPartRelease    // participant.release: Part's session ends now
 	CProjectAdd     // project.add: Project, named Text, at Path
 	CProjectUpdate  // project.update: Project's name (Text) and Path
@@ -524,8 +521,8 @@ const (
 )
 
 var cKindNames = [...]string{CSend: "send", CStop: "stop", CSendNow: "sendNow", CCancel: "cancel", CRebuild: "rebuild",
-	CSpawn: "spawn", CUpdate: "update", CCreate: "create", CDelete: "delete", CHandoff: "handoff", CMove: "move",
-	CPartAdd: "partAdd", CPartRemove: "partRemove", CPartRelease: "partRelease", CProjectAdd: "projectAdd",
+	CSpawn: "spawn", CUpdate: "update", CCreate: "create", CDelete: "delete", CMove: "move",
+	CPartAdd: "partAdd", CPartRelease: "partRelease", CProjectAdd: "projectAdd",
 	CProjectUpdate: "projectUpdate", CProjectRemove: "projectRemove", CInstanceAdd: "instanceAdd",
 	CInstanceUpdate: "instanceUpdate", CInstanceRemove: "instanceRemove", CItemStop: "itemStop", CAnswer: "answer",
 	CConfig: "config", CFork: "fork", CImport: "import"}

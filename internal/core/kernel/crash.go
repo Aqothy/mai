@@ -32,7 +32,7 @@ func (s *State) procLost(slot int, restart bool) {
 			}
 		}
 		if r := pt.Running; r != 0 {
-			if !s.findTurn(r).Stopping && !pt.Removed {
+			if !s.findTurn(r).Stopping {
 				s.hold(t, model.HoldCut)
 			}
 			s.endTurn(part)

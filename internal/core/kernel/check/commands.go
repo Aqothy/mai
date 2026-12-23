@@ -41,11 +41,11 @@ func there(s *k.State, t model.ThreadID) bool {
 func named(s *k.State, in model.Input) (model.ThreadID, bool) {
 	t := in.Thread
 	switch in.Cmd {
-	case model.CSend, model.CPartRemove, model.CPartRelease, model.CConfig, model.CSpawn:
+	case model.CSend, model.CPartRelease, model.CConfig, model.CSpawn:
 		if in.Part == model.NoPart {
 			break
 		}
-		if int(in.Part) >= len(s.Parts) || s.Parts[in.Part].Removed {
+		if int(in.Part) >= len(s.Parts) {
 			return 0, false
 		}
 		t = s.Parts[in.Part].Thread
@@ -64,7 +64,7 @@ func named(s *k.State, in model.Input) (model.ThreadID, bool) {
 			return 0, false
 		}
 		t = s.Items[in.Item].Thread
-	case model.CStop, model.CHandoff, model.CRebuild, model.CUpdate, model.CDelete, model.CPartAdd:
+	case model.CStop, model.CRebuild, model.CUpdate, model.CDelete, model.CPartAdd:
 	default:
 		return model.NoThread, true
 	}
@@ -111,19 +111,10 @@ func valid(s *k.State, in model.Input) bool {
 		return s.Threads[in.Thread].Hold == model.HoldFrozen
 	case model.CSpawn:
 		return newThread && hasInstance(s, in.Instance) && !importing(s, s.Parts[in.Part].Thread)
-	case model.CHandoff:
-		return s.Parts[in.Part].Thread == in.Thread && !s.Parts[in.Part].Removed
 	case model.CPartAdd:
 		return hasInstance(s, in.Instance) && !importing(s, in.Thread)
 	case model.CPartRelease:
 		return open(s, in.Part) && s.Parts[in.Part].Running == 0 && !busy(in.Part)
-	case model.CPartRemove:
-		// Not the thread's last agent, nor one with work in motion.
-		pt := s.Parts[in.Part]
-		th := s.Threads[pt.Thread]
-		return slices.ContainsFunc(th.Parts, func(q model.ParticipantID) bool { return q != in.Part && !s.Parts[q].Removed }) &&
-			pt.Running == 0 && (!pendingOrigin(th) || th.Parts[0] != in.Part) &&
-			(th.Sending == 0 || s.Deliveries[th.Sending].To != in.Part)
 	case model.CAnswer:
 		return s.Requests[in.Request].State == model.ReqOpen && open(s, s.Requests[in.Request].Part)
 	case model.CItemStop:
@@ -149,7 +140,7 @@ func valid(s *k.State, in model.Input) bool {
 		return hasInstance(s, in.Instance)
 	case model.CInstanceRemove:
 		return hasInstance(s, in.Instance) && !slices.ContainsFunc(s.Parts, func(p model.Participant) bool {
-			return p.Instance == in.Instance && (p.Session != model.SNone || p.Running != 0 || !p.Removed && there(s, p.Thread))
+			return p.Instance == in.Instance && (p.Session != model.SNone || p.Running != 0 || there(s, p.Thread))
 		})
 	}
 	return true
@@ -182,7 +173,8 @@ func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 		if in.Part == model.NoPart {
 			return message(in.Thread, old.Threads[in.Thread].Address)
 		}
-		return message(s.Parts[in.Part].Thread, in.Part)
+		t := s.Parts[in.Part].Thread
+		return message(t, in.Part) && s.Threads[t].Address == in.Part // the next message goes to them too
 	case model.CSendNow:
 		was, d := old.Deliveries[in.Delivery], s.Deliveries[in.Delivery]
 		return d.Steer && next(in.Delivery) && goesOn(d.Thread) && (d.Resends > was.Resends) == (was.State == model.DHeld)
@@ -201,22 +193,9 @@ func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 				return false
 			}
 		}
-	case model.CHandoff:
-		return th().Address == in.Part
 	case model.CPartAdd:
 		p := s.Parts[len(s.Parts)-1]
-		return len(s.Parts) == len(old.Parts)+1 && p.Thread == in.Thread && p.Instance == in.Instance && th().Address == old.Threads[in.Thread].Address
-	case model.CPartRemove:
-		t := s.Parts[in.Part].Thread
-		for d, was := range old.Deliveries {
-			now := s.Deliveries[d]
-			if was.Thread == t && was.To == in.Part && (was.State == model.DQueued || was.State == model.DHeld) &&
-				(was.Kind == model.DReply) != (now.To == s.Threads[t].Address && now.State != model.DCanceled) {
-				return false // its messages go with it, but for an answer, which the next agent takes
-			}
-		}
-		was := old.Threads[t].Address
-		return s.Parts[in.Part].Removed && (s.Threads[t].Address != was) == (was == in.Part) && !s.Parts[s.Threads[t].Address].Removed
+		return len(s.Parts) == len(old.Parts)+1 && p.Thread == in.Thread && p.Instance == in.Instance && int(th().Address) == len(old.Parts)
 	case model.CPartRelease:
 		return sent(func(e model.Effect) bool {
 			return e.Kind == model.ERelease && e.Part == in.Part && e.Why == model.WhyPerson
@@ -280,7 +259,7 @@ func imported(s *k.State, in model.Input) bool {
 			return false
 		}
 		p := s.Parts[th.Parts[0]]
-		return p.Instance == in.Instance && (p.Session != model.SNone || !p.Removed && !th.Deleted)
+		return p.Instance == in.Instance && (p.Session != model.SNone || !th.Deleted)
 	})
 }
 

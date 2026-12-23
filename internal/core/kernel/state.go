@@ -58,15 +58,15 @@ func New(threads, deliveries, clients int, shared bool) State {
 	}
 	s.addInstance(0, scope, "", "")
 	for t := range model.ThreadID(threads) {
-		s.Threads = append(s.Threads, model.Thread{Exists: true, Parent: model.NoThread, By: model.NoPart,
-			Address: model.NoPart, Project: model.NoProject})
+		s.Threads = append(s.Threads, model.Thread{Exists: true, Parent: model.NoThread, By: model.NoPart, Project: model.NoProject})
 		s.AddPart(t, 0)
 	}
 	return s
 }
 
 // AddPart adds a participant on instance inst to t, with a process slot matching the
-// instance's scope (per session, per instance, or per instance and folder).
+// instance's scope (per session, per instance, or per instance and folder). The next message goes
+// to it.
 func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.ParticipantID {
 	p := model.ParticipantID(len(s.Parts))
 	slot := s.slotFor(inst, s.Threads[t].Project)
@@ -74,9 +74,7 @@ func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.Participa
 	s.proc(slot).Parts = append(s.Procs[slot].Parts, p)
 	th := s.thread(t)
 	th.Parts = append(th.Parts, p)
-	if th.Address == model.NoPart {
-		th.Address = p
-	}
+	th.Address = p
 	return p
 }
 
