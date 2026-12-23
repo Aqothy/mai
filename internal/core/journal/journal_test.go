@@ -14,6 +14,7 @@ import (
 // decisions as the run it records: the same effects, and texts that match where the run's did.
 func TestRedacted(t *testing.T) {
 	s := k.New(1, 1, 1, false)
+	s.IdleAfter = 1 << 40
 	ins := []model.Input{
 		{Kind: model.ICommand, Seq: 1, Cmd: model.CConfig, Part: 0, Settings: []model.Setting{{ID: "model", Value: "secret-model"}}},
 		{Kind: model.ICommand, Seq: 2, Cmd: model.CSend, Part: 0, Delivery: 1},

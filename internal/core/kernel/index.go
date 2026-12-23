@@ -1,8 +1,6 @@
 package kernel
 
 import (
-	"slices"
-
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
@@ -13,8 +11,7 @@ type index struct {
 	turns       map[model.TurnID]int                   // a turn's ID: its place in Turns
 	spawns      map[int]model.ThreadID                 // a spawn's key: its child
 	delivers    map[model.ThreadID][]model.DeliveryID  // a thread's deliveries, ascending
-	tasks       map[model.ParticipantID][]model.ItemID // a participant's running background tasks, ascending
-	turnItems   map[model.TurnID][]model.ItemID        // a running turn's items that hold text segments, ascending
+	items       map[model.ParticipantID][]model.ItemID // a participant's items in memory, ascending
 	folderSlots map[[2]int]int                         // (InstanceID, ProjectID) -> Proc slot for ScopeInstanceFolder
 	wakeValid   bool
 	wake        int64
@@ -33,8 +30,7 @@ func (s *State) index() *index {
 		turns:       make(map[model.TurnID]int, len(s.Turns)),
 		spawns:      make(map[int]model.ThreadID, len(s.Spawns)),
 		delivers:    map[model.ThreadID][]model.DeliveryID{},
-		tasks:       map[model.ParticipantID][]model.ItemID{},
-		turnItems:   map[model.TurnID][]model.ItemID{},
+		items:       map[model.ParticipantID][]model.ItemID{},
 		folderSlots: map[[2]int]int{},
 	}
 	for i, tu := range s.Turns {
@@ -49,19 +45,10 @@ func (s *State) index() *index {
 		}
 	}
 	for i, it := range s.Items {
-		if !it.Exists {
-			continue
-		}
-		if it.Kind == model.ItemTask && it.Status == model.ItemRunning {
-			x.tasks[it.Part] = append(x.tasks[it.Part], model.ItemID(i))
-		} else if len(it.Segs) > 0 {
-			if idx, ok := x.turns[it.Turn]; ok && s.Turns[idx].Running {
-				x.turnItems[it.Turn] = append(x.turnItems[it.Turn], model.ItemID(i))
-			}
-		}
+		x.items[it.Part] = insert(x.items[it.Part], i)
 	}
 	for slot, pr := range s.Procs {
-		if int(pr.Instance) < len(s.Instances) && s.Instances[pr.Instance].Scope == model.ScopeInstanceFolder {
+		if s.Instances[pr.Instance].Scope == model.ScopeInstanceFolder {
 			x.folderSlots[[2]int{int(pr.Instance), int(pr.Project)}] = slot
 		}
 	}
@@ -74,19 +61,12 @@ func (s *State) index() *index {
 	return x
 }
 
-// dormant reports whether p has no session and nothing that could start one: no turn, no cut
-// to check, no message at its thread's head for it, no operation or shown draft to open it,
-// and no Force stop naming it. Nothing a process does concerns a dormant participant.
+// dormant reports whether p has no session and wants none, so nothing a process does concerns
+// it.
 func (s *State) dormant(p model.ParticipantID) bool {
-	pt := s.Parts[p]
-	if pt.Session != model.SNone || pt.Running != 0 || pt.Cut != model.CutNone || pt.ForceGen != 0 || s.opening(p) || s.eager(p) {
-		return false
-	}
-	h := s.head(pt.Thread)
-	return h == 0 || s.Deliveries[h].To != p
+	return s.Parts[p].Session == model.SNone && !s.wants(p)
 }
 
-// alive adds t's participants to live.
 func (s *State) alive(t model.ThreadID) {
 	x := s.index()
 	for _, p := range s.Threads[t].Parts {
@@ -94,57 +74,23 @@ func (s *State) alive(t model.ThreadID) {
 	}
 }
 
-// forLive calls fn on every participant cross-session rules read, without allocating.
-// Callers must not mutate live inside fn.
-func (s *State) forLive(fn func(model.ParticipantID)) {
-	if s.dirty.all {
-		for p := range model.ParticipantID(len(s.Parts)) {
-			fn(p)
-		}
-		return
+// live lists the participants a rule across sessions reads: the index's, or, in a full pass,
+// every one. It is read-only: a caller that changes which are live clones it.
+func (s *State) live() []model.ParticipantID {
+	if !s.dirty.all {
+		return s.index().live
 	}
-	for _, p := range s.index().live {
-		fn(p)
+	all := make([]model.ParticipantID, len(s.Parts))
+	for p := range all {
+		all[p] = model.ParticipantID(p)
 	}
+	return all
 }
 
-// liveParts lists the participants a cross-session rule reads: live, or, in a full pass,
-// every one (cloned, safe when callers mutate live during iteration).
-func (s *State) liveParts() []model.ParticipantID {
-	if s.dirty.all {
-		all := make([]model.ParticipantID, len(s.Parts))
-		for p := range all {
-			all[p] = model.ParticipantID(p)
-		}
-		return all
-	}
-	return slices.Clone(s.index().live)
-}
-
-// active lists the participants on slot a process rule reads when callers may mutate live.
-func (s *State) active(slot int) []model.ParticipantID {
-	if s.dirty.all {
-		return s.onSlot(slot)
-	}
-	if ps := s.Procs[slot].Parts; len(ps) <= 1 {
-		return ps
-	}
-	var ps []model.ParticipantID
-	for _, p := range s.index().live {
-		if s.Parts[p].Slot == slot {
-			ps = append(ps, p)
-		}
-	}
-	return ps
-}
-
-// slotView returns a read-only slice containing every active participant on slot (callers
-// filter by s.Parts[p].Slot == slot). It avoids allocating on every step.
-func (s *State) slotView(slot int) []model.ParticipantID {
-	if s.dirty.all {
-		return s.onSlot(slot)
-	}
-	if ps := s.Procs[slot].Parts; len(ps) <= 1 {
+// onSlot lists the participants a rule about slot's process reads, and perhaps some of other
+// slots; read-only, as live is.
+func (s *State) onSlot(slot int) []model.ParticipantID {
+	if ps := s.Procs[slot].Parts; s.dirty.all || len(ps) <= 1 {
 		return ps
 	}
 	return s.index().live
@@ -157,27 +103,25 @@ func (s *State) newDelivery(id model.DeliveryID, d model.Delivery) model.Deliver
 	}
 	grow(&s.Deliveries, int(id))
 	*s.delivery(id) = d
-	if s.Threads[d.Thread].Draft {
-		s.thread(d.Thread).Draft = false
-	}
+	th := s.thread(d.Thread)
+	th.Draft, th.LastActive = false, s.Now
 	x := s.index()
 	x.delivers[d.Thread] = insert(x.delivers[d.Thread], id)
 	return id
 }
 
-// grow extends rows so that index i exists.
+func inRange[I ~int, T any](rows []T, i I) bool { return i >= 0 && int(i) < len(rows) }
+
 func grow[T any](rows *[]T, i int) {
 	if n := i + 1 - len(*rows); n > 0 {
 		*rows = append(*rows, make([]T, n)...)
 	}
 }
 
-// subtree lists t and its descendants, ascending.
 func (s *State) subtree(t model.ThreadID) []model.ThreadID {
 	ts := []model.ThreadID{t}
 	for i := 0; i < len(ts); i++ {
 		ts = append(ts, s.Threads[ts[i]].Children...)
 	}
-	slices.Sort(ts)
 	return ts
 }

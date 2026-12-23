@@ -1,6 +1,11 @@
 package kernel
 
-import "github.com/Aqothy/maiD/internal/core/model"
+import (
+	"maps"
+	"slices"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
 
 // Encode writes the state canonically: equal states encode to equal bytes.
 func (s *State) Encode(e *model.Enc) {
@@ -10,7 +15,11 @@ func (s *State) Encode(e *model.Enc) {
 	encodeAll(e, s.Parts, e.Part)
 	encodeAll(e, s.Deliveries, e.Delivery)
 	encodeAll(e, s.Turns, e.Turn)
-	encodeAll(e, s.Items, e.Item)
+	e.I(len(s.Items))
+	for _, i := range slices.Sorted(maps.Keys(s.Items)) {
+		e.I(int(i))
+		e.Item(*s.Items[i])
+	}
 	encodeAll(e, s.Requests, e.Request)
 	e.I(len(s.Asking))
 	for _, r := range s.Asking {

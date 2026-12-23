@@ -6,127 +6,93 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-func (s *State) command(in model.Input, b *model.Batch) {
-	if in.Client < 0 {
-		b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: model.RInvalid})
-		return
-	}
+// command applies a client's command once, whatever is retried. refuse answers a new one
+// frozen: taking it failed, and froze what it touched.
+func (s *State) command(in model.Input, b *model.Batch, refuse bool) {
 	grow(&s.Clients, in.Client)
 	c := s.client(in.Client)
-	reply := func(r model.Result) {
-		s.recordClientResult(in.Client, in.Seq, r)
-		b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: r})
-	}
+	r := model.Reply{Client: in.Client, Seq: in.Seq}
 	switch {
 	case in.Seq <= c.LastSeq:
+		r.Result, r.Rev, r.Replay = model.RAlreadyApplied, c.Rev, true
 		if i, ok := slices.BinarySearchFunc(c.Results, in.Seq, func(r model.ClientResult, seq int) int { return r.Seq - seq }); ok {
-			rec := c.Results[i]
-			b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: rec.Result, Rev: rec.Rev, Replay: true})
-		} else {
-			b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: model.RAlreadyApplied, Rev: c.Rev, Replay: true})
+			r.Result, r.Rev = c.Results[i].Result, c.Results[i].Rev
 		}
-		return
 	case in.Seq > c.LastSeq+1:
-		b.Replies = append(b.Replies, model.Reply{Client: in.Client, Seq: in.Seq, Result: model.ROutOfOrder})
-		return
+		r.Result = model.ROutOfOrder
+	default:
+		// Applying the command and recording its sequence commit together.
+		c.LastSeq = in.Seq
+		r.Result = model.RFrozen
+		if !refuse {
+			r.Result = s.apply(in, b)
+		}
+		s.recordClientResult(in.Client, in.Seq, r.Result)
 	}
-	// Applying the command and recording its sequence commit together.
-	c.LastSeq = in.Seq
+	b.Replies = append(b.Replies, r)
+}
+
+func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 	switch in.Cmd {
 	case model.CProjectAdd, model.CProjectUpdate, model.CProjectRemove,
 		model.CInstanceAdd, model.CInstanceUpdate, model.CInstanceRemove:
-		reply(s.setup(in))
-		return
+		return s.setup(in)
 	case model.CCreate, model.CFork, model.CImport:
-		reply(s.create(in))
-		return
+		return s.create(in)
 	}
-	t := in.Thread
+	t, ok := in.Thread, true
 	switch in.Cmd {
 	case model.CSend:
-		if in.Part == model.NoPart {
-			if t < 0 || int(t) >= len(s.Threads) {
-				reply(model.RInvalid)
-				return
-			}
+		if in.Part == model.NoPart && inRange(s.Threads, t) {
 			in.Part = s.Threads[t].Address
 		}
-		if in.Part < 0 || int(in.Part) >= len(s.Parts) {
-			reply(model.RInvalid)
-			return
-		}
-		t = s.Parts[in.Part].Thread
-	case model.CSendNow, model.CCancel, model.CMove:
-		if in.Delivery <= 0 || int(in.Delivery) >= len(s.Deliveries) || s.Deliveries[in.Delivery].State == model.DNone {
-			reply(model.RInvalid)
-			return
-		}
-		t = s.Deliveries[in.Delivery].Thread
+		t, ok = s.threadOf(in.Part)
 	case model.CPartRemove, model.CPartRelease, model.CConfig, model.CSpawn:
-		if in.Part < 0 || int(in.Part) >= len(s.Parts) {
-			reply(model.RInvalid)
-			return
+		t, ok = s.threadOf(in.Part)
+	case model.CSendNow, model.CCancel, model.CMove:
+		if ok = inRange(s.Deliveries, in.Delivery); ok {
+			t = s.Deliveries[in.Delivery].Thread
 		}
-		t = s.Parts[in.Part].Thread
 	case model.CAnswer:
-		if in.Request < 0 || int(in.Request) >= len(s.Requests) || !s.Requests[in.Request].Exists {
-			reply(model.RInvalid)
-			return
+		if ok = inRange(s.Requests, in.Request) && s.Requests[in.Request].Exists; ok {
+			t = s.Requests[in.Request].Thread
 		}
-		t = s.Requests[in.Request].Thread
 	case model.CItemStop:
-		if in.Item < 0 || int(in.Item) >= len(s.Items) || !s.Items[in.Item].Exists {
-			reply(model.RInvalid)
-			return
+		var it *model.Item
+		if it, ok = s.Items[in.Item]; ok {
+			t = it.Thread
 		}
-		t = s.Items[in.Item].Thread
 	}
-	if t < 0 || int(t) >= len(s.Threads) {
-		reply(model.RInvalid)
-		return
-	}
-	th := s.Threads[t]
 	switch {
-	case !th.Exists || th.Deleted:
-		reply(model.RInvalid)
-		return
-	case th.Hold == model.HoldFrozen && in.Cmd != model.CRebuild && in.Cmd != model.CDelete:
-		reply(model.RFrozen)
-		return
+	case !ok || !inRange(s.Threads, t) || !s.Threads[t].Exists ||
+		s.Threads[t].Deleted && in.Cmd != model.CStop: // an agent that ignores its interrupt outlives a delete until a Force stop
+		return model.RInvalid
+	case s.Threads[t].Hold == model.HoldFrozen && in.Cmd != model.CRebuild && in.Cmd != model.CDelete:
+		return model.RFrozen
 	}
 	s.touch(t)
-	reply(s.threadCommand(in, t, b))
+	return s.threadCommand(in, t, b)
+}
+
+func (s *State) threadOf(p model.ParticipantID) (model.ThreadID, bool) {
+	if !inRange(s.Parts, p) || s.Parts[p].Removed {
+		return 0, false
+	}
+	return s.Parts[p].Thread, true
 }
 
 func (s *State) recordClientResult(client, seq int, res model.Result) {
 	c := s.client(client)
-	rs := c.Results
-	entry := model.ClientResult{Seq: seq, Result: res}
-	// Keep up to ClientResultWindow entries without overwriting elements in the pre-image
-	// slice header saved by undo: append into spare capacity past len(rs), and reallocate a
-	// 2x window only once the backing array fills.
-	if len(rs) < model.ClientResultWindow {
-		c.Results = append(rs, entry)
-		return
+	c.Results = append(c.Results, model.ClientResult{Seq: seq, Result: res})
+	if len(c.Results) > model.ClientResultWindow {
+		c.Results = c.Results[1:] // not moved down in place: the step's undo has the old slice
 	}
-	if cap(rs) > len(rs) {
-		c.Results = append(rs, entry)[1:]
-		return
-	}
-	next := make([]model.ClientResult, model.ClientResultWindow, 2*model.ClientResultWindow)
-	copy(next, rs[1:])
-	next[model.ClientResultWindow-1] = entry
-	c.Results = next
 }
 
-// threadCommand applies a command to thread t.
 func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) model.Result {
 	th := s.thread(t)
 	switch in.Cmd {
 	case model.CSend:
-		if s.Parts[in.Part].Removed {
-			return model.RInvalid
-		}
 		return s.send(t, in.Part, in.Delivery, in.Steer)
 	case model.CStop:
 		stopped := []model.ThreadID{t}
@@ -149,9 +115,10 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		default:
 			return model.RInvalid
 		}
-		d.Steer = true
+		if d.Steer = true; d.Kind == model.DContinue {
+			d.Kind, d.Replaced = model.DPerson, false // they continue it themselves
+		}
 		s.enqueue(t, in.Delivery, true)
-		th.LastActive = s.Now
 		s.proceed(t)
 	case model.CCancel:
 		if !s.cancel(t, in.Delivery) {
@@ -163,18 +130,13 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		}
 		// Messages on their way in or being checked stay ahead of it.
 		q := slices.DeleteFunc(slices.Clone(th.Queue), func(x model.DeliveryID) bool { return x == in.Delivery })
-		lo := 0
-		if len(q) > 0 && s.Deliveries[q[0]].State != model.DQueued {
-			lo = 1
-		}
-		th.Queue = slices.Insert(q, min(max(in.Index+lo, lo), len(q)), in.Delivery)
+		lo := s.taken(q)
+		th.Queue = slices.Insert(q, lo+min(max(in.Index, 0), len(q)-lo), in.Delivery)
 	case model.CUpdate:
 		if in.Fields&model.FieldTitle != 0 {
 			th.Title = in.Text
 			for _, p := range th.Parts {
-				if !s.Parts[p].Removed {
-					s.part(p).PendingTitle = true
-				}
+				s.part(p).PendingTitle = true
 			}
 		}
 		if in.Fields&model.FieldPin != 0 {
@@ -184,19 +146,15 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 			th.Archived = in.Archive
 		}
 	case model.CDelete:
-		for _, u := range s.subtree(t) {
-			if !s.Threads[u].Deleted {
-				s.delete(u)
-			}
-		}
+		s.delete(t)
 	case model.CSpawn:
 		// The person hands work to a new agent: its brief is theirs, so neither the tree's
 		// ceilings nor the hop count apply.
-		if s.Parts[in.Part].Removed || !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson, 0) {
+		if !s.spawn(in.Part, in.Thread, in.Instance, model.DPerson, 0) {
 			return model.RInvalid
 		}
 	case model.CHandoff:
-		if in.Part < 0 || int(in.Part) >= len(s.Parts) || s.Parts[in.Part].Thread != t || s.Parts[in.Part].Removed {
+		if of, ok := s.threadOf(in.Part); !ok || of != t {
 			return model.RInvalid
 		}
 		th.Address = in.Part
@@ -208,28 +166,21 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 	case model.CPartRemove:
 		return s.removePart(t, in.Part)
 	case model.CPartRelease:
-		pt := s.Parts[in.Part]
-		if pt.Session != model.SLive || pt.Running != 0 || s.draining(s.slot(in.Part)) ||
-			s.hasInflight(func(e model.Effect) bool { return e.Part == in.Part }) {
+		if pt := s.Parts[in.Part]; !s.reachable(in.Part) || pt.Running != 0 || s.busy(in.Part) {
 			return model.RInvalid
 		}
 		s.release(b, in.Part, model.WhyPerson)
 	case model.CConfig:
 		pt := s.part(in.Part)
-		if pt.Removed {
-			return model.RInvalid
-		}
 		pt.Pending = merge(pt.Pending, in.Settings)
 	case model.CAnswer:
-		rq := s.request(in.Request)
-		if !rq.Exists || rq.State != model.ReqOpen || rq.Answer != "" {
+		if rq := s.Requests[in.Request]; rq.State != model.ReqOpen || !s.reachable(rq.Part) {
 			return model.RInvalid
 		}
-		rq.Answer, rq.State = in.Text, model.ReqOpen
+		s.answer(b, in.Request, in.Text)
 	case model.CItemStop:
 		it := s.Items[in.Item]
-		if !it.Exists || it.Kind != model.ItemTask || it.Status != model.ItemRunning || !s.caps(it.Part).StopTask ||
-			s.Procs[s.slot(it.Part)].State != model.PUp || s.draining(s.slot(it.Part)) {
+		if !runningTask(it) || !s.caps(it.Part).StopTask || !s.reachable(it.Part) {
 			return model.RInvalid
 		}
 		e := s.effect(model.EStopTask, it.Part)
@@ -239,26 +190,12 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		if th.Hold != model.HoldFrozen {
 			return model.RInvalid
 		}
-		// The daemon re-imports the thread from the agent's own history; here, the thread
-		// starts again from its session's next open. A message that was on its way in when it
-		// froze can't be vouched for.
+		// The daemon re-imports the thread from the agent's own history: a session it has is
+		// reopened once its interrupted turn has ended.
 		th.Hold = model.HoldNone
-		if h := s.head(t); h != 0 && s.Deliveries[h].State != model.DQueued {
-			d := s.delivery(h)
-			d.State, d.Held = model.DHeld, model.HeldMaybe
-			s.popHead(t, h)
-		}
 		for _, p := range th.Parts {
-			pt := s.part(p)
-			pt.Cut, pt.AutoContinued = model.CutNone, false
-			if pt.Session == model.SLive {
-				if pt.Running == 0 && !s.draining(s.slot(p)) && !s.hasInflight(func(e model.Effect) bool { return e.Part == p }) {
-					s.release(b, p, model.WhyPerson)
-				} else {
-					// A turn interrupted by freeze is still ending, or the shared process is
-					// draining: mark stale so the reconciler releases the session once quiet.
-					pt.Stale = true
-				}
+			if s.Parts[p].Session != model.SNone {
+				s.part(p).Stale, s.part(p).Refused = true, false
 			}
 		}
 	}
@@ -267,17 +204,20 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 
 // send queues a person's message to participant p of t. It continues a held thread.
 func (s *State) send(t model.ThreadID, p model.ParticipantID, id model.DeliveryID, steer bool) model.Result {
-	if id <= 0 || int(id) < len(s.Deliveries) && s.Deliveries[id].State != model.DNone {
+	if !s.freeDelivery(id) {
 		return model.RInvalid
 	}
 	s.newDelivery(id, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DPerson, Steer: steer})
 	s.enqueue(t, id, steer)
-	s.thread(t).LastActive = s.Now
 	s.proceed(t)
 	return model.ROK
 }
 
-// cancel deletes a queued or held message.
+// freeDelivery reports whether a client may make delivery id: no message ever had it.
+func (s *State) freeDelivery(id model.DeliveryID) bool {
+	return id > 0 && (!inRange(s.Deliveries, id) || s.Deliveries[id].State == model.DNone)
+}
+
 func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 	d := s.delivery(id)
 	switch d.State {
@@ -294,17 +234,13 @@ func (s *State) cancel(t model.ThreadID, id model.DeliveryID) bool {
 // unused reports whether a new thread may take ID t: no thread ever had it. The daemon picks
 // IDs, and one it gave a call that hasn't been stepped yet may be below a later one's.
 func (s *State) unused(t model.ThreadID) bool {
-	if t < 0 {
-		return false
-	}
-	return int(t) >= len(s.Threads) || !s.Threads[t].Exists && !s.Threads[t].Deleted && len(s.Threads[t].Parts) == 0
+	return t >= 0 && (!inRange(s.Threads, t) || !s.Threads[t].Exists)
 }
 
 // addThread makes thread t with a participant on inst, which opens with the person's settings.
 func (s *State) addThread(t model.ThreadID, title string, project model.ProjectID, inst model.InstanceID, settings []model.Setting) model.ParticipantID {
 	for len(s.Threads) <= int(t) {
-		s.Threads = append(s.Threads, model.Thread{Parent: model.NoThread, By: model.NoPart, Address: model.NoPart,
-			Project: model.NoProject})
+		s.Threads = append(s.Threads, model.Thread{Parent: model.NoThread, By: model.NoPart, Address: model.NoPart})
 	}
 	th := s.thread(t)
 	th.Exists, th.Title, th.Project, th.LastActive = true, title, project, s.Now
@@ -318,29 +254,30 @@ func (s *State) addThread(t model.ThreadID, title string, project model.ProjectI
 // turns through in.Turn, or an import of a native session; with in.Delivery, its first
 // message. A new thread without one is a draft.
 func (s *State) create(in model.Input) model.Result {
-	if !s.unused(in.Thread) || !s.instanceOK(in.Instance) {
-		return model.RInvalid
-	}
-	if in.Delivery < 0 || in.Delivery > 0 && int(in.Delivery) < len(s.Deliveries) && s.Deliveries[in.Delivery].State != model.DNone {
+	if !s.unused(in.Thread) || !s.instanceOK(in.Instance) || in.Delivery != 0 && !s.freeDelivery(in.Delivery) {
 		return model.RInvalid
 	}
 	var o model.Origin
 	var log []model.TurnID
 	switch in.Cmd {
 	case model.CImport:
+		if s.adopted(in.Instance, in.Text) {
+			return model.RInvalid // another client imported it: two threads would drive one session
+		}
 		o, in.Text = model.Origin{Kind: model.OriginImport, From: model.NoPart, Key: in.Text}, ""
 	case model.CFork:
-		tu := s.findTurn(in.Turn)
-		if tu == nil {
+		// Any thread that shows the turn will do: a fork has all its source had up to there.
+		shown := func(th model.Thread) bool { return !th.Deleted && slices.Contains(th.Log, in.Turn) }
+		from := slices.IndexFunc(s.Threads, shown)
+		if from < 0 {
 			return model.RInvalid
 		}
-		from := s.Threads[tu.Thread]
-		i := slices.Index(from.Log, in.Turn) // a turn is in its thread's log once it has ended
-		if i < 0 || s.Parts[tu.Part].Removed {
-			return model.RInvalid
-		}
-		o = model.Origin{Kind: model.OriginFork, From: tu.Part, At: in.Turn}
-		in.Project, log = from.Project, slices.Clone(from.Log[:i+1])
+		src := s.Threads[from]
+		o = model.Origin{Kind: model.OriginFork, From: s.findTurn(in.Turn).Part, At: in.Turn}
+		in.Project, log = src.Project, slices.Clone(src.Log[:slices.Index(src.Log, in.Turn)+1])
+	}
+	if in.Project != model.NoProject && (!inRange(s.Projects, in.Project) || !s.Projects[in.Project].Exists) {
+		return model.RInvalid // another client removed it
 	}
 	p := s.addThread(in.Thread, in.Text, in.Project, in.Instance, in.Settings)
 	th := s.thread(in.Thread)
@@ -352,64 +289,58 @@ func (s *State) create(in model.Input) model.Result {
 	return model.ROK
 }
 
-// delete tombstones t: what runs in it is stopped, its messages are canceled except one on its
-// way in or being checked, and its sessions are released once quiet. Its parent gets no reply.
-func (s *State) delete(t model.ThreadID) {
-	th := s.thread(t)
-	if th.Hold == model.HoldFrozen {
-		// freeze already dropped t's in-flight Prompt/Probe, so any head delivery left in
-		// the queue has nothing in flight and can be canceled; clearing HoldFrozen lets the
-		// normal Stop and release rules drain its remaining session on a shared process.
-		if h := s.head(t); h != 0 && s.Deliveries[h].State != model.DQueued {
-			d := s.delivery(h)
-			d.State, d.Held = model.DCanceled, model.HeldNo
-			s.popHead(t, h)
+// adopted reports whether a thread's agent still has inst's native session key, by an import.
+func (s *State) adopted(inst model.InstanceID, key string) bool {
+	return slices.ContainsFunc(s.Threads, func(th model.Thread) bool {
+		return th.Origin.Key == key &&
+			s.Parts[th.Parts[0]].Instance == inst && s.inUse(s.Parts[th.Parts[0]])
+	})
+}
+
+// inUse reports whether p has a session, or may get one.
+func (s *State) inUse(p model.Participant) bool {
+	return p.Session != model.SNone || !p.Removed && !s.Threads[p.Thread].Deleted
+}
+
+// delete tombstones root and every thread under it: what runs in them is stopped, their
+// messages are canceled except one on its way in or being checked, and their sessions are
+// released once quiet. Their parents get no reply.
+func (s *State) delete(root model.ThreadID) {
+	for _, t := range s.subtree(root) {
+		th := s.thread(t)
+		if th.Deleted {
+			continue
 		}
-		th.Hold = model.HoldNone
-	}
-	s.stop(t, false)
-	th.Deleted, th.Archived, th.Owes = true, true, false
-	for _, p := range th.Parts {
-		if s.Parts[p].PendingTitle {
-			s.part(p).PendingTitle = false
-		}
-	}
-	for _, d := range s.index().delivers[t] {
-		if st := s.Deliveries[d].State; st == model.DQueued || st == model.DHeld {
+		th.Hold = model.HoldNone // a frozen thread's too
+		s.stop(t, false)
+		th.Deleted, th.Archived, th.Owes = true, true, false
+		for _, d := range s.index().delivers[t] {
 			s.cancel(t, d)
 		}
 	}
-	s.touch(t)
 }
 
-// removePart takes p out of t once it has no turn running, no pending cut check or origin
-// open, and no message on its way in: its queued and held messages are canceled, and its
-// session is released once quiet.
+// removePart takes p out of t once it has no turn running, no pending cut check, fork or
+// import, and no message on its way in. Its session is released once quiet, and messages to it
+// are canceled, except a child's answer, which goes to the thread's next agent.
 func (s *State) removePart(t model.ThreadID, p model.ParticipantID) model.Result {
-	pt := s.Parts[p]
-	h := s.head(t)
-	if pt.Removed || pt.Running != 0 || pt.Cut != model.CutNone || s.opening(p) ||
+	pt, th := s.part(p), s.thread(t)
+	next := slices.IndexFunc(th.Parts, func(q model.ParticipantID) bool { return q != p && !s.Parts[q].Removed })
+	if h := s.head(t); next < 0 || // a thread keeps one agent; delete it instead
+		pt.Running != 0 || pt.Cut != model.CutNone || s.opening(p) ||
 		h != 0 && s.Deliveries[h].To == p && s.Deliveries[h].State != model.DQueued {
 		return model.RInvalid
 	}
-	th := s.thread(t)
-	next := model.NoPart
-	for _, q := range th.Parts {
-		if q != p && !s.Parts[q].Removed {
-			next = q
-			break
-		}
-	}
-	if next == model.NoPart {
-		return model.RInvalid // a thread keeps one agent; delete it instead
-	}
-	w := s.part(p)
-	w.Removed, w.PendingTitle = true, false
+	pt.Removed, pt.PendingTitle = true, false
 	if th.Address == p {
-		th.Address = next
+		th.Address = th.Parts[next]
 	}
 	for _, d := range s.index().delivers[t] {
-		if dl := s.Deliveries[d]; dl.To == p && (dl.State == model.DQueued || dl.State == model.DHeld) {
+		switch dl := s.Deliveries[d]; {
+		case dl.To != p:
+		case dl.Kind == model.DReply && (dl.State == model.DQueued || dl.State == model.DHeld):
+			s.delivery(d).To = th.Address
+		default:
 			s.cancel(t, d)
 		}
 	}
@@ -417,7 +348,7 @@ func (s *State) removePart(t model.ThreadID, p model.ParticipantID) model.Result
 }
 
 func (s *State) instanceOK(i model.InstanceID) bool {
-	return i >= 0 && int(i) < len(s.Instances) && s.Instances[i].Exists
+	return inRange(s.Instances, i) && s.Instances[i].Exists
 }
 
 // setup applies a command on projects or instances.
@@ -428,14 +359,18 @@ func (s *State) setup(in model.Input) model.Result {
 			return model.RInvalid
 		}
 		grow(&s.Projects, int(in.Project))
-		if s.Projects[in.Project].Exists {
-			return model.RInvalid
+		if s.Projects[in.Project].Rev != 0 {
+			return model.RInvalid // an ID is used once: a removed project's processes may still run
 		}
 		*s.project(in.Project) = model.Project{Exists: true, Name: in.Text, Path: in.Path}
 		return model.ROK
 	case model.CInstanceAdd:
-		if in.Instance < 0 || s.instanceOK(in.Instance) {
+		if in.Instance < 0 {
 			return model.RInvalid
+		}
+		grow(&s.Instances, int(in.Instance))
+		if i := s.Instances[in.Instance]; i.Exists || i.Rev != 0 {
+			return model.RInvalid // used once, as a project's is
 		}
 		s.addInstance(in.Instance, in.Scope, in.Provider, in.Text)
 		return model.ROK
@@ -448,33 +383,24 @@ func (s *State) setup(in model.Input) model.Result {
 		return model.ROK
 	case model.CInstanceRemove:
 		if !s.instanceOK(in.Instance) || slices.ContainsFunc(s.Parts, func(p model.Participant) bool {
-			th := s.Threads[p.Thread]
-			live := p.Session != model.SNone || p.Running != 0
-			return p.Instance == in.Instance && (live || !p.Removed && th.Exists && !th.Deleted)
+			return p.Instance == in.Instance && s.inUse(p)
 		}) {
 			return model.RInvalid
 		}
 		s.instance(in.Instance).Exists = false
 		return model.ROK
 	}
-	if in.Project < 0 || int(in.Project) >= len(s.Projects) || !s.Projects[in.Project].Exists {
+	if !inRange(s.Projects, in.Project) || !s.Projects[in.Project].Exists {
 		return model.RInvalid
 	}
 	if in.Cmd == model.CProjectRemove {
-		var threads []model.ThreadID
-		for i, th := range s.Threads {
-			if th.Exists && !th.Deleted && th.Project == in.Project {
-				threads = append(threads, model.ThreadID(i))
-			}
+		inUse := func(th model.Thread) bool { return th.Exists && !th.Deleted && th.Project == in.Project }
+		if !in.Force && slices.ContainsFunc(s.Threads, inUse) {
+			return model.RInvalid
 		}
-		if len(threads) > 0 {
-			if !in.Force {
-				return model.RInvalid
-			}
-			for _, u := range threads {
-				if !s.Threads[u].Deleted {
-					s.delete(u)
-				}
+		for t, th := range s.Threads {
+			if inUse(th) {
+				s.delete(model.ThreadID(t))
 			}
 		}
 		s.project(in.Project).Exists = false

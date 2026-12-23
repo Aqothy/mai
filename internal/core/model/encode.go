@@ -44,7 +44,7 @@ func (e *Enc) Effect(x Effect) {
 	e.Bool(x.Steer)
 	e.I(x.Lo)
 	e.I(x.Hi)
-	e.Bool(x.All)
+	e.I(x.Own)
 	e.U(uint8(x.Why))
 	e.S(x.Text)
 	e.I(int(x.Item))
@@ -104,6 +104,9 @@ func (e *Enc) Batch(b Batch) {
 		e.U(uint8(c.Row))
 		e.I(c.Key)
 		e.U(uint8(c.Op))
+		if c.Item != nil {
+			e.Item(*c.Item)
+		}
 		e.I(c.Offset)
 		e.S(c.Text)
 	}
@@ -143,7 +146,6 @@ func (e *Enc) Thread(th Thread) {
 		e.I(int(c))
 	}
 	e.U(uint8(th.Hold))
-	e.Bool(th.Force)
 	e.I(int(th.Parent))
 	e.I(int(th.By))
 	e.Bool(th.Owes)
@@ -167,17 +169,17 @@ func (e *Enc) Part(p Participant) {
 	e.U(uint8(p.Session))
 	e.I(int(p.Running))
 	e.I(p.Seen)
-	e.Bool(p.Lost)
+	e.I(p.Lost)
 	e.I(p.Tasks)
 	e.Bool(p.Stale)
 	e.Bool(p.Refused)
-	e.I(int(p.ForceGen))
 	e.U(uint8(p.Cut))
 	e.I64(p.CutAt)
 	e.Bool(p.AutoContinued)
 	e.Settings(p.Settings)
 	e.Settings(p.Pending)
 	e.Bool(p.PendingTitle)
+	e.S(p.SessionTitle)
 	e.Rev(p.Rev)
 }
 
@@ -187,6 +189,8 @@ func (e *Enc) Delivery(d Delivery) {
 	e.U(uint8(d.State))
 	e.U(uint8(d.Held))
 	e.Bool(d.Steer)
+	e.Bool(d.Stopping)
+	e.Bool(d.Replaced)
 	e.I(d.Resends)
 	e.I(int(d.Turn))
 	e.U(uint8(d.Kind))
@@ -205,6 +209,7 @@ func (e *Enc) Turn(t Turn) {
 	e.Bool(t.Stopping)
 	e.Bool(t.Interrupted)
 	e.Bool(t.ByAgent)
+	e.I(t.Seen)
 	e.Rev(t.Rev)
 }
 

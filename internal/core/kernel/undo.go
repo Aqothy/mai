@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -12,14 +11,15 @@ import (
 // than the whole state. A thread's slices are never written in place, only replaced or
 // appended to, so a shallow copy is its pre-image.
 type undo struct {
-	on         bool
 	instances  saved[model.Instance]
 	projects   saved[model.Project]
 	threads    saved[model.Thread]
 	parts      saved[model.Participant]
 	deliveries saved[model.Delivery]
 	turns      saved[model.Turn]
-	items      saved[model.Item]
+	items      saved[model.Item]     // a row that isn't Exists: the step made the item
+	ended      []model.ParticipantID // whose settled items leave memory once the step has reported them
+	forgot     []forgotten
 	requests   saved[model.Request]
 	asking     []model.RequestID
 	procs      saved[model.Proc]
@@ -29,7 +29,12 @@ type undo struct {
 	nextEffect model.EffectID
 	now        int64
 	rev        model.Rev
-	keys       []int // scratch buffer reused across collections in changes()
+	keys       []int // reused from row kind to row kind
+}
+
+type forgotten struct {
+	id model.ItemID
+	it *model.Item
 }
 
 type saved[T any] struct {
@@ -58,14 +63,15 @@ func (l *saved[T]) restore(rows *[]T) {
 
 func (s *State) begin() {
 	u := &s.undo
-	u.on = true
 	u.instances.begin(len(s.Instances))
 	u.projects.begin(len(s.Projects))
 	u.threads.begin(len(s.Threads))
 	u.parts.begin(len(s.Parts))
 	u.deliveries.begin(len(s.Deliveries))
 	u.turns.begin(len(s.Turns))
-	u.items.begin(len(s.Items))
+	u.items.begin(0)
+	clear(u.forgot)
+	u.forgot, u.ended = u.forgot[:0], u.ended[:0]
 	u.requests.begin(len(s.Requests))
 	u.asking = s.Asking
 	u.procs.begin(len(s.Procs))
@@ -73,7 +79,6 @@ func (s *State) begin() {
 	u.spawns, u.inflight, u.nextEffect, u.now, u.rev = len(s.Spawns), s.Inflight, s.NextEffect, s.Now, s.Rev
 }
 
-// rollback undoes the step u recorded.
 func (s *State) rollback(u *undo) {
 	s.idx = nil
 	u.instances.restore(&s.Instances)
@@ -82,7 +87,16 @@ func (s *State) rollback(u *undo) {
 	u.parts.restore(&s.Parts)
 	u.deliveries.restore(&s.Deliveries)
 	u.turns.restore(&s.Turns)
-	u.items.restore(&s.Items)
+	for _, f := range u.forgot {
+		s.Items[f.id] = f.it
+	}
+	for j, i := range u.items.ids {
+		if pre := u.items.rows[j]; pre.Exists {
+			*s.Items[model.ItemID(i)] = pre
+		} else {
+			delete(s.Items, model.ItemID(i))
+		}
+	}
 	u.requests.restore(&s.Requests)
 	s.Asking = u.asking
 	u.procs.restore(&s.Procs)
@@ -95,9 +109,7 @@ func (s *State) rollback(u *undo) {
 func (s *State) changes(b *model.Batch) {
 	u := &s.undo
 	emit := func(row model.Row, keys []int, rev func(int) *model.Rev) {
-		if cap(keys) > cap(u.keys) {
-			u.keys = keys
-		}
+		u.keys = keys
 		for _, k := range keys {
 			s.Rev++
 			*rev(k) = s.Rev
@@ -110,17 +122,16 @@ func (s *State) changes(b *model.Batch) {
 			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: row, Key: k, Op: op})
 		}
 	}
-	emit(model.RowThread, changed(u.keys[:0], &u.threads, s.Threads, sameThread, func(th *model.Thread) bool { return th.Exists || th.Deleted }), func(i int) *model.Rev { return &s.Threads[i].Rev })
+	emit(model.RowThread, changed(u.keys[:0], &u.threads, s.Threads, sameThread, func(th *model.Thread) bool { return th.Exists }), func(i int) *model.Rev { return &s.Threads[i].Rev })
 	emit(model.RowPart, changed(u.keys[:0], &u.parts, s.Parts, samePart, nil), func(i int) *model.Rev { return &s.Parts[i].Rev })
 	emit(model.RowDelivery, changed(u.keys[:0], &u.deliveries, s.Deliveries, same, func(d *model.Delivery) bool { return d.State != model.DNone }), func(i int) *model.Rev { return &s.Deliveries[i].Rev })
 	emit(model.RowTurn, changed(u.keys[:0], &u.turns, s.Turns, same, nil), func(i int) *model.Rev { return &s.Turns[i].Rev })
 	emit(model.RowProc, changed(u.keys[:0], &u.procs, s.Procs, sameProc, nil), func(i int) *model.Rev { return &s.Procs[i].Rev })
-	emit(model.RowClient, changed(u.keys[:0], &u.clients, s.Clients, sameClient, func(c *model.Client) bool { return c.LastSeq != 0 || len(c.Results) > 0 }), func(i int) *model.Rev { return &s.Clients[i].Rev })
+	emit(model.RowClient, changed(u.keys[:0], &u.clients, s.Clients, sameClient, func(c *model.Client) bool { return c.LastSeq != 0 }), func(i int) *model.Rev { return &s.Clients[i].Rev })
 	spawns := u.keys[:0]
 	for i := u.spawns; i < len(s.Spawns); i++ {
 		spawns = append(spawns, i)
 	}
-	u.keys = spawns
 	emit(model.RowSpawn, spawns, func(i int) *model.Rev { return &s.Spawns[i].Rev })
 	s.itemChanges(b)
 	emit(model.RowRequest, changed(u.keys[:0], &u.requests, s.Requests, same, func(r *model.Request) bool { return r.Exists }), func(i int) *model.Rev { return &s.Requests[i].Rev })
@@ -130,20 +141,14 @@ func (s *State) changes(b *model.Batch) {
 	s.finishReplies(b)
 }
 
-// finishReplies stamps the batch's revision onto non-replay replies and the matching entry
-// recorded in the client's result window.
+// finishReplies stamps the batch's revision onto the reply to a command taken now, and onto the
+// result just recorded for it.
 func (s *State) finishReplies(b *model.Batch) {
 	for i := range b.Replies {
-		r := &b.Replies[i]
-		if r.Replay || r.Result == model.ROutOfOrder {
-			continue
-		}
-		r.Rev = b.Rev
-		if r.Client >= 0 && r.Client < len(s.Clients) {
+		if r := &b.Replies[i]; !r.Replay && r.Result != model.ROutOfOrder {
+			r.Rev = b.Rev
 			rs := s.Clients[r.Client].Results
-			if n := len(rs); n > 0 && rs[n-1].Seq == r.Seq {
-				rs[n-1].Rev = b.Rev
-			}
+			rs[len(rs)-1].Rev = b.Rev
 		}
 	}
 }
@@ -152,16 +157,14 @@ func (s *State) finishReplies(b *model.Batch) {
 // the step added (skipping sparse empty slots created by grow when present is non-nil).
 func changed[T any](keys []int, l *saved[T], rows []T, same func(a, b *T) bool, present func(*T) bool) []int {
 	if len(l.ids) == 0 && l.n == len(rows) {
-		return nil
+		return keys // most collections, on every step
 	}
 	for j, i := range l.ids {
 		if !same(&l.rows[j], &rows[i]) {
 			keys = append(keys, i)
 		}
 	}
-	if len(keys) > 1 {
-		slices.Sort(keys)
-	}
+	slices.Sort(keys)
 	for i := l.n; i < len(rows); i++ {
 		if present == nil || present(&rows[i]) {
 			keys = append(keys, i)
@@ -171,47 +174,45 @@ func changed[T any](keys []int, l *saved[T], rows []T, same func(a, b *T) bool, 
 }
 
 // itemChanges records the items the step changed: a put when an item is new or its fields
-// changed, and an append from the old length when its text grew.
+// changed, and an append from the old length when its text grew. One that settled then leaves
+// memory.
 func (s *State) itemChanges(b *model.Batch) {
 	u := &s.undo.items
-	if len(u.ids) == 0 && u.n == len(s.Items) {
+	if len(u.ids) == 0 && len(s.undo.ended) == 0 {
 		return
 	}
 	keys := append(s.undo.keys[:0], u.ids...)
-	if len(keys) > 1 {
-		slices.Sort(keys)
-	}
-	for i := u.n; i < len(s.Items); i++ {
-		keys = append(keys, i)
-	}
+	slices.Sort(keys)
 	s.undo.keys = keys
 	for _, k := range keys {
-		it := &s.Items[k]
-		var pre model.Item
-		if k < u.n {
-			pre = u.rows[slices.Index(u.ids, k)]
-		}
-		if !sameFields(&pre, it) {
+		it, pre := s.Items[model.ItemID(k)], &u.rows[slices.Index(u.ids, k)]
+		if !sameFields(pre, it) {
 			s.Rev++
 			it.MetaRev, it.Rev = s.Rev, s.Rev
-			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k})
+			row := *it
+			row.Segs = nil
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k, Item: &row})
 		}
 		if it.Len > pre.Len {
 			s.Rev++
 			it.Rev = s.Rev
-			off := pre.Len
 			var delta string
-			if added := it.Segs[min(len(pre.Segs), len(it.Segs)):]; len(added) == 1 {
-				delta = added[0]
-			} else if len(added) > 1 {
-				delta = strings.Join(added, "")
+			if added := it.Segs[min(len(pre.Segs), len(it.Segs)):]; len(added) > 0 {
+				delta = added[0] // a step takes one event, so one delta
 			}
-			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k, Op: model.OpAppend, Offset: off, Text: delta})
+			b.Changes = append(b.Changes, model.Change{Rev: s.Rev, Row: model.RowItem, Key: k, Op: model.OpAppend, Offset: pre.Len, Text: delta})
 		}
+	}
+	for _, k := range keys {
+		if it := s.Items[model.ItemID(k)]; s.settledItem(it) {
+			s.undo.ended = append(s.undo.ended, it.Part)
+		}
+	}
+	for _, p := range s.undo.ended {
+		s.forget(p)
 	}
 }
 
-// sameFields compares two versions of an item but for its text.
 func sameFields(a, b *model.Item) bool {
 	return a.Exists == b.Exists && a.Thread == b.Thread && a.Part == b.Part && a.Turn == b.Turn && a.Kind == b.Kind &&
 		a.Status == b.Status && a.Fields == b.Fields
@@ -232,9 +233,9 @@ func sameProc(a, b *model.Proc) bool {
 func samePart(a, b *model.Participant) bool {
 	return a.Thread == b.Thread && a.Instance == b.Instance && a.Slot == b.Slot && a.Removed == b.Removed &&
 		a.Session == b.Session && a.Running == b.Running && a.Seen == b.Seen && a.Lost == b.Lost &&
-		a.Tasks == b.Tasks && a.Stale == b.Stale && a.Refused == b.Refused && a.ForceGen == b.ForceGen &&
+		a.Tasks == b.Tasks && a.Stale == b.Stale && a.Refused == b.Refused &&
 		a.Cut == b.Cut && a.CutAt == b.CutAt && a.AutoContinued == b.AutoContinued &&
-		a.PendingTitle == b.PendingTitle && a.Rev == b.Rev &&
+		a.PendingTitle == b.PendingTitle && a.SessionTitle == b.SessionTitle && a.Rev == b.Rev &&
 		slices.Equal(a.Settings, b.Settings) && slices.Equal(a.Pending, b.Pending)
 }
 
@@ -243,7 +244,7 @@ func samePart(a, b *model.Participant) bool {
 func sameThread(a, b *model.Thread) bool {
 	return a.Exists == b.Exists && a.Deleted == b.Deleted && a.Draft == b.Draft && a.Title == b.Title &&
 		a.Pinned == b.Pinned && a.Project == b.Project && len(a.Parts) == len(b.Parts) && a.Address == b.Address &&
-		slices.Equal(a.Queue, b.Queue) && a.Hold == b.Hold && a.Force == b.Force && a.Parent == b.Parent &&
+		slices.Equal(a.Queue, b.Queue) && a.Hold == b.Hold && a.Parent == b.Parent &&
 		len(a.Children) == len(b.Children) && a.By == b.By && a.Owes == b.Owes && a.Hops == b.Hops &&
 		a.Open == b.Open && a.LastActive == b.LastActive && a.Archived == b.Archived &&
 		len(a.Log) == len(b.Log) && a.Origin == b.Origin && a.Rev == b.Rev
@@ -259,60 +260,59 @@ func (s *State) Undone() State {
 
 // The accessors through which a step writes rows, so each is recorded before its first write.
 
-func write[T any](s *State, l *saved[T], rows []T, i int) *T {
-	if s.undo.on {
-		l.save(rows, i)
-	}
+func write[T any](l *saved[T], rows []T, i int) *T {
+	l.save(rows, i)
 	return &rows[i]
 }
 
 func (s *State) thread(t model.ThreadID) *model.Thread {
-	return write(s, &s.undo.threads, s.Threads, int(t))
+	return write(&s.undo.threads, s.Threads, int(t))
 }
 
 func (s *State) part(p model.ParticipantID) *model.Participant {
-	return write(s, &s.undo.parts, s.Parts, int(p))
+	return write(&s.undo.parts, s.Parts, int(p))
 }
 
 func (s *State) delivery(d model.DeliveryID) *model.Delivery {
-	return write(s, &s.undo.deliveries, s.Deliveries, int(d))
+	return write(&s.undo.deliveries, s.Deliveries, int(d))
 }
 
-func (s *State) proc(slot int) *model.Proc { return write(s, &s.undo.procs, s.Procs, slot) }
+func (s *State) proc(slot int) *model.Proc { return write(&s.undo.procs, s.Procs, slot) }
 
-func (s *State) item(i model.ItemID) *model.Item { return write(s, &s.undo.items, s.Items, int(i)) }
+func (s *State) item(i model.ItemID) *model.Item {
+	it := s.Items[i]
+	if it == nil {
+		it = &model.Item{}
+		s.Items[i] = it
+	}
+	if u := &s.undo; !slices.Contains(u.items.ids, int(i)) {
+		u.items.ids = append(u.items.ids, int(i))
+		u.items.rows = append(u.items.rows, *it)
+	}
+	return it
+}
 
 func (s *State) request(r model.RequestID) *model.Request {
-	return write(s, &s.undo.requests, s.Requests, int(r))
+	return write(&s.undo.requests, s.Requests, int(r))
 }
 
 func (s *State) instance(i model.InstanceID) *model.Instance {
-	return write(s, &s.undo.instances, s.Instances, int(i))
+	return write(&s.undo.instances, s.Instances, int(i))
 }
 
 func (s *State) project(p model.ProjectID) *model.Project {
-	return write(s, &s.undo.projects, s.Projects, int(p))
+	return write(&s.undo.projects, s.Projects, int(p))
 }
 
-func (s *State) client(c int) *model.Client { return write(s, &s.undo.clients, s.Clients, c) }
+func (s *State) client(c int) *model.Client { return write(&s.undo.clients, s.Clients, c) }
 
 func (s *State) turn(id model.TurnID) *model.Turn {
-	i, ok := s.turnAt(id)
-	if !ok {
-		return nil
-	}
-	return write(s, &s.undo.turns, s.Turns, i)
+	return write(&s.undo.turns, s.Turns, s.index().turns[id])
 }
 
-// findTurn reads turn id, or nil.
 func (s *State) findTurn(id model.TurnID) *model.Turn {
-	if i, ok := s.turnAt(id); ok {
+	if i, ok := s.index().turns[id]; ok {
 		return &s.Turns[i]
 	}
 	return nil
-}
-
-func (s *State) turnAt(id model.TurnID) (int, bool) {
-	i, ok := s.index().turns[id]
-	return i, ok
 }

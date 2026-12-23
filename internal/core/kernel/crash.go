@@ -1,134 +1,134 @@
 package kernel
 
-import "github.com/Aqothy/maiD/internal/core/model"
+import (
+	"slices"
 
-// procLost applies the crash rule to every session on a process that ended: a
-// crash, a Force stop, a release, or the daemon's own restart (restart). Work it cut is
-// checked once against the agent's own record before anything else is sent; then maiD
-// continues it by itself once, or the thread waits for its person.
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// procLost applies the crash rule to every session on a process that ended: a crash, a Force
+// stop, a release, or the daemon's own restart (restart). Work it cut is checked once against
+// the agent's own record before anything else is sent; then maiD continues it by itself once,
+// or the thread waits for its person. Work a Stop applied to isn't cut.
 func (s *State) procLost(slot int, restart bool) {
 	p := s.proc(slot)
-	lostGen := p.Gen
 	// Only a process that ended on its own says something about the provider.
-	unexpected := !restart && p.KillGen != lostGen && p.StopGen != lostGen
-	neverUp := p.State == model.PStarting
+	died := !restart && p.KillGen != p.Gen
+	starting := p.State == model.PStarting
 	p.State, p.KillGen, p.StopGen = model.PDown, 0, 0
-	s.touchProc(slot)
-	for _, part := range s.active(slot) {
+	// Whom the end concerns is settled first: one session's cut can change what another waits for.
+	lost := slices.DeleteFunc(slices.Clone(s.onSlot(slot)), func(q model.ParticipantID) bool {
+		return s.slot(q) != slot || s.dormant(q)
+	})
+	var idle []model.ParticipantID
+	for _, part := range lost {
 		pt := s.part(part)
 		t := pt.Thread
-		th := s.thread(t)
-		if !th.Exists {
-			continue
-		}
 		s.touch(t)
-		forced := pt.ForceGen != 0 && pt.ForceGen == lostGen
-		pt.ForceGen = 0
-		h := s.head(t)
-		mine := h != 0 && s.Deliveries[h].To == part
-		opening := pt.Session == model.SOpening || neverUp && (mine && !s.held(t) || s.eager(part))
-		s.lose(part)
+		opening := pt.Session == model.SOpening || starting
+		atRest := pt.Session == model.SLive && pt.Running == 0
 		pt.Session, pt.Stale = model.SNone, false
 		s.endSession(part)
-		lastActive := th.LastActive
-		running := pt.Running != 0
-		if running {
-			s.endTurn(part)
-		}
-		if th.Hold == model.HoldFrozen {
-			continue // nothing about a frozen thread changes until it is rebuilt
-		}
-		uncertain, unsure := false, false
-		if mine {
+		// A check that was pending has had its one try.
+		checkable := pt.Cut == model.CutNone && !s.caps(part).NoHistory
+		if h := s.head(t); s.Deliveries[h].State == model.DDispatching && s.Deliveries[h].To == part {
 			d := s.delivery(h)
-			switch {
-			case d.State == model.DDispatching && !s.noHistory(part):
-				d.State, uncertain = model.DUncertain, true
-			case d.State == model.DDispatching, d.State == model.DUncertain:
-				// Nothing to check it against, or its one check was cut too.
-				d.State, d.Held, unsure = model.DHeld, model.HeldMaybe, true
-				s.popHead(t, h)
-			}
-		}
-		prev := pt.Cut
-		pt.Cut = model.CutNone
-		switch {
-		case forced || prev == model.CutCheckOnly || th.Hold >= model.HoldStopped:
-			// The person ended it, acted since, or stopped it: settle the message on its way
-			// in, and continue nothing.
-			if uncertain {
+			d.State, pt.Cut = model.DUncertain, model.CutMessage
+			s.freed(t)
+			if d.Stopping {
 				pt.Cut = model.CutCheckOnly
 			}
-		case prev != model.CutNone, unsure, running && s.noHistory(part):
-			// Its one check was cut too, or there is nothing to check against: the person
-			// decides, and nothing is sent until they do.
-			s.hold(t, model.HoldCut)
-		case running:
-			pt.Cut, pt.CutAt = model.CutTurn, lastActive
-		case uncertain:
-			pt.Cut, pt.CutAt = model.CutMessage, lastActive
-		case unexpected && opening:
-			// The process ended before the session opened. Starting it again might end the
-			// same way, so the thread waits for its person, as when the open fails.
-			s.openFailed(t)
+		}
+		if r := pt.Running; r != 0 {
+			if !s.findTurn(r).Stopping && !pt.Removed {
+				pt.Cut = model.CutTurn
+			}
+			s.endTurn(part)
+		}
+		s.lose(part)
+		switch {
+		case pt.Cut != model.CutNone && checkable:
+			if pt.CutAt = s.Now; restart {
+				pt.CutAt = s.Threads[t].LastActive // when the daemon died isn't known
+			}
+		case pt.Cut != model.CutNone:
+			s.checked(part, model.ProbeUnknown, false)
+		case died && opening:
+			// The process ended before the session opened. Starting it again might end the same
+			// way, so the thread waits for its person, as when the open fails.
+			s.openFailed(part)
+		case died && atRest:
+			idle = append(idle, part)
+		}
+	}
+	for _, part := range idle {
+		// It is started again once, as cut work is continued once: a process that dies whenever it
+		// is idle would otherwise start forever.
+		if pt := s.part(part); s.wants(part) {
+			if pt.AutoContinued {
+				s.openFailed(part)
+			}
+			pt.AutoContinued = true
 		}
 	}
 	s.dropInflight(func(e model.Effect) bool { return e.Slot == slot })
 }
 
 // checked takes the one check's answer for a cut on p's session: did the agent take the
-// message that was on its way in (d, if any), and does its record show its last turn finished?
-func (s *State) checked(p model.ParticipantID, d model.DeliveryID, probe model.Probe, finished bool) {
+// message that was on its way in, if any, and does its record show its last turn finished?
+func (s *State) checked(p model.ParticipantID, probe model.Probe, finished bool) {
 	pt := s.part(p)
 	t := pt.Thread
-	th := s.thread(t)
-	cut := pt.Cut
+	cut, known := pt.Cut, probe != model.ProbeUnknown
 	pt.Cut = model.CutNone
-	taken := false
-	if d != 0 && s.Deliveries[d].State == model.DUncertain {
-		dl := s.delivery(d)
-		if probe == model.ProbeTaken {
-			dl.State, taken = model.DAccepted, true
-			th.Hops = dl.Hops
-			pt.Seen = dl.Hi
-		} else {
-			dl.State, dl.Held = model.DHeld, model.HeldNotArrived // nothing is sent again on its own
+	if h := s.head(t); s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p {
+		switch probe {
+		case model.ProbeTaken:
+			pt.Seen = s.Deliveries[h].Hi
+			s.settle(t, model.DAccepted, model.HeldNo)
+		case model.ProbeNotTaken:
+			s.settle(t, model.DHeld, model.HeldNotArrived) // nothing is sent again on its own
+			known = false
+		default:
+			s.settle(t, model.DHeld, model.HeldMaybe)
 		}
-		s.popHead(t, d)
 	}
 	switch {
-	case cut == model.CutCheckOnly, cut == model.CutNone: // the person acted after the cut
-	case d != 0 && !taken:
-		// It didn't arrive: the person decides whether to send it again, and what was
-		// queued behind it waits, so nothing overtakes it.
+	case cut == model.CutCheckOnly, cut == model.CutNone: // the person acted since
+	case !known:
+		// It didn't arrive, or nothing can tell: the person decides, and what was queued behind
+		// it waits, so nothing overtakes it.
 		s.hold(t, model.HoldCut)
-	case cut == model.CutMessage && !taken, finished:
+	case finished:
 		// Nothing was cut after all: the agent had finished its turn before its process
 		// ended. The next open's import brings its rows up to date.
+		pt.AutoContinued = false
 	default:
 		s.continueOrHold(p)
 	}
 }
 
 // continueOrHold continues p's cut work by itself, once, as Claude's app and t3code do, or
-// leaves it to the person: after a Stop, when it was already continued once and cut again,
-// on an archived thread, or when the cut is older than ContinueWithin.
+// leaves it to the person: when it was already continued once and cut again, or it may not.
 func (s *State) continueOrHold(p model.ParticipantID) {
 	pt := s.part(p)
 	t := pt.Thread
 	th := s.thread(t)
-	switch {
-	case th.Hold >= model.HoldStopped:
-	case pt.AutoContinued, th.Archived,
-		s.ContinueWithin > 0 && s.Now-pt.CutAt >= s.ContinueWithin:
+	if pt.AutoContinued || !s.mayContinue(p) {
 		s.hold(t, model.HoldCut)
-	default:
-		d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
-			Hops: th.Hops})
-		s.enqueue(t, d, true)
-		pt.AutoContinued = true
-		th.LastActive = s.Now
+		return
 	}
+	d := s.newDelivery(0, model.Delivery{Thread: t, To: p, State: model.DQueued, Kind: model.DContinue, Steer: true,
+		Hops: th.Hops})
+	s.enqueue(t, d, true)
+	pt.AutoContinued = true
+}
+
+// mayContinue reports whether maiD may continue p's cut work by itself: not on an archived
+// thread, nor once the cut is older than ContinueWithin.
+func (s *State) mayContinue(p model.ParticipantID) bool {
+	pt := s.Parts[p]
+	return !s.Threads[pt.Thread].Archived && s.Now-pt.CutAt < s.ContinueWithin
 }
 
 // lose forgets what p's provider was given when its session ends on an agent that can't
@@ -136,17 +136,9 @@ func (s *State) continueOrHold(p model.ParticipantID) {
 // and its first message hands over every turn. Zed offers no way back to such a session
 // (acp_thread `supports_session_history`); maiD keeps the chat, so it can continue there.
 func (s *State) lose(p model.ParticipantID) {
-	pt := s.part(p)
-	if (pt.Session == model.SLive || pt.Session == model.SClosing) && !s.caps(p).Resumable {
-		pt.Seen, pt.Lost = 0, true
-		if s.Threads[pt.Thread].Title != "" {
-			pt.PendingTitle = true
-		}
+	if !s.caps(p).Resumable {
+		pt := s.part(p)
+		pt.Seen, pt.Lost = 0, len(s.Threads[pt.Thread].Log)
+		pt.PendingTitle = s.Threads[pt.Thread].Title != ""
 	}
-}
-
-// noHistory reports whether a cut on p's session can't be checked: the provider keeps no
-// record to check against, or the session is gone with it.
-func (s *State) noHistory(p model.ParticipantID) bool {
-	return s.caps(p).NoHistory || s.Parts[p].Lost
 }

@@ -14,8 +14,8 @@ type (
 	ParticipantID int
 	InstanceID    int
 	ProjectID     int
-	ItemID        int // the adapter's, unique per daemon run
-	RequestID     int // the adapter's, unique per daemon run
+	ItemID        int // the host's, never one a stored row has
+	RequestID     int // the host's, never one a stored row has
 	Rev           int // one counter for every change to every row; it only goes up
 	DeliveryID    int
 	TurnID        int
@@ -48,7 +48,7 @@ type HeldWhy uint8
 const (
 	HeldNo         HeldWhy = iota
 	HeldStopped            // it was queued when the person pressed Stop
-	HeldNotArrived         // the check found it missing from the agent's own record
+	HeldNotArrived         // the check found it missing from the agent's own record, or the agent refused it
 	HeldMaybe              // it may not have arrived: the agent can't show its history, or the check was cut too
 )
 
@@ -69,11 +69,15 @@ type Delivery struct {
 	Held   HeldWhy
 	// Steer: go next. It joins the running turn where the agent can steer and the turn isn't
 	// being stopped; otherwise it goes to the front of the queue.
-	Steer   bool
-	Resends int // times a person sent it again after it was held as missing or unsure
-	Turn    TurnID
-	Kind    DKind
-	From    ThreadID // DReply: the child thread
+	Steer bool
+	// Stopping: a Stop came while it was on its way in, so it applies to the turn it starts.
+	Stopping bool
+	// Replaced: the person acted before the agent took this Continue, so it isn't sent again.
+	Replaced bool
+	Resends  int // times a person sent it again after it was held as missing or unsure
+	Turn     TurnID
+	Kind     DKind
+	From     ThreadID // DReply: the child thread
 	// Lo and Hi are the thread's turns (Thread.Log) rendered into the Prompt as handoff
 	// context, fixed when it is dispatched and committed with it: if the provider took it, the
 	// participant has seen through Hi, whichever way the kernel learns that (acceptance or the
@@ -94,6 +98,7 @@ type Turn struct {
 	Stopping    bool // a Stop applies to this turn until it ends
 	Interrupted bool // the interrupt went out; the provider reports the end
 	ByAgent     bool // an agent's brief or reply started it: it counts toward MaxRunning
+	Seen        int  // the thread's turns its agent had been given or made when it last took a message for it
 	Rev         Rev
 }
 
@@ -116,7 +121,7 @@ const (
 	HoldHops            // agents started HopLimit turns one after another without a person
 	HoldCut             // work was cut and maiD won't continue it by itself, or a message didn't arrive
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
-	HoldFrozen          // a self-check failed on a step that touched it; only Rebuild clears it
+	HoldFrozen          // a self-check failed on a step that touched it; only a rebuild or a delete clears it
 )
 
 // Cut is a cut waiting for its one check: whether the agent took the message that was on its
@@ -128,7 +133,7 @@ const (
 	CutMessage     // a message on its way in was cut; if the agent took it, its turn was cut too
 	CutTurn        // a running turn was cut
 	// CutCheckOnly: settle the message on its way in, but continue and hold nothing: the
-	// person acted after the cut, or ended the process with their own Force stop.
+	// person acted after the cut, or had stopped what was cut.
 	CutCheckOnly
 )
 
@@ -147,12 +152,11 @@ type Thread struct {
 	Address  ParticipantID   // the participant a message goes to unless it names one
 	Queue    []DeliveryID    // open deliveries, oldest first; only the head is dispatching or uncertain
 	Hold     Hold
-	Force    bool // shown as force-stopped; the kill itself is the process's (Proc.KillGen)
 	Parent   ThreadID
 	Children []ThreadID    // the threads its agents spawned, in order
 	By       ParticipantID // the parent's participant that spawned it: its reply goes there
 	Owes     bool          // a reply to the parent is due once this thread settles
-	Hops     int           // its latest turn's (Delivery.Hops); a turn the provider starts keeps them
+	Hops     int           // of its brief, then of the message each turn starts with; 0 once a person sends to it
 	// Open: a connected client shows this thread. The edge reports it when the first client
 	// starts showing it and when the last one stops; a restart clears it, since connections end
 	// with the daemon.
@@ -175,10 +179,10 @@ type Participant struct {
 	Session  SState
 	Running  TurnID
 	Seen     int // the thread's turns (Thread.Log) its provider has been given or made itself
-	// Lost: its session ended on an agent that can't reopen one (ACP without session/load
-	// or session/resume), so the provider has none of the thread. The next message goes to
-	// a new session with every turn, its own included.
-	Lost  bool
+	// Lost: its session ended on an agent that can't reopen one (ACP without session/load or
+	// session/resume), with its own turns among Thread.Log[:Lost]. Its next session starts empty,
+	// so its first message hands them over too.
+	Lost  int
 	Tasks int // background tasks the provider reports running in this session
 	// Stale: turns ran on the open session outside maiD (the adapter found the session file
 	// changed when maiD sent). The session is reopened, which imports them, before anything
@@ -188,12 +192,8 @@ type Participant struct {
 	// The warm set and memory pressure skip it until the provider next reports on the session
 	// or the clock ticks.
 	Refused bool
-	// ForceGen: the process generation the thread's Force stop named for this session. Its
-	// end is the person's doing, not a cut, so a message sent during the kill goes to the next
-	// process.
-	ForceGen Gen
-	Cut      Cut
-	CutAt    int64 // the thread's last activity before the cut (State.ContinueWithin)
+	Cut     Cut
+	CutAt   int64 // when it was cut, or, by a daemon restart, the thread's last activity before (State.ContinueWithin)
 	// AutoContinued: maiD sent Continue by itself, and no turn has ended since and the person
 	// hasn't acted. A second cut then waits for the person.
 	AutoContinued bool
@@ -207,6 +207,9 @@ type Participant struct {
 	// Reconciled when the session is live, so renames made while closed or during a kill
 	// reach the provider when the session opens and never deviate from maiD's title.
 	PendingTitle bool
+	// SessionTitle: the name its session last reported or was given. An adapter repeats it at
+	// each open, and a repeat isn't a new naming.
+	SessionTitle string
 	Rev          Rev
 }
 
@@ -263,11 +266,13 @@ var eKindNames = [...]string{EStart: "Start", EKill: "Kill", EStop: "Stop", EOpe
 	EInterrupt: "Interrupt", ERelease: "Release", EProbe: "Probe", EStopTask: "StopTask", ERespond: "Respond",
 	EConfigure: "Configure", ETitle: "Title"}
 
-func (k EKind) String() string {
-	if int(k) < len(eKindNames) {
-		return eKindNames[k]
+func (k EKind) String() string { return name(eKindNames[:], k) }
+
+func name[K ~uint8](names []string, k K) string {
+	if int(k) < len(names) {
+		return names[k]
 	}
-	return "EKind(" + strconv.Itoa(int(k)) + ")"
+	return "kind " + strconv.Itoa(int(k))
 }
 
 // Why says what asked for a release.
@@ -293,7 +298,7 @@ type Effect struct {
 	Turn     TurnID // EInterrupt: the turn to end; EPrompt with Steer: the turn to join
 	Steer    bool
 	Lo, Hi   int       // EPrompt: the handoff context it carries (Thread.Log[Lo:Hi], others' turns)
-	All      bool      // EPrompt: Thread.Log[Lo:Hi] includes Part's own turns, from a session it lost
+	Own      int       // EPrompt: of Part's own turns, it carries those in Thread.Log[Lo:Own], from a session it lost
 	Item     ItemID    // EStopTask
 	Request  RequestID // ERespond
 	Origin   Origin    // EOpen: how a new thread's session opens
@@ -348,7 +353,7 @@ const (
 // kept as the deltas that made it, so an append costs the delta and the text is joined once,
 // when read.
 type Item struct {
-	Exists bool
+	Exists bool // false only in a step's undo: the step made it
 	Thread ThreadID
 	Part   ParticipantID
 	Turn   TurnID
@@ -376,7 +381,7 @@ const (
 type ReqState uint8
 
 const (
-	ReqOpen      ReqState = iota // waiting for an answer, or for its answer to go out
+	ReqOpen      ReqState = iota // waiting for an answer
 	ReqAnswering                 // the answer is out
 	ReqClosed                    // answered, withdrawn, or gone with its session
 )
@@ -499,6 +504,7 @@ type Change struct {
 	Row    Row
 	Key    int // the row's index in its collection
 	Op     Op
+	Item   *Item  // OpPut of an item: its row but for the text, since the kernel drops an item that ended
 	Offset int    // OpAppend: where the appended text starts, in UTF-8 bytes
 	Text   string // OpAppend: the appended text delta (empty on redacted replays)
 }
@@ -514,10 +520,15 @@ const (
 	IProcStarted
 	IProcExited
 	IRecovered
-	ITick     // the clock moved on by one tick (the daemon passes wall time; the model counts)
+	ITick     // the clock moved on to At
 	IPressure // the OS reports memory pressure (polled while it lasts)
 	IView     // a client opened or closed a thread (Open)
 )
+
+var iKindNames = [...]string{ICommand: "Command", IAgent: "AgentCall", IEvent: "Event", IProcStarted: "ProcStarted",
+	IProcExited: "ProcExited", IRecovered: "Recovered", ITick: "Tick", IPressure: "Pressure", IView: "View"}
+
+func (k IKind) String() string { return name(iKindNames[:], k) }
 
 type CKind uint8
 
@@ -551,6 +562,15 @@ const (
 	CImport         // thread.import: new thread Thread adopts the native session Text of Instance
 )
 
+var cKindNames = [...]string{CSend: "send", CStop: "stop", CSendNow: "sendNow", CCancel: "cancel", CRebuild: "rebuild",
+	CSpawn: "spawn", CUpdate: "update", CCreate: "create", CDelete: "delete", CHandoff: "handoff", CMove: "move",
+	CPartAdd: "partAdd", CPartRemove: "partRemove", CPartRelease: "partRelease", CProjectAdd: "projectAdd",
+	CProjectUpdate: "projectUpdate", CProjectRemove: "projectRemove", CInstanceAdd: "instanceAdd",
+	CInstanceUpdate: "instanceUpdate", CInstanceRemove: "instanceRemove", CItemStop: "itemStop", CAnswer: "answer",
+	CConfig: "config", CFork: "fork", CImport: "import"}
+
+func (k CKind) String() string { return name(cKindNames[:], k) }
+
 // Fields says which fields a thread.update sets.
 type Fields uint8
 
@@ -565,14 +585,12 @@ type EvKind uint8
 const (
 	EvOpened EvKind = iota
 	EvAccepted
-	EvRejected // the Prompt wasn't taken: the turn had ended (a steer), or Stale
+	EvRejected // the Prompt wasn't taken: its turn had ended or takes none (a steer), Stale, or refused
 	EvTurnStarted
 	EvTurnEnded
 	EvDone
 	EvFailed
 	EvProbed
-	EvTaskStarted // Item: a background task's item
-	EvTaskEnded
 	EvItem          // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
 	EvAppend        // ItemAppend: Text extends Item's text
 	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
@@ -581,17 +599,25 @@ const (
 	EvTitle         // the agent named its session Text; the latest name, its or the person's, is the title
 )
 
+var evKindNames = [...]string{EvOpened: "Opened", EvAccepted: "Accepted", EvRejected: "Rejected",
+	EvTurnStarted: "TurnStarted", EvTurnEnded: "TurnEnded", EvDone: "Done", EvFailed: "Failed", EvProbed: "Probed",
+	EvItem: "Item", EvAppend: "Append", EvRequest: "Request",
+	EvRequestClosed: "RequestClosed", EvConfig: "Config", EvTitle: "Title"}
+
+func (k EvKind) String() string { return name(evKindNames[:], k) }
+
 type Probe uint8
 
 // The check's answer about the message on its way in, from the agent's own record.
 const (
-	ProbeTaken    Probe = iota // the record has the message
+	ProbeUnknown  Probe = iota // the check gave no answer
+	ProbeTaken                 // the record has the message
 	ProbeNotTaken              // the record doesn't
 )
 
 type Input struct {
 	Kind     IKind
-	At       int64 // wall-clock time in ms (0: leave Now unchanged, or advance by 1 on ITick)
+	At       int64 // wall-clock time in ms; 0 leaves Now unchanged
 	Client   int
 	Seq      int
 	Cmd      CKind
@@ -635,8 +661,8 @@ type Input struct {
 type Result uint8
 
 const (
-	ROK Result = iota
-	RAlreadyApplied // seq <= LastSeq and older than ClientResultWindow
+	ROK             Result = iota
+	RAlreadyApplied        // seq <= LastSeq and older than ClientResultWindow
 	ROutOfOrder
 	RInvalid
 	RFrozen // the thread is frozen; recorded as the command's result, so retries stop

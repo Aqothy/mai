@@ -26,6 +26,7 @@ type provider struct {
 // released, as after a day's use.
 func history(tb testing.TB, n int, shared bool) *provider {
 	s := New(n, 0, 1, shared)
+	s.ContinueWithin = 1 << 40
 	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
 	w := &provider{tb: tb, s: &s}
 	for t := range n {
@@ -70,10 +71,14 @@ func (w *provider) settle() {
 		case model.EOpen:
 			ev(model.Input{Ev: model.EvOpened})
 		case model.EPrompt:
+			if e.Steer {
+				ev(model.Input{Ev: model.EvAccepted, Turn: e.Turn})
+				break
+			}
 			w.turn++
 			ev(model.Input{Ev: model.EvAccepted, Turn: w.turn})
 			if !w.keep {
-				ev(model.Input{Ev: model.EvTurnEnded, Turn: w.turn})
+				w.step(model.Input{Kind: model.IEvent, Slot: e.Slot, Gen: e.Gen, Part: e.Part, Ev: model.EvTurnEnded, Turn: w.turn})
 			}
 		case model.ERelease:
 			ev(model.Input{Ev: model.EvDone})
@@ -114,7 +119,7 @@ func BenchmarkTick(b *testing.B) {
 	w := history(b, 10_000, true)
 	b.ResetTimer()
 	for range b.N {
-		w.step(model.Input{Kind: model.ITick})
+		w.step(model.Input{Kind: model.ITick, At: w.s.Now + 1})
 		w.settle()
 	}
 	b.StopTimer()
@@ -145,6 +150,7 @@ func BenchmarkDelta(b *testing.B) {
 // BenchmarkTreeSend measures sending into a 16-thread subagent tree under MaxRunning.
 func BenchmarkTreeSend(b *testing.B) {
 	s := New(1, 0, 1, true)
+	s.ContinueWithin = 1 << 40
 	s.IdleAfter, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 8, 4, 8
 	w := &provider{tb: b, s: &s}
 	for child := model.ThreadID(1); child < 16; child++ {
@@ -162,6 +168,30 @@ func BenchmarkTreeSend(b *testing.B) {
 	b.ReportMetric(float64(p99(w.took).Nanoseconds()), "p99-ns/step")
 }
 
+// BenchmarkFanOut measures an agent that calls 100 subagents at once, four of which may run at
+// a time, until all have answered.
+func BenchmarkFanOut(b *testing.B) {
+	for range b.N {
+		s := New(1, 0, 1, true)
+		s.IdleAfter, s.ContinueWithin, s.WarmMax, s.MaxRunning, s.HopLimit = 60, 1<<40, 8, 4, 8
+		w := &provider{tb: b, s: &s, keep: true}
+		w.send(0)
+		for child := model.ThreadID(1); child <= 100; child++ {
+			w.step(model.Input{Kind: model.IAgent, Slot: s.Parts[0].Slot, Gen: 1, Key: int(child), Thread: child})
+		}
+		w.settle()
+		for done := 0; done < 100; {
+			for p := 1; p < len(s.Parts); p++ {
+				if r := s.Parts[p].Running; r != 0 {
+					w.step(model.Input{Kind: model.IEvent, Slot: s.Parts[p].Slot, Gen: 1, Part: model.ParticipantID(p), Ev: model.EvTurnEnded, Turn: r})
+					w.settle()
+					done++
+				}
+			}
+		}
+	}
+}
+
 // TestStepCostFlat fails if a step's cost grows with the number of threads: the median step of
 // the same work among 10,000 threads must stay within a small factor of it among 1,000. A rule
 // that scans every thread or participant makes it about ten times slower.
@@ -173,7 +203,7 @@ func TestStepCostFlat(t *testing.T) {
 		w := history(t, n, shared)
 		for i := range 500 {
 			w.send(model.ThreadID(i * 7919 % n))
-			w.step(model.Input{Kind: model.ITick})
+			w.step(model.Input{Kind: model.ITick, At: w.s.Now + 1})
 			w.settle()
 		}
 		slices.Sort(w.took)

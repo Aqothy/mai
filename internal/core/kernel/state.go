@@ -1,12 +1,6 @@
-// Package kernel is maiD's deterministic kernel. It covers client
-// command sequences, threads and their participants, deliveries, turns, Stop and Force stop,
-// crashes and the one automatic Continue, sessions, provider processes with generations, idle
-// release, and the orchestration rules on top of them: spawns keyed by the agent's natural
-// key, replies when a child settles, and handoff context per participant.
-//
-// It does no I/O and reads no clock: time comes in as ticks. Step is a pure function of
-// (state, input), so the model checker in ./check runs this exact code through every
-// interleaving.
+// Package kernel decides everything maiD's daemon does, and does none of it: Step is a pure
+// function of (state, input), without I/O or a clock, so ./check can run this exact code through
+// every interleaving.
 package kernel
 
 import (
@@ -22,7 +16,10 @@ type State struct {
 	Parts      []model.Participant
 	Deliveries []model.Delivery // index is the delivery ID; 0 unused
 	Turns      []model.Turn
-	Items      []model.Item      // index is the adapter's item ID
+	// Items holds what may still change: a running turn's items, and any that runs on after its
+	// turn. A settled one's row is the store's alone, so memory grows with what runs, not with
+	// history.
+	Items      map[model.ItemID]*model.Item
 	Requests   []model.Request   // index is the adapter's request ID
 	Asking     []model.RequestID // requests not yet closed; never written in place
 	Procs      []model.Proc
@@ -30,10 +27,10 @@ type State struct {
 	Clients    []model.Client
 	Spawns     []model.Spawn
 	NextEffect model.EffectID
-	IdleAfter  int64 // release an unwatched idle session after this many ticks/ms; 0 = never
+	IdleAfter  int64 // release an unwatched idle session after this many ticks/ms
 	WarmMax    int   // quiet sessions no client shows kept open at most; 0 = no bound
 	// ContinueWithin: a cut older than this many ticks/ms isn't continued by itself (Claude's
-	// app uses 24 hours); 0 = no limit.
+	// app uses 24 hours).
 	ContinueWithin int64
 	// The tree's ceilings, 0 = none: how many levels below its root a thread may spawn into,
 	// how many turns agents started may run in a tree at once, and how many turns agents may
@@ -53,6 +50,7 @@ type State struct {
 func New(threads, deliveries, clients int, shared bool) State {
 	s := State{
 		Deliveries: make([]model.Delivery, deliveries+1),
+		Items:      map[model.ItemID]*model.Item{},
 		Clients:    make([]model.Client, clients),
 	}
 	scope := model.ScopeSession
@@ -73,7 +71,7 @@ func New(threads, deliveries, clients int, shared bool) State {
 func (s *State) AddPart(t model.ThreadID, inst model.InstanceID) model.ParticipantID {
 	p := model.ParticipantID(len(s.Parts))
 	slot := s.slotFor(inst, s.Threads[t].Project)
-	s.Parts = append(s.Parts, model.Participant{Thread: t, Instance: inst, Slot: slot})
+	s.Parts = append(s.Parts, model.Participant{Thread: t, Instance: inst, Slot: slot, PendingTitle: s.Threads[t].Title != ""})
 	s.proc(slot).Parts = append(s.Procs[slot].Parts, p)
 	th := s.thread(t)
 	th.Parts = append(th.Parts, p)
@@ -115,15 +113,13 @@ func (s *State) addInstance(i model.InstanceID, scope model.Scope, provider, set
 	}
 }
 
-// Clone returns a deep copy; the checker branches on it.
+// Clone returns a copy that steps apart from s; the checker branches on it. The slices rows hold
+// are never written in place, so the copies share them.
 func (s State) Clone() State {
 	c := s
 	c.Threads = make([]model.Thread, len(s.Threads))
 	for i, th := range s.Threads {
-		th.Parts = slices.Clone(th.Parts)
-		th.Queue = slices.Clone(th.Queue)
-		th.Children = slices.Clone(th.Children)
-		th.Log = slices.Clone(th.Log)
+		th.Parts, th.Children, th.Log = slices.Clip(th.Parts), slices.Clip(th.Children), slices.Clip(th.Log)
 		c.Threads[i] = th
 	}
 	c.Parts = slices.Clone(s.Parts)
@@ -132,20 +128,22 @@ func (s State) Clone() State {
 	c.Deliveries = slices.Clone(s.Deliveries)
 	c.Turns = slices.Clone(s.Turns)
 	c.idx = nil
-	c.Items = slices.Clone(s.Items)
-	for i := range c.Items {
-		c.Items[i].Segs = slices.Clone(c.Items[i].Segs)
+	c.Items = make(map[model.ItemID]*model.Item, len(s.Items))
+	for i, it := range s.Items {
+		cp := *it
+		cp.Segs = slices.Clip(it.Segs)
+		c.Items[i] = &cp
 	}
 	c.Procs = slices.Clone(s.Procs)
 	for i := range c.Procs {
-		c.Procs[i].Parts = slices.Clone(c.Procs[i].Parts)
+		c.Procs[i].Parts = slices.Clip(c.Procs[i].Parts)
 	}
-	c.Inflight = slices.Clone(s.Inflight)
+	c.Inflight = slices.Clip(s.Inflight)
 	c.Requests = slices.Clone(s.Requests)
-	c.Asking = slices.Clone(s.Asking)
+	c.Asking = slices.Clip(s.Asking)
 	c.Clients = slices.Clone(s.Clients)
 	for i := range c.Clients {
-		c.Clients[i].Results = slices.Clone(c.Clients[i].Results)
+		c.Clients[i].Results = slices.Clip(c.Clients[i].Results)
 	}
 	c.Spawns = slices.Clone(s.Spawns)
 	c.dirty = dirty{}

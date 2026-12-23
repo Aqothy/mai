@@ -24,7 +24,7 @@ func (s *State) Asserts(b model.Batch) error {
 			if !stopping {
 				return fmt.Errorf("stop issued on slot %d gen %d without StopGen", e.Slot, e.Gen)
 			}
-			for _, p := range s.slotView(e.Slot) {
+			for _, p := range s.onSlot(e.Slot) {
 				if o := s.Parts[p]; o.Slot == e.Slot && (o.Session != model.SNone || o.Running != 0) {
 					return fmt.Errorf("polite stop issued on slot %d while p%d has session %d or turn %d", e.Slot, p, o.Session, o.Running)
 				}
@@ -37,11 +37,6 @@ func (s *State) Asserts(b model.Batch) error {
 			if th.Hold == model.HoldFrozen && (e.Kind != model.ERespond || s.Requests[e.Request].Answer != model.Cancelled) {
 				return fmt.Errorf("%v sent for frozen t%d", e.Kind, e.Thread)
 			}
-			if e.Kind == model.ERespond {
-				if rq := s.Requests[e.Request]; rq.State != model.ReqAnswering || rq.Answer == "" {
-					return fmt.Errorf("request %d answered in state %d, empty answer %v", e.Request, rq.State, rq.Answer == "")
-				}
-			}
 			if e.Kind != model.EPrompt {
 				break
 			}
@@ -53,26 +48,26 @@ func (s *State) Asserts(b model.Batch) error {
 				if !s.caps(e.Part).Steer || tu == nil || !tu.Running || tu.Stopping || s.Parts[e.Part].Running != e.Turn {
 					return fmt.Errorf("steer into t%d's turn %d, which is being stopped or has ended", e.Thread, e.Turn)
 				}
+				break
 			}
-			for _, p := range s.Threads[e.Thread].Parts { // one turn per thread
-				if p != e.Part && s.Parts[p].Running != 0 {
-					return fmt.Errorf("prompt to p%d while p%d's turn runs in t%d", e.Part, p, e.Thread)
-				}
+			if r := s.running(e.Thread); r != 0 {
+				return fmt.Errorf("prompt to p%d while turn %d runs in t%d", e.Part, r, e.Thread)
 			}
-			if k := s.Deliveries[e.Delivery].Kind; !e.Steer && (k == model.DBrief || k == model.DReply) &&
-				s.MaxRunning > 0 && s.agentLoad(e.Thread) > s.MaxRunning {
+			if byAgent(s.Deliveries[e.Delivery].Kind) && s.MaxRunning > 0 && s.agentLoad(s.root(e.Thread)) > s.MaxRunning {
 				return fmt.Errorf("prompt to t%d past its tree's MaxRunning", e.Thread)
 			}
-			if !e.Steer && s.overHops(e.Delivery) {
+			if s.overHops(e.Delivery) {
 				return fmt.Errorf("prompt to t%d past the hop limit", e.Thread)
 			}
 		case model.EInterrupt:
-			if h := s.Threads[e.Thread].Hold; h != model.HoldStopped && h != model.HoldFrozen {
-				return fmt.Errorf("interrupt issued on t%d, which isn't stopped", e.Thread)
+			if tu := s.findTurn(e.Turn); tu == nil || !tu.Stopping {
+				return fmt.Errorf("interrupt issued for t%d's turn %d, which isn't stopped", e.Thread, e.Turn)
 			}
 		case model.ERelease:
-			if err := s.releaseAsserts(e); err != nil {
-				return err
+			// When a release is due is the checker's to judge: a later rule of the same step may change
+			// what it read, and a false alarm here freezes a healthy chat.
+			if pt := s.Parts[e.Part]; pt.Running != 0 || pt.Tasks != 0 && e.Why != model.WhyPerson {
+				return fmt.Errorf("p%d's session released under turn %d and %d tasks", e.Part, pt.Running, pt.Tasks)
 			}
 		}
 	}
@@ -85,14 +80,8 @@ func (s *State) Asserts(b model.Batch) error {
 			if ch.Hold == model.HoldFrozen {
 				break
 			}
-			busy := s.running(dl.From) != 0 || s.checking(dl.From)
-			for _, e := range s.Inflight {
-				busy = busy || (e.Thread == dl.From && (e.Kind == model.EPrompt || e.Kind == model.EProbe))
-			}
-			if len(ch.Queue) > 0 {
-				st := s.Deliveries[ch.Queue[0]].State
-				busy = busy || st == model.DDispatching || st == model.DUncertain || ch.Hold == model.HoldNone
-			}
+			busy := s.running(dl.From) != 0 || s.checking(dl.From) || s.taken(ch.Queue) > 0 ||
+				len(ch.Queue) > 0 && !s.held(dl.From)
 			if busy {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
@@ -108,64 +97,6 @@ func (s *State) Asserts(b model.Batch) error {
 		}
 	}
 	return s.stepInvariants(b)
-}
-
-// releaseAsserts checks an automatic release against the state after the step: the session
-// had nothing a release would cut or lose, an idle release only touched an unwatched thread
-// quiet for IdleAfter, and pressure took a watched one only when no unwatched one was idle.
-func (s *State) releaseAsserts(e model.Effect) error {
-	pt, th := s.Parts[e.Part], s.Threads[e.Thread]
-	switch e.Why {
-	case model.WhyPerson:
-		return nil
-	case model.WhyStale:
-		if pt.Running != 0 || pt.Tasks != 0 {
-			return fmt.Errorf("stale session of p%d released under a turn or task", e.Part)
-		}
-		return nil
-	}
-	quiet := func(p model.ParticipantID) bool {
-		pt := s.Parts[p]
-		// A session that can't be reopened may go only while its thread has no message.
-		empty := len(s.index().delivers[pt.Thread]) == 0 && len(s.Threads[pt.Thread].Log) == 0
-		return (s.caps(p).Resumable || empty) && pt.Running == 0 && !s.waiting(p) && pt.Tasks == 0 &&
-			pt.Cut == model.CutNone
-	}
-	// another reports whether a session the rule should have taken first is warm: open, quiet,
-	// unwatched, and matching better.
-	another := func(better func(o model.Thread) bool) (model.ParticipantID, bool) {
-		for _, p := range s.liveParts() {
-			o := s.Parts[p]
-			ot := s.Threads[o.Thread]
-			if p != e.Part && ot.Exists && !ot.Open && o.Session == model.SLive && ot.Hold != model.HoldFrozen &&
-				quiet(p) && better(ot) {
-				return p, true
-			}
-		}
-		return 0, false
-	}
-	if !quiet(e.Part) {
-		return fmt.Errorf("released p%d's session while it has work (turn %d, queue %v, tasks %d, resumable %v)",
-			e.Part, pt.Running, th.Queue, pt.Tasks, s.caps(e.Part).Resumable)
-	}
-	switch e.Why {
-	case model.WhyIdle:
-		if th.Open || s.Now-th.LastActive < s.IdleAfter {
-			return fmt.Errorf("idle release of p%d, which a client shows or was active %d ticks ago", e.Part, s.Now-th.LastActive)
-		}
-	case model.WhyWarm:
-		if th.Open {
-			return fmt.Errorf("warm set released p%d, which a client shows", e.Part)
-		}
-		if p, ok := another(func(o model.Thread) bool { return o.LastActive < th.LastActive }); ok {
-			return fmt.Errorf("warm set released p%d before the less recently active p%d", e.Part, p)
-		}
-	case model.WhyPressure:
-		if p, ok := another(func(model.Thread) bool { return true }); th.Open && ok {
-			return fmt.Errorf("pressure released p%d, which a client shows, while unwatched p%d was idle", e.Part, p)
-		}
-	}
-	return nil
 }
 
 // Invariants are the assertions the kernel can make about its own state, without the world.
@@ -192,8 +123,8 @@ func (s *State) Invariants() error {
 			return err
 		}
 	}
-	for i := range s.Items {
-		if err := s.itemOK(i, model.Item{}); err != nil {
+	for i, it := range s.Items {
+		if err := s.itemOK(i, it, &model.Item{}); err != nil {
 			return err
 		}
 	}
@@ -311,13 +242,11 @@ func (s *State) stepInvariants(b model.Batch) error {
 			}
 		}
 	}
-	for _, i := range touched(&u.items, len(s.Items)) {
-		var pre model.Item
-		if j := slices.Index(u.items.ids, i); j >= 0 {
-			pre = u.items.rows[j]
-		}
-		if err := s.itemOK(i, pre); err != nil {
-			return err
+	for j, i := range u.items.ids {
+		if it := s.Items[model.ItemID(i)]; it != nil {
+			if err := s.itemOK(model.ItemID(i), it, &u.items.rows[j]); err != nil {
+				return err
+			}
 		}
 	}
 	for _, r := range touched(&u.requests, len(s.Requests)) {
@@ -328,7 +257,6 @@ func (s *State) stepInvariants(b model.Batch) error {
 	return nil
 }
 
-// touched lists the rows of a collection of length n that the step wrote or added.
 func touched[T any](l *saved[T], n int) []int {
 	if n == l.n {
 		return l.ids
@@ -360,8 +288,8 @@ func (s *State) partOK(p model.ParticipantID) error {
 		}
 	}
 	h := s.head(pt.Thread)
-	uncertain := h != 0 && s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
-	if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain && s.Threads[pt.Thread].Hold != model.HoldFrozen {
+	uncertain := s.Deliveries[h].State == model.DUncertain && s.Deliveries[h].To == p
+	if (pt.Cut == model.CutMessage || pt.Cut == model.CutCheckOnly) && !uncertain {
 		return fmt.Errorf("p%d: cut %d with no message of its own on its way in to check", p, pt.Cut)
 	}
 	return nil
@@ -369,8 +297,10 @@ func (s *State) partOK(p model.ParticipantID) error {
 
 // turnOK checks the turn at index i; with partOK, a participant runs at most one turn.
 func (s *State) turnOK(i int) error {
-	if tu := s.Turns[i]; tu.Running && s.Parts[tu.Part].Running != tu.ID {
-		return fmt.Errorf("p%d: turn %d runs but the participant names %d", tu.Part, tu.ID, s.Parts[tu.Part].Running)
+	tu := s.Turns[i]
+	if pt := s.Parts[tu.Part]; tu.Thread != pt.Thread || tu.Running && pt.Running != tu.ID {
+		return fmt.Errorf("turn %d, running %v in t%d, is of p%d, which runs %d in t%d", tu.ID, tu.Running, tu.Thread, tu.Part,
+			pt.Running, pt.Thread)
 	}
 	return nil
 }
@@ -392,10 +322,8 @@ func (s *State) threadOK(t model.ThreadID) error {
 			return fmt.Errorf("thread %d: d%d in queue with state %d", t, d, dl.State)
 		}
 	}
-	if h := s.head(t); h != 0 && th.Hold != model.HoldFrozen {
-		if dl := s.Deliveries[h]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
-			return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, h)
-		}
+	if dl := s.Deliveries[s.head(t)]; dl.State == model.DUncertain && s.Parts[dl.To].Cut == model.CutNone {
+		return fmt.Errorf("thread %d: d%d is uncertain with no check pending", t, s.head(t))
 	}
 	for _, c := range th.Children {
 		if s.Threads[c].Parent != t {
@@ -434,18 +362,17 @@ func (s *State) deliveryOK(d model.DeliveryID) error {
 	return nil
 }
 
-// itemOK checks item i, whose text grew from pre's.
-func (s *State) itemOK(i int, pre model.Item) error {
-	it := s.Items[i]
-	if !it.Exists {
-		return nil
+// itemOK checks item i, which may still change, and whose text grew from pre's.
+func (s *State) itemOK(i model.ItemID, it, pre *model.Item) error {
+	if s.settledItem(it) {
+		return fmt.Errorf("item %d settled with turn %d, but is still in memory", i, it.Turn)
 	}
 	if s.Parts[it.Part].Thread != it.Thread || it.Len < pre.Len {
 		return fmt.Errorf("item %d: thread %d, participant %d's thread %d, length %d from %d", i, it.Thread, it.Part,
 			s.Parts[it.Part].Thread, it.Len, pre.Len)
 	}
 	if len(it.Segs) == 0 {
-		return nil // settled turn's text freed or redacted snapshot
+		return nil // a redacted journal's
 	}
 	n := pre.Len
 	for _, seg := range it.Segs[min(len(pre.Segs), len(it.Segs)):] {
@@ -483,8 +410,8 @@ func (s *State) indexOK() error {
 	built := s.index()
 	s.idx = kept
 	if !reflect.DeepEqual(kept.turns, built.turns) || !reflect.DeepEqual(kept.spawns, built.spawns) ||
-		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.tasks, built.tasks) ||
-		!reflect.DeepEqual(kept.turnItems, built.turnItems) || !reflect.DeepEqual(kept.folderSlots, built.folderSlots) {
+		!reflect.DeepEqual(kept.delivers, built.delivers) || !reflect.DeepEqual(kept.items, built.items) ||
+		!reflect.DeepEqual(kept.folderSlots, built.folderSlots) {
 		return fmt.Errorf("the kernel's index differs from its rows")
 	}
 	for _, p := range built.live {

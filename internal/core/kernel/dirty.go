@@ -13,30 +13,22 @@ import (
 // next round), so reconciling only the dirty ones gives the full pass's state and batch.
 // The checker asserts that against StepAll on every step.
 type dirty struct {
-	all         bool  // StepAll: every thread and slot, every round
-	changed     []int // threads the step changed, ascending
-	procPhase   bool
-	warm        bool // a thread changed since the warm set was last trimmed
+	all         bool           // StepAll: every thread and slot, every round
+	changed     []int          // threads the step changed, ascending
+	again       bool           // something was touched since the round began
+	warm        bool           // a thread changed since the warm set was last trimmed
+	full        model.ThreadID // the root of a tree the rules found at MaxRunning, or NoThread
 	cur         int
 	threads     []int // this round's, ascending
 	procs       []int
 	nextThreads []int
-	nextProcs   []int
 }
 
 func (d *dirty) reset(all bool) {
-	d.all = all
-	d.procPhase = false
-	d.warm = false
-	d.cur = -1
-	d.changed = d.changed[:0]
-	d.threads = d.threads[:0]
-	d.procs = d.procs[:0]
-	d.nextThreads = d.nextThreads[:0]
-	d.nextProcs = d.nextProcs[:0]
+	d.all, d.warm, d.full, d.cur = all, false, model.NoThread, -1
+	d.changed, d.threads, d.procs, d.nextThreads = d.changed[:0], d.threads[:0], d.procs[:0], d.nextThreads[:0]
 }
 
-// insert adds x to the ascending s, once.
 func insert[T cmp.Ordered](s []T, x T) []T {
 	if i, found := slices.BinarySearch(s, x); !found {
 		return slices.Insert(s, i, x)
@@ -45,18 +37,10 @@ func insert[T cmp.Ordered](s []T, x T) []T {
 }
 
 func (d *dirty) thread(t int) {
-	if !d.procPhase && t > d.cur {
+	if t > d.cur {
 		d.threads = insert(d.threads, t)
 	} else {
 		d.nextThreads = insert(d.nextThreads, t)
-	}
-}
-
-func (d *dirty) proc(slot int) {
-	if !d.procPhase || slot > d.cur {
-		d.procs = insert(d.procs, slot)
-	} else {
-		d.nextProcs = insert(d.nextProcs, slot)
 	}
 }
 
@@ -67,9 +51,10 @@ func (s *State) noteChanged(t model.ThreadID) {
 }
 
 // touch marks t changed: its own rules, its sessions' slots (which read its sessions, queue
-// and effects), its ancestors' (whether they settled) and, under MaxRunning, its tree's.
+// and effects) and its ancestors' (whether they settled).
 func (s *State) touch(t model.ThreadID) {
 	s.noteChanged(t)
+	s.dirty.again = true
 	if s.dirty.all {
 		return
 	}
@@ -77,17 +62,21 @@ func (s *State) touch(t model.ThreadID) {
 	s.dirty.thread(int(t))
 	s.alive(t)
 	for _, p := range s.Threads[t].Parts {
-		s.dirty.proc(s.slot(p))
+		s.dirty.procs = insert(s.dirty.procs, s.slot(p))
 	}
 	for p := s.Threads[t].Parent; p != model.NoThread; p = s.Threads[p].Parent {
 		s.dirty.thread(int(p))
 	}
-	if s.MaxRunning > 0 && (s.Threads[t].Parent != model.NoThread || len(s.Threads[t].Children) > 0) {
-		for _, u := range s.subtree(s.root(t)) {
-			if u != t {
-				s.dirty.thread(int(u))
-			}
-		}
+}
+
+// freed marks t's tree: a turn an agent started, or its message, no longer counts toward
+// MaxRunning, so one that waits may go. Only events free any, never a rule.
+func (s *State) freed(t model.ThreadID) {
+	if s.MaxRunning == 0 || s.dirty.all {
+		return
+	}
+	for _, u := range s.subtree(s.root(t)) {
+		s.dirty.thread(int(u))
 	}
 }
 
@@ -97,8 +86,8 @@ func (s *State) touchProc(slot int) {
 	if s.dirty.all {
 		return
 	}
-	s.dirty.proc(slot)
-	for _, p := range s.slotView(slot) {
+	s.dirty.procs = insert(s.dirty.procs, slot)
+	for _, p := range s.onSlot(slot) {
 		if s.Parts[p].Slot == slot {
 			s.dirty.thread(int(s.Parts[p].Thread))
 		}
@@ -110,7 +99,7 @@ func (s *State) touchProc(slot int) {
 func (s *State) reconcile(b *model.Batch) {
 	d := &s.dirty
 	for round := 0; ; round++ {
-		if round > MaxRounds {
+		if round > MaxRounds+len(s.Threads) {
 			panic("kernel: rules did not reach a fixpoint")
 		}
 		if d.all {
@@ -122,34 +111,26 @@ func (s *State) reconcile(b *model.Batch) {
 				d.procs = append(d.procs, slot)
 			}
 		}
-		changed := false
-		d.procPhase, d.cur = false, -1
+		d.again = false
+		d.cur = -1
 		for len(d.threads) > 0 {
 			d.cur, d.threads = d.threads[0], d.threads[1:]
-			if s.reconcileThread(model.ThreadID(d.cur), b) {
-				changed = true
-				s.touch(model.ThreadID(d.cur))
-			}
+			s.reconcileThread(model.ThreadID(d.cur), b)
 		}
-		d.procPhase, d.cur = true, -1
 		for len(d.procs) > 0 {
-			d.cur, d.procs = d.procs[0], d.procs[1:]
-			if s.reconcileProc(d.cur, b) {
-				changed = true
-				s.touchProc(d.cur)
-			}
+			var slot int
+			slot, d.procs = d.procs[0], d.procs[1:]
+			s.reconcileProc(slot, b)
 		}
-		// The warm set is one rule over every thread, so it runs once a round, after the rest.
-		if d.all || d.warm {
+		// The warm set looks across threads, so it waits until the rest have settled: a reply still
+		// to come makes its thread active.
+		if (d.all || d.warm) && !d.again {
 			d.warm = false
-			if s.trimWarm(b) {
-				changed = true
-			}
+			s.trimWarm(b)
 		}
-		if !changed {
+		if !d.again {
 			return
 		}
 		d.threads, d.nextThreads = d.nextThreads, d.threads[:0]
-		d.procs, d.nextProcs = d.nextProcs, d.procs[:0]
 	}
 }
