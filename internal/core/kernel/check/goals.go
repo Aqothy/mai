@@ -23,8 +23,9 @@ func goals(c *Config, n *Node) error {
 		}
 	}
 	for _, e := range n.K.Inflight {
-		// A hung process answers nothing; that is the agent's failure, and Force stop the cure.
-		if s := n.Slots[e.Slot]; !s.Alive || !s.Hung || s.Gen != e.Gen {
+		// A hung process answers nothing, and a cut session doesn't end while its turn ignores the
+		// interrupt; that is the agent's failure, and Force stop the cure.
+		if s := n.Slots[e.Slot]; (!s.Alive || !s.Hung || s.Gen != e.Gen) && (e.Kind != model.ERelease || !n.Parts[e.Part].Hung) {
 			return fmt.Errorf("terminal state with effects never answered: %v", n.K.Inflight)
 		}
 	}
@@ -58,7 +59,7 @@ func goals(c *Config, n *Node) error {
 func quiet(s *k.State, p model.ParticipantID) bool {
 	pt := s.Parts[p]
 	th := s.Threads[pt.Thread]
-	return pt.Session == model.SLive && th.Hold != model.HoldFrozen && pt.Running == 0 && pt.Tasks == 0 && !pt.Refused &&
+	return pt.Session == model.SLive && pt.Running == 0 && pt.Tasks == 0 && !pt.Refused &&
 		!slices.ContainsFunc(s.Asking, func(r model.RequestID) bool { return s.Requests[r].Part == p }) &&
 		(th.Sending == 0 || s.Deliveries[th.Sending].To != p) &&
 		!slices.ContainsFunc(th.Queue, func(d model.DeliveryID) bool { return s.Deliveries[d].To == p && th.Hold == model.HoldNone })
@@ -89,8 +90,8 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 			return fmt.Errorf("p%d waits on request %d, which maiD closed", p, r.ID)
 		}
 	}
-	if (tk.Stop || tk.Frozen) && w.Turn != 0 {
-		return fmt.Errorf("p%d's turn %d still runs in a stopped or frozen thread", p, w.Turn)
+	if tk.Stop && w.Turn != 0 {
+		return fmt.Errorf("p%d's turn %d still runs in a stopped thread", p, w.Turn)
 	}
 	for k, id := range settingIDs {
 		shown, pending := setting(pt.Pending, id)
@@ -99,12 +100,12 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 			shown = recorded
 		}
 		session, _ := setting(w.Settings, id)
-		if want := pk.Want[k].Value; shown != want || w.Open && !tk.Frozen && (session != want || recorded != session) {
+		if want := pk.Want[k].Value; shown != want || w.Open && (session != want || recorded != session) {
 			return fmt.Errorf("p%d's %s: wanted %q, maiD shows %q (session has %q, by maiD's record %q)", p, id, want,
 				shown, session, recorded)
 		}
 	}
-	if w.Open && !pk.Untold && !th.Deleted && !tk.Frozen {
+	if w.Open && !pk.Untold && !th.Deleted {
 		// Two agents in one thread each name their own session.
 		if (pk.Named || len(th.Parts) == 1) && th.Title != w.Rec.Title {
 			return fmt.Errorf("t%d is titled %q, but p%d's session is named %q", pt.Thread, th.Title, p, w.Rec.Title)
@@ -124,7 +125,7 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 			return fmt.Errorf("p%d's quiet session outlived the idle time with no client showing it", p)
 		}
 	}
-	if pt.Seen > 0 && !tk.Frozen && w.Key == pk.Key { // not one maiD never heard of
+	if pt.Seen > 0 && w.Key == pk.Key { // not one maiD never heard of
 		want := given(s, p, pt.Seen, w.LostAt)
 		if unheard(n, p) == 0 && len(w.Ctx) != len(want) || slices.ContainsFunc(want, func(id model.TurnID) bool { return count(w.Ctx, id) == 0 }) {
 			return fmt.Errorf("handoff: p%d's provider has %v, but maiD records it saw %v", p, w.Ctx, want)
@@ -137,12 +138,6 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 	s, tk := &n.D.State, n.PK.Threads[t]
 	th := s.Threads[t]
 	switch {
-	case (th.Hold == model.HoldFrozen) != tk.Frozen:
-		return fmt.Errorf("t%d: hold %d, but frozen is %v", t, th.Hold, tk.Frozen)
-	case tk.Frozen && th.Owes:
-		return fmt.Errorf("t%d froze, but its parent was never told", t)
-	case tk.Frozen:
-		return nil // it waits for its rebuild
 	case th.Deleted && tk.OpenFailed && pendingOrigin(th) && th.Origin.Kind == model.OriginImport && th.Hold != model.HoldOpenFailed:
 		return fmt.Errorf("t%d's import failed, but its hold is %d", t, th.Hold)
 	case pendingOrigin(th) && !th.Deleted && !tk.OpenFailed && !tk.Stop && th.Origin.Kind == model.OriginImport:
@@ -155,10 +150,6 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 		// Every message reaches the provider unless the person stopped the thread, or something
 		// only they can decide waits for them.
 		return fmt.Errorf("t%d: %v never delivered", t, th.Queue)
-	case th.Hold == model.HoldStopped && !tk.Stop,
-		th.Hold == model.HoldCut && !tk.MustWait,
-		th.Hold == model.HoldOpenFailed && !tk.OpenFailed:
-		return fmt.Errorf("t%d waits for its person (hold %d) with nothing for them to decide", t, th.Hold)
 	}
 	return nil
 }
@@ -171,7 +162,7 @@ func pendingOrigin(th model.Thread) bool {
 // not the kernel's flags.
 func excused(c *Config, n *Node, t model.ThreadID) bool {
 	tk := n.PK.Threads[t]
-	return tk.Stop || tk.Frozen || tk.MustWait || tk.OpenFailed || waits(c, n, t)
+	return tk.Stop || tk.MustWait || tk.OpenFailed || waits(c, n, t)
 }
 
 // waits reports whether t may wait for a person to answer or stop an agent: one of its own, or

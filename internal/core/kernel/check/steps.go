@@ -9,14 +9,14 @@ import (
 )
 
 // stepOK checks what every step must do whatever its input: account for each effect in flight,
-// kill what the person or a freeze ended and nothing else, and keep no more sessions than the
+// kill what the person or a cut ended and nothing else, and keep no more sessions than the
 // kernel's bounds say; and what the inputs that aren't commands do.
-func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) error {
+func (n *Node) stepOK(c *Config, old *kstate, in model.Input, cut []model.ThreadID, b model.Batch) error {
 	s := &n.K.State
-	if err := n.inflightOK(&old.State, s, in, b); err != nil {
+	if err := inflightOK(&old.State, s, in, cut, b); err != nil {
 		return err
 	}
-	if err := n.killsOK(old, in, b); err != nil {
+	if err := n.killsOK(old, in, cut, b); err != nil {
 		return err
 	}
 	if err := n.sessionsOK(c, old, in, b); err != nil {
@@ -25,6 +25,9 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) err
 	for p, pt := range s.Parts {
 		if pt.Stale && pt.Session == model.SNone {
 			return fmt.Errorf("p%d has no session, but it is to be reopened", p)
+		}
+		if slices.Contains(cut, pt.Thread) && p < len(old.Parts) && old.Parts[p].Session != model.SNone && (pt.Running != 0 || pt.Session != model.SNone && pt.Session != model.SCut) {
+			return fmt.Errorf("p%d's session goes on, though maiD lost track of it", p)
 		}
 	}
 	for t, th := range s.Threads {
@@ -45,14 +48,10 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) err
 	}
 	switch in.Kind {
 	case model.ICommand:
-		if r := b.Replies[0]; r.Result != model.ROK || r.Replay || in.Cmd != model.CSend && in.Cmd != model.CSendNow && in.Cmd != model.CRebuild {
+		if r := b.Replies[0]; r.Result != model.ROK || r.Replay || in.Cmd != model.CSend && in.Cmd != model.CSendNow {
 			break
 		}
-		t := in.Thread
-		if in.Cmd != model.CRebuild {
-			t = s.Deliveries[in.Delivery].Thread
-		}
-		for _, p := range s.Threads[t].Parts {
+		for _, p := range s.Threads[s.Deliveries[in.Delivery].Thread].Parts {
 			if s.Parts[p].Refused {
 				return fmt.Errorf("p%d's session isn't asked again to close, though its person acted", p)
 			}
@@ -60,13 +59,13 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, b model.Batch) err
 	case model.IEvent:
 		// A task that goes on is work, and so is what keeps a session from its release.
 		refused := in.Ev == model.EvFailed && slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.ID == in.Effect && e.Kind == model.ERelease })
-		if pt := s.Parts[in.Part]; n.taken(&old.State, in) && in.Ev != model.EvAppend && in.Ev != model.EvItem && pt.Refused != refused {
+		if pt := s.Parts[in.Part]; taken(&old.State, in) && in.Ev != model.EvAppend && in.Ev != model.EvItem && pt.Refused != refused {
 			return fmt.Errorf("p%d's refused release is on record: %v, after %v", in.Part, pt.Refused, in.Ev)
 		}
 		if in.Ev == model.EvRejected && !in.Stale && s.Parts[in.Part].Stale && !old.Parts[in.Part].Stale {
 			return fmt.Errorf("p%d's session is to be reopened, though nothing changed it", in.Part)
 		}
-		if t := s.Parts[in.Part].Thread; n.taken(&old.State, in) && (refused || in.Ev == model.EvItem && in.ItemKind == model.ItemTask) && s.Threads[t].LastActive != s.Now {
+		if t := s.Parts[in.Part].Thread; taken(&old.State, in) && (refused || in.Ev == model.EvItem && in.ItemKind == model.ItemTask) && s.Threads[t].LastActive != s.Now {
 			return fmt.Errorf("t%d isn't active, though %v says its agent works", t, in.Ev)
 		}
 	case model.IAgent:
@@ -117,28 +116,27 @@ func (n *Node) unsent(s *k.State, th model.Thread) model.DeliveryID {
 	return 0
 }
 
-// taken reports whether in's process is the one running, so the kernel takes what it says, but for
-// a command that fails as it is killed: that says nothing about the provider.
-func (n *Node) taken(old *k.State, in model.Input) bool {
+// taken reports whether in is from the process that runs now and a session maiD follows, so the
+// kernel takes what it says, but for a command that fails as its process is killed: that says nothing
+// about the provider. All that counts of a cut session is that it ended.
+func taken(old *k.State, in model.Input) bool {
 	p := old.Procs[in.Slot]
-	if in.Kind == model.IEvent && in.Ev == model.EvFailed {
-		t := old.Parts[in.Part].Thread
-		froze := old.Threads[t].Hold != model.HoldFrozen && n.K.Threads[t].Hold == model.HoldFrozen &&
-			old.Instances[p.Instance].Scope == model.ScopeSession
-		if p.State == model.PKilling || froze {
-			return false
-		}
+	if in.Gen != p.Gen || p.State < model.PUp || in.Kind == model.IEvent && in.Ev == model.EvFailed && p.State == model.PKilling {
+		return false
 	}
-	return in.Gen == p.Gen && p.State >= model.PUp
+	return old.Parts[in.Part].Session != model.SCut || slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.ID == in.Effect })
 }
 
-// inflightOK checks that an effect leaves Inflight only by its answer or its process's end, and
-// that none goes out while the same one is awaited.
-func (n *Node) inflightOK(old, s *k.State, in model.Input, b model.Batch) error {
+// inflightOK checks that an effect leaves Inflight only by its answer, its process's end or its
+// thread's cut, and that none goes out while the same one is awaited.
+func inflightOK(old, s *k.State, in model.Input, cut []model.ThreadID, b model.Batch) error {
 	want := slices.DeleteFunc(slices.Clone(old.Inflight), func(e model.Effect) bool {
+		if slices.Contains(cut, e.Thread) {
+			return true
+		}
 		switch in.Kind {
 		case model.IEvent:
-			return e.ID == in.Effect && n.taken(old, in)
+			return e.ID == in.Effect && taken(old, in)
 		case model.IProcStarted:
 			return e.Kind == model.EStart && e.Slot == in.Slot
 		case model.IProcExited:
@@ -175,24 +173,23 @@ func awaits(s *k.State, p model.ParticipantID) bool {
 			th.Draft && th.Open && !th.Archived && th.Hold == model.HoldNone && th.Address == p)
 }
 
-// killsOK checks that a process is killed exactly when the person's Force stop, or a freeze of
-// the thread it serves alone, covers it, or only threads they deleted have a session on it, or
-// they delete one while it starts and no other needs it.
-func (n *Node) killsOK(old *kstate, in model.Input, b model.Batch) error {
+// killsOK checks that a process is killed exactly when the person's Force stop, or the cut of the
+// session it serves alone, covers it, or only threads they deleted have a session on it, or they
+// delete one while it starts and no other needs it.
+func (n *Node) killsOK(old *kstate, in model.Input, cut []model.ThreadID, b model.Batch) error {
 	for slot, pr := range old.Procs {
 		want := pr.State == model.PKilling
 		for _, p := range pr.Parts {
 			t := old.Parts[p].Thread
 			force := in.Kind == model.ICommand && in.Cmd == model.CStop && in.Force && b.Replies[0].Result == model.ROK && !b.Replies[0].Replay &&
 				(t == in.Thread || in.Tree && inTree(&old.State, t, in.Thread)) && !old.Threads[t].Deleted
-			froze := old.Threads[t].Hold != model.HoldFrozen && n.K.Threads[t].Hold == model.HoldFrozen &&
-				old.Instances[pr.Instance].Scope == model.ScopeSession
+			alone := slices.Contains(cut, t) && old.Instances[pr.Instance].Scope == model.ScopeSession
 			// A start is t's if it waits for it, or if nobody does anymore.
 			starting := pr.State == model.PStarting && (awaits(&old.State, p) ||
 				!slices.ContainsFunc(pr.Parts, func(q model.ParticipantID) bool { return awaits(&old.State, q) }))
 			uses := old.Parts[p].Session != model.SNone || starting ||
 				slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.Part == p })
-			want = want || (force && uses || froze) && pr.State != model.PDown
+			want = want || (force && uses || alone) && pr.State != model.PDown
 		}
 		now := n.K.Procs[slot]
 		starting := now.State == model.PStarting || pr.State == model.PStarting && now.State == model.PKilling
@@ -230,13 +227,13 @@ func (n *Node) agentSpawns(c *Config, s *k.State, in model.Input) bool {
 			working++
 		}
 	}
-	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Archived || n.PK.Threads[caller].Frozen || s.Procs[in.Slot].State == model.PKilling
+	stopped := n.PK.Threads[caller].Stop || n.PK.Threads[caller].Archived || s.Procs[in.Slot].State == model.PKilling
 	if r := s.Parts[in.Part].Running; r != 0 {
 		stopped = stopped || n.PK.Turns[r].Stopped
 	} else if d := s.Threads[caller].Sending; d != 0 && s.Deliveries[d].To == in.Part {
 		stopped = stopped || n.PK.Deliveries[d].Stopped
 	}
-	return n.taken(s, in) && !stopped && !s.Threads[caller].Deleted && (c.MaxDepth == 0 || depth(s, caller) < c.MaxDepth) &&
+	return taken(s, in) && !stopped && !s.Threads[caller].Deleted && (c.MaxDepth == 0 || depth(s, caller) < c.MaxDepth) &&
 		(c.MaxRunning == 0 || working < c.MaxRunning) &&
 		!slices.ContainsFunc(s.Spawns, func(sp model.Spawn) bool { return sp.Key == in.Key }) &&
 		(int(in.Thread) >= len(s.Threads) || !s.Threads[in.Thread].Exists) && hasInstance(s, in.Instance)
@@ -265,7 +262,7 @@ func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch)
 		if pt.Refused && in.Kind == model.ITick {
 			return fmt.Errorf("p%d's refused release isn't tried again", p)
 		}
-		if th.Hold == model.HoldFrozen && !th.Archived || !pt.Refused && (!sp || th.Open) {
+		if !pt.Refused && (!sp || th.Open) {
 			continue
 		}
 		if due := th.LastActive + c.IdleAfter; wake == 0 || due < wake {
@@ -288,7 +285,7 @@ func (n *Node) sessionsOK(c *Config, old *kstate, in model.Input, b model.Batch)
 		}
 	}
 	for p, why := range released {
-		if why == model.WhyPerson || why == model.WhyStale {
+		if why == model.WhyPerson || why == model.WhyStale || why == model.WhyCut {
 			continue
 		}
 		if s.Threads[s.Parts[p].Thread].Open {

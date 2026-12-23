@@ -26,7 +26,7 @@ const (
 	Free              // the person gives any command the client offers (person.go, choices)
 	ProcHangs         // a process stops answering at any instant: starting, opening, taking a Prompt
 	Fails             // the provider refuses an effect, or a process never starts
-	Faults            // a kernel step fails its self-checks, which freezes the threads it touched
+	Faults            // a kernel step fails its self-checks, which cuts the sessions of the threads it touched
 	Tasks             // a turn starts a background task, which ends by itself or only when stopped
 	Ticks             // the clock moves on, alone or with any input
 	Outside           // a turn runs on an open session outside maiD (`claude --resume` in a terminal)

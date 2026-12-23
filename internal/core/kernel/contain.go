@@ -1,82 +1,78 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
+// ErrStop is part of the error of a failure Contained can't contain: the daemon stops, and its
+// restart is the cure.
+var ErrStop = errors.New("the kernel can't go on")
+
 // Contained steps in and runs check on the result, as the daemon runs its self-checks
-// (State.Asserts) before every commit. If the step panics or check fails, it is undone, and
-// taken again with the threads it changed frozen: what in reports still happened, and
-// everything else carries on. If that fails too, the threads are frozen and in is dropped.
-//
-// The error is the first failure. With an empty batch, freezing can't contain it (no thread
-// changed, a command fails still, or a process's end can't be taken): the daemon then stops, and
-// its restart is the cure.
+// (State.Asserts) before every commit. If the step panics or check fails, it is undone, and the
+// error says why. What was only asked of maiD then fails, and changes nothing. The rest did happen,
+// so maiD has lost track of the threads the step changed: they are cut, as if their agents had
+// crashed, and it is taken again. An event is then one of a cut session, so it changes nothing.
 func (s *State) Contained(in model.Input, check func(s *State, b model.Batch) error) (model.Batch, error) {
-	var freeze []model.ThreadID
-	var first error
-	for {
-		b, changed, err := s.try(in, freeze)
-		if err == nil {
-			err = check(s, b)
-		}
-		if err == nil {
-			return b, first
-		}
-		s.rollback(&s.undo)
-		if first == nil {
-			first = err
-		}
-		n := len(freeze)
-		for _, t := range changed {
-			// A thread the step made is gone with it.
-			if t := model.ThreadID(t); inRange(s.Threads, t) && s.Threads[t].Exists && !slices.Contains(freeze, t) {
-				freeze = append(freeze, t)
-			}
-		}
-		if len(freeze) > n {
-			continue
-		}
-		if n == 0 || in.Kind != model.IEvent && in.Kind != model.IAgent {
-			return model.Batch{}, first
-		}
-		in = model.Input{Kind: dropped}
+	b, changed, bug := s.try(in, nil, check)
+	if bug == nil {
+		return b, nil
 	}
+	switch in.Kind {
+	case model.ICommand:
+		in.Cmd, changed = refused, nil
+	case model.IAgent, model.IView:
+		in.Kind, changed = dropped, nil
+	}
+	b, _, err := s.try(in, changed, check)
+	if err != nil {
+		return model.Batch{}, errors.Join(ErrStop, bug, err)
+	}
+	return b, bug
 }
 
-// dropped is an input's kind when only the freeze it caused is left of it.
-const dropped model.IKind = 255
+// What is left of an input that failed: a command to answer, or nothing.
+const (
+	refused model.CKind = 255
+	dropped model.IKind = 255
+)
 
-func (s *State) try(in model.Input, freeze []model.ThreadID) (b model.Batch, changed []int, err error) {
+// try steps in, with the threads given cut first, and undoes the step if it fails. It returns the
+// threads the step changed.
+func (s *State) try(in model.Input, cut []model.ThreadID, check func(s *State, b model.Batch) error) (b model.Batch, changed []model.ThreadID, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("kernel panic: %v", r)
-			changed = s.dirty.changed
+		}
+		if err != nil {
+			for _, t := range s.dirty.changed {
+				changed = insert(changed, model.ThreadID(t))
+			}
+			s.rollback(&s.undo)
 		}
 	}()
-	b, changed = s.step(in, false, freeze)
-	return b, changed, nil
+	b = s.step(in, false, cut)
+	return b, nil, check(s, b)
 }
 
-// freeze stops a thread the plainest way: its work ends as by a Stop, a process of its own is
-// ended with it, and nothing else is sent for it until it is rebuilt or deleted. What its
-// provider reports is still recorded.
-func (s *State) freeze(t model.ThreadID) {
-	s.hold(t, model.HoldFrozen)
-	s.stopWork(t)
+// cut ends what runs in t by the crash rule, though its agents didn't crash: maiD lost track of
+// them. A process that serves t alone is ended too. On one that others share, only t's session is
+// (reconcilePart), and nothing it says is taken anymore.
+func (s *State) cut(t model.ThreadID) {
 	for _, p := range s.Threads[t].Parts {
-		s.undo.ended = append(s.undo.ended, p)
-		for _, i := range s.index().items[p] {
-			if it := s.Items[i]; it.Status == model.ItemRunning && !runningTask(it) {
-				s.item(i).Status = model.ItemFailed // its end won't be taken
-			}
+		had := s.Parts[p].Session != model.SNone
+		if s.lose(p) {
+			s.openFailed(p) // or what waits would run into the same bug again, perhaps forever
+		}
+		s.dropInflight(func(e model.Effect) bool { return e.Part == p })
+		if had {
+			s.part(p).Session = model.SCut
 		}
 		if s.perSession(p) {
 			s.kill(s.Parts[p].Slot)
 		}
 	}
-	s.touch(t)
 }

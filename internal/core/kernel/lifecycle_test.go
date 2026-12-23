@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -20,6 +21,16 @@ func (r rig) tick(at int64) model.Batch {
 
 // idle moves the clock on until every idle session is due to be released.
 func (r rig) idle() model.Batch { return r.tick(r.s.Now + r.s.IdleAfter) }
+
+// cut has maiD lose track of t.
+func (r rig) cut(t model.ThreadID) model.Batch {
+	r.Helper()
+	b := r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{t})
+	if err := errors.Join(r.s.Asserts(b), r.s.Invariants()); err != nil {
+		r.Fatal(err)
+	}
+	return b
+}
 
 func (r rig) exits(p model.ParticipantID) model.Batch {
 	r.Helper()
@@ -161,26 +172,16 @@ func TestDeleteReleases(t *testing.T) {
 	}
 }
 
-// A deleted thread frozen since stays frozen when its parent is deleted too.
-func TestDeleteTwice(t *testing.T) {
+// A process being killed as its session closes stays so once that has closed.
+func TestForceStopClosing(t *testing.T) {
 	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CSpawn, Thread: 1})
-	r.do(model.Input{Cmd: model.CDelete, Thread: 1})
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{1})
-	r.do(model.Input{Cmd: model.CDelete})
-	if h := r.s.Threads[1].Hold; h != model.HoldFrozen {
-		t.Fatalf("hold %d", h)
-	}
-}
-
-// Stop all leaves a frozen subagent frozen.
-func TestStopFrozenChild(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CSpawn, Thread: 1})
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{1})
-	r.do(model.Input{Cmd: model.CStop, Tree: true})
-	if h := r.s.Threads[1].Hold; h != model.HoldFrozen {
-		t.Fatalf("hold %d", h)
+	r.run(0, 1, resumable)
+	r.end(0)
+	release := r.only(r.idle(), model.ERelease)
+	r.only(r.do(model.Input{Cmd: model.CStop, Force: true}), model.EKill)
+	r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID})
+	if pr := r.s.Procs[r.s.Parts[0].Slot]; pr.State != model.PKilling {
+		t.Fatalf("process %+v", pr)
 	}
 }
 
@@ -324,34 +325,24 @@ func TestCantTake(t *testing.T) {
 	refused(r, model.Input{Cmd: model.CItemStop, Item: 1}, model.RInvalid)
 	r.do(model.Input{Cmd: model.CStop, Thread: 1, Force: true})
 	refused(r, model.Input{Cmd: model.CAnswer, Request: 1}, model.RInvalid)
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{1})
-	refused(r, model.Input{Cmd: model.CItemStop, Item: 1}, model.RFrozen)
 }
 
-// A freeze ends what the thread's items run, and they leave memory, so what comes after a rebuild
-// can't be joined to text with a gap. A background task's end is still to come.
-func TestFrozenItems(t *testing.T) {
+// A cut ends what the thread's items run, and they leave memory, so what comes after a reopen
+// can't be joined to text with a gap.
+func TestCutItems(t *testing.T) {
 	r := newRig(t, 1)
 	r.run(0, 1, resumable)
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1, ItemKind: model.ItemTask})
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 2, Turn: 1})
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 3, Turn: 1, Status: model.ItemDone})
-	b, _ := r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	var items []model.Item
-	for _, c := range b.Changes {
-		if c.Item != nil {
-			items = append(items, *c.Item)
+	failed := 0
+	for _, c := range r.cut(0).Changes {
+		if c.Item != nil && c.Item.Status == model.ItemFailed {
+			failed++
 		}
 	}
-	if len(items) != 1 || items[0].Status != model.ItemFailed || len(r.s.Items) != 1 || r.s.Items[1].Status != model.ItemRunning {
-		t.Fatalf("changed items %+v", items)
-	}
-	r = newRig(t, 1) // one that ended leaves too
-	r.run(0, 1, resumable)
-	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1, Status: model.ItemDone})
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	if len(r.s.Items) != 0 {
-		t.Fatalf("items %v", r.s.Items)
+	if failed != 2 || len(r.s.Items) != 0 || r.s.Parts[0].Tasks != 0 {
+		t.Fatalf("%d items failed, and %v are left", failed, r.s.Items)
 	}
 }
 
@@ -370,23 +361,18 @@ func TestFirstAfterStop(t *testing.T) {
 // A provider may refuse to end even a deleted or archived thread's session. The next tick asks
 // again, as for any its person ended.
 func TestReleaseRefused(t *testing.T) {
-	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
-	for i := range 4 {
-		end, frozen := []model.Input{{Cmd: model.CDelete}, archive}[i/2], i%2 == 1
+	for _, end := range []model.Input{{Cmd: model.CDelete}, {Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}} {
 		r := shared(t, resumable)
 		r.step(model.Input{Kind: model.IView, Thread: 1, Open: true})
 		r.s.IdleAfter = 100
 		r.end(0)
 		release := r.only(r.do(end), model.ERelease)
-		if frozen {
-			r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-		}
 		r.ev(0, model.Input{Ev: model.EvItem, Item: 1, ItemKind: model.ItemTask})
 		if b := r.ev(0, model.Input{Ev: model.EvFailed, Effect: release.ID}); b.Wake != 100 {
-			t.Fatalf("%v, frozen %v: woken at %d", end.Cmd, frozen, b.Wake)
+			t.Fatalf("%v: woken at %d", end.Cmd, b.Wake)
 		}
 		if e := r.only(r.tick(100), model.ERelease); e.Why != model.WhyPerson {
-			t.Fatalf("%v, frozen %v: released as %v", end.Cmd, frozen, e.Why)
+			t.Fatalf("%v: released as %v", end.Cmd, e.Why)
 		}
 	}
 }
@@ -504,13 +490,13 @@ func TestForkShownTurn(t *testing.T) {
 	r.do(model.Input{Cmd: model.CFork, Thread: 2, Turn: 1})
 }
 
-// A frozen thread answers at once, though its turn, on a process others share, still ends.
-func TestFrozenAnswers(t *testing.T) {
+// A cut thread answers its parent, as one whose agent crashed does.
+func TestCutAnswers(t *testing.T) {
 	r := shared(t, resumable)
 	r.do(model.Input{Cmd: model.CSpawn, Part: 1, Thread: 2, Instance: 1})
 	e := r.only(r.ev(2, model.Input{Ev: model.EvOpened, Effect: r.s.Inflight[0].ID}), model.EPrompt)
 	r.ev(2, model.Input{Ev: model.EvAccepted, Effect: e.ID, Turn: 3})
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{2})
+	r.cut(2)
 	if r.s.Threads[2].Owes {
 		t.Fatal("its parent isn't told")
 	}
@@ -541,44 +527,6 @@ func TestForkAfterAnotherSpoke(t *testing.T) {
 	r.do(model.Input{Cmd: model.CSend, Thread: 1, Part: 1, Delivery: 3})
 	if e := r.only(r.started(1, caps), model.EOpen); e.Origin.Kind != model.OriginFork {
 		t.Fatalf("the fork opens as %+v", e.Origin)
-	}
-}
-
-// A rebuild reopens the session whatever it was doing: what its thread missed while frozen comes
-// with the import.
-func TestRebuildReopens(t *testing.T) {
-	r := newRig(t, 1)
-	r.run(0, 1, resumable)
-	r.end(0)
-	release := r.only(r.idle(), model.ERelease)
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.s.Procs[0].State = model.PUp // as on a process it shares
-	interrupt := r.only(r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 2}), model.EInterrupt)
-	r.do(model.Input{Cmd: model.CRebuild})
-	r.ev(0, model.Input{Ev: model.EvDone, Effect: interrupt.ID})
-	r.ev(0, model.Input{Ev: model.EvFailed, Effect: release.ID})
-	if b := r.end(0); !sends(b, model.ERelease, 0) {
-		t.Fatalf("effects %v, want the session reopened", b.Effects)
-	}
-
-	r = newRig(t, 1) // its provider refused to close it while it was frozen
-	r.run(0, 1, resumable)
-	r.end(0)
-	release = r.only(r.idle(), model.ERelease)
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.s.Procs[0].State = model.PUp
-	r.ev(0, model.Input{Ev: model.EvFailed, Effect: release.ID})
-	r.only(r.do(model.Input{Cmd: model.CRebuild}), model.ERelease)
-
-	r = newRig(t, 1) // one that never opened has nothing to reopen
-	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
-	open := r.only(r.started(0, resumable), model.EOpen)
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.s.Procs[0].State = model.PUp
-	r.do(model.Input{Cmd: model.CRebuild})
-	r.ev(0, model.Input{Ev: model.EvFailed, Effect: open.ID})
-	if r.s.Parts[0].Stale {
-		t.Fatal("a session that failed to open is to be reopened")
 	}
 }
 
@@ -872,16 +820,6 @@ func TestDeletedChildHangs(t *testing.T) {
 	r.exits(2)
 	if r.s.Threads[2].Owes {
 		t.Fatal("t2 never answers t0")
-	}
-}
-
-// A rebuild leaves open a session its agent can't reopen: there is no other record of it.
-func TestRebuildKeepsOnlySession(t *testing.T) {
-	r := shared(t, model.Caps{})
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.end(0)
-	if b := r.do(model.Input{Cmd: model.CRebuild}); sends(b, model.ERelease, 0) {
-		t.Fatal("the session is closed")
 	}
 }
 

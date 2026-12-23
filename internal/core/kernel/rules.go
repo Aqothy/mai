@@ -38,12 +38,14 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 	if th.Deleted && s.abandoned(pt.Slot) {
 		return // its process is ended
 	}
+	if pt.Session == model.SCut && !s.inFlight(model.ERelease, p) {
+		e := s.effect(model.ERelease, p)
+		e.Why = model.WhyCut
+		s.issue(b, e)
+	}
 	s.endWork(p, b)
 	if th.Archived && s.free(p) {
 		s.release(b, p, model.WhyPerson) // whatever waits in it: its person is done with it
-	}
-	if th.Hold == model.HoldFrozen {
-		return // nothing else is sent for a frozen thread
 	}
 
 	// A person's rename reaches the session whenever it is live, also after a reopen or a
@@ -55,7 +57,7 @@ func (s *State) reconcilePart(p model.ParticipantID, b *model.Batch) {
 	}
 
 	if pt.Stale && s.free(p) {
-		// Changed outside maiD, or rebuilt after a freeze: the next open imports the changes.
+		// Changed outside maiD: the next open imports the changes.
 		s.release(b, p, model.WhyStale)
 	}
 
@@ -172,7 +174,7 @@ func (s *State) waiting(p model.ParticipantID) bool {
 // releasable reports whether p's session may go without its person asking.
 func (s *State) releasable(p model.ParticipantID) bool {
 	th := s.Threads[s.Parts[p].Thread]
-	return th.Hold != model.HoldFrozen && !th.Archived && s.idle(p)
+	return !th.Archived && s.idle(p)
 }
 
 // trimWarm releases the least recently active quiet sessions no client shows, past WarmMax.
@@ -209,11 +211,11 @@ func (s *State) release(b *model.Batch, p model.ParticipantID, why model.Why) {
 // settled reports whether t has nothing left in motion: no turn, no Prompt out, no
 // message it will still dispatch, and every child settled with its reply sent: an answer still
 // owed to t is work t must take in before it answers. A held thread's queued messages wait for
-// a person, so they don't hold its answer back; a message on its way in does. A frozen thread is
-// settled: its parent is told, and can act on it. So is a deleted one, whose agent nobody can stop.
+// a person, so they don't hold its answer back; a message on its way in does. A deleted one
+// is settled: nobody can stop its agent.
 func (s *State) settled(t model.ThreadID) bool {
 	th := s.Threads[t]
-	if th.Hold == model.HoldFrozen || th.Deleted {
+	if th.Deleted {
 		return true
 	}
 	if s.running(t) != 0 || len(th.Queue) > 0 && (th.Hold == model.HoldNone || th.Sending != 0) {

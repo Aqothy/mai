@@ -16,32 +16,14 @@ func (s *State) procLost(slot int, restart bool) {
 	died, starting := !restart && p.State != model.PKilling, p.State == model.PStarting
 	p.State = model.PDown
 	lost := slices.DeleteFunc(slices.Clone(s.onSlot(slot)), func(q model.ParticipantID) bool {
-		return s.Parts[q].Slot != slot
+		return s.Parts[q].Slot != slot || s.dormant(q)
 	})
 	var failed []model.ParticipantID
 	for _, part := range lost {
-		pt := s.part(part)
-		t := pt.Thread
-		s.touch(t)
-		idle := pt.Running == 0
-		if d := s.Deliveries[s.Threads[t].Sending]; d.State == model.DDispatching && d.To == part {
-			idle = false
-			s.settle(t, model.DHeld, model.HeldMaybe)
-			if !d.Stopping {
-				s.hold(t, model.HoldCut)
-			}
-		}
-		if r := pt.Running; r != 0 {
-			if !s.findTurn(r).Stopping {
-				s.hold(t, model.HoldCut)
-			}
-			s.endTurn(part)
-		}
-		if died && idle && (starting || pt.Session == model.SOpening || pt.Session == model.SLive) {
+		session := s.Parts[part].Session
+		if s.lose(part) && died && (starting || session == model.SOpening || session == model.SLive) {
 			failed = append(failed, part)
 		}
-		pt.Session, pt.Stale = model.SNone, false
-		s.endSession(part)
 	}
 	for _, part := range failed {
 		// It ended with nothing running, and would start again at once, perhaps to end the same
@@ -49,6 +31,30 @@ func (s *State) procLost(slot int, restart bool) {
 		s.openFailed(part)
 	}
 	s.dropInflight(func(e model.Effect) bool { return e.Slot == slot })
+}
+
+// lose applies the crash rule to p, whose session is gone or cut, and reports whether p was idle.
+func (s *State) lose(p model.ParticipantID) (idle bool) {
+	pt := s.part(p)
+	t := pt.Thread
+	s.touch(t)
+	idle = pt.Running == 0
+	if d := s.Deliveries[s.Threads[t].Sending]; d.State == model.DDispatching && d.To == p {
+		idle = false
+		s.settle(t, model.DHeld, model.HeldMaybe)
+		if !d.Stopping {
+			s.thread(t).Hold = model.HoldCut
+		}
+	}
+	if r := pt.Running; r != 0 {
+		if !s.findTurn(r).Stopping {
+			s.thread(t).Hold = model.HoldCut
+		}
+		s.endTurn(p)
+	}
+	pt.Session, pt.Stale = model.SNone, false
+	s.endSession(p)
+	return idle
 }
 
 // lost records that p's next message goes to a session that holds nothing: its provider had none

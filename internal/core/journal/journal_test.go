@@ -74,9 +74,9 @@ func TestReportAndMinimize(t *testing.T) {
 	if v == nil {
 		t.Fatal("no turn ended")
 	}
-	r := Report{Check: v.Err.Error(), Journal: Segment{segs[0].Snapshot, segs[0].Inputs[:v.Step+1]}, Frozen: []model.ThreadID{0}}
+	r := Report{Check: v.Err.Error(), Journal: Segment{segs[0].Snapshot, segs[0].Inputs[:v.Step+1]}}
 	got, err := DecodeReport(r.Encode())
-	if err != nil || got.Check != r.Check || !slices.Equal(got.Frozen, r.Frozen) {
+	if err != nil || got.Check != r.Check {
 		t.Fatalf("the report didn't survive its file format: %+v, %v", got, err)
 	}
 	if w := Replay([]Segment{got.Journal}, check); w == nil || w.Step != v.Step || !errors.Is(w.Err, bug) {

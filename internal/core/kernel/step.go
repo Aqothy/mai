@@ -16,32 +16,29 @@ const MaxRounds = 16
 // Step applies one input, then runs the rules of what it touched to their fixpoint, and
 // returns what must happen once the changes are durable.
 func (s *State) Step(in model.Input) model.Batch {
-	b, _ := s.step(in, false, nil)
-	return b
+	return s.step(in, false, nil)
 }
 
 // StepAll is Step reconciling every thread and slot: the reference its dirty set is
 // checked against.
 func (s *State) StepAll(in model.Input) model.Batch {
-	b, _ := s.step(in, true, nil)
-	return b
+	return s.step(in, true, nil)
 }
 
-// step freezes the threads given (Contained) before it applies in. It also returns the
-// threads it changed.
-func (s *State) step(in model.Input, all bool, freeze []model.ThreadID) (model.Batch, []int) {
+// step cuts the threads given (Contained) before it applies in.
+func (s *State) step(in model.Input, all bool, cut []model.ThreadID) model.Batch {
 	var b model.Batch
 	s.dirty.reset(all)
 	s.begin()
 	if in.At > s.Now {
 		s.Now = in.At
 	}
-	for _, t := range freeze {
-		s.freeze(t)
+	for _, t := range cut {
+		s.cut(t)
 	}
 	switch in.Kind {
 	case model.ICommand:
-		s.command(in, &b, len(freeze) > 0)
+		s.command(in, &b)
 	case model.IAgent:
 		s.agent(in)
 	case model.IEvent:
@@ -94,14 +91,13 @@ func (s *State) step(in model.Input, all bool, freeze []model.ThreadID) (model.B
 	}
 	s.changes(&b)
 	b.Wake = s.cachedWake()
-	changed := s.dirty.changed
-	return b, changed
+	return b
 }
 
-// content reports whether in only streams what a turn says, which no rule reads: a delta then
-// costs its append. A background task's item is read, so it isn't.
+// content reports whether in only streams an item's text, which no rule reads: a delta then
+// costs its append.
 func content(in model.Input) bool {
-	return in.Kind == model.IEvent && (in.Ev == model.EvAppend || in.Ev == model.EvItem && in.ItemKind != model.ItemTask)
+	return in.Kind == model.IEvent && in.Ev == model.EvAppend
 }
 
 func (s *State) cachedWake() int64 {
@@ -122,7 +118,7 @@ func (s *State) nextWake() int64 {
 		th := s.Threads[pt.Thread]
 		// A refusal clears on the next tick, whatever then releases the session; an idle one goes
 		// if no client shows it.
-		if th.Hold == model.HoldFrozen && !th.Archived || !pt.Refused && (th.Open || !s.idle(p)) {
+		if !pt.Refused && (th.Open || !s.idle(p)) {
 			continue
 		}
 		due := th.LastActive + s.IdleAfter
@@ -148,7 +144,7 @@ func (s *State) stop(t model.ThreadID, force bool) {
 			}
 		}
 	}
-	s.hold(t, model.HoldStopped)
+	s.thread(t).Hold = model.HoldStopped
 	s.stopWork(t)
 	s.touch(t)
 }
@@ -182,12 +178,11 @@ func (s *State) agent(in model.Input) {
 		return
 	}
 	caller := s.Parts[in.Part].Thread
-	s.touch(caller)
 	if _, ok := s.index().spawns[in.Key]; ok {
 		return // a retried call: the child exists; the tool result names it
 	}
-	if s.stopped(caller) || p.State == model.PKilling || s.stopping(in.Part) {
-		return // a stopped agent starts no new work
+	if s.stopped(caller) || p.State == model.PKilling || s.Parts[in.Part].Session == model.SCut || s.stopping(in.Part) {
+		return // an agent that was stopped or cut starts no new work
 	}
 	if s.full(caller) {
 		return // the call fails with ceiling_exceeded
@@ -247,8 +242,11 @@ func (s *State) event(in model.Input) {
 	if in.Ev == model.EvFailed && p.State == model.PKilling {
 		return // the kill's doing, not the provider's word on the command, which the exit voids
 	}
+	if s.Parts[in.Part].Session == model.SCut && !s.hasInflight(func(e model.Effect) bool { return e.ID == in.Effect }) {
+		return // all that counts of it is that it ended
+	}
 	if content(in) {
-		s.stream(in)
+		s.append(in)
 		return
 	}
 	pt := s.part(in.Part)
@@ -302,7 +300,7 @@ func (s *State) event(in model.Input) {
 			// The agent refused it (Codex's input_too_large): sent again, it would again.
 			s.settle(pt.Thread, model.DHeld, model.HeldNotArrived)
 			if !d.Stopping { // the person has acted since
-				s.hold(pt.Thread, model.HoldCut)
+				s.thread(pt.Thread).Hold = model.HoldCut
 			}
 		}
 	case model.EvTurnStarted:
@@ -328,7 +326,7 @@ func (s *State) event(in model.Input) {
 		pt.Settings = merge(pt.Settings, in.Settings)
 	case model.EvRequestClosed:
 		s.closeRequest(in.Request)
-	case model.EvItem: // a background task's
+	case model.EvItem:
 		s.upsert(in)
 		th.LastActive = s.Now
 	}
@@ -381,20 +379,11 @@ func (s *State) outcome(e model.Effect, in model.Input) {
 	}
 }
 
-// stream applies an item's upsert or text append. A frozen thread takes neither: its rebuild
-// imports them.
-func (s *State) stream(in model.Input) {
-	t := s.Parts[in.Part].Thread
-	if s.Threads[t].Hold == model.HoldFrozen {
-		return
-	}
-	s.noteChanged(t)
-	if in.Ev == model.EvItem {
-		s.upsert(in)
-		return
-	}
+// append adds text to an item.
+func (s *State) append(in model.Input) {
+	s.noteChanged(s.Parts[in.Part].Thread)
 	if s.Items[in.Item] == nil {
-		return // it began while its thread was frozen
+		return // it ended, and its row is the store's alone
 	}
 	it := s.item(in.Item)
 	it.Len += len(in.Text) + in.TextLen
@@ -481,7 +470,6 @@ func (s *State) openFailed(p model.ParticipantID) {
 		// An import that fails leaves nothing, as in Codex and Claude: the thread goes, and
 		// its hold tells its person why, not the Stop that deleting it makes.
 		s.delete(t)
-		s.thread(t).Hold = model.HoldNone
 	}
-	s.hold(t, model.HoldOpenFailed)
+	s.thread(t).Hold = model.HoldOpenFailed
 }

@@ -1,8 +1,8 @@
 // Package journal is the repro journal. The kernel is
 // deterministic, so its inputs are a complete record of what it did. A segment has two parts:
 //
-//   - A state: what a run of the daemon recovered, or what a freeze left (State.Contained).
-//   - Every input the kernel stepped from it, in order. An input that froze a thread is the last:
+//   - A state: what a run of the daemon recovered, or what a failed step left (State.Contained).
+//   - Every input the kernel stepped from it, in order. One whose step failed is the last:
 //     a replay fails there, and can't go on as the daemon did.
 //
 // Replaying a segment reproduces every state and every effect exactly, on any machine. That
@@ -203,12 +203,10 @@ func standIn(s *string) {
 	}
 }
 
-// Report is the bug report file a freeze writes: the segment it ended, the check that failed and
-// the threads it froze. Replaying the segment with the kernel's self-checks fails at its last
-// input.
+// Report is the bug report file a failed step writes: the segment it ended and the check that
+// failed. Replaying the segment with the kernel's self-checks fails at its last input.
 type Report struct {
 	Check   string
-	Frozen  []model.ThreadID
 	Journal Segment
 }
 

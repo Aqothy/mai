@@ -12,14 +12,12 @@ import (
 // what the command says. What comes of it later is for the goals.
 func (n *Node) answered(old *kstate, in model.Input, fault bool, b model.Batch) error {
 	want := model.ROK
-	t, ok := named(&old.State, in)
+	_, ok := named(&old.State, in)
 	switch {
 	case fault:
-		want = model.RFrozen
+		want = model.RFailed
 	case !ok:
 		want = model.RInvalid
-	case t != model.NoThread && old.Threads[t].Hold == model.HoldFrozen && in.Cmd != model.CRebuild && in.Cmd != model.CDelete:
-		want = model.RFrozen
 	case !valid(&old.State, in):
 		want = model.RInvalid
 	}
@@ -64,7 +62,7 @@ func named(s *k.State, in model.Input) (model.ThreadID, bool) {
 			return 0, false
 		}
 		t = s.Items[in.Item].Thread
-	case model.CStop, model.CRebuild, model.CUpdate, model.CDelete, model.CPartAdd:
+	case model.CStop, model.CUpdate, model.CDelete, model.CPartAdd:
 	default:
 		return model.NoThread, true
 	}
@@ -107,8 +105,6 @@ func valid(s *k.State, in model.Input) bool {
 		return d.State == model.DQueued || d.State == model.DHeld
 	case model.CMove:
 		return d.State == model.DQueued
-	case model.CRebuild:
-		return s.Threads[in.Thread].Hold == model.HoldFrozen
 	case model.CSpawn:
 		return newThread && hasInstance(s, in.Instance) && !importing(s, s.Parts[in.Part].Thread)
 	case model.CPartAdd:
@@ -205,11 +201,6 @@ func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 			sent(func(e model.Effect) bool { return e.Kind == model.ERespond && e.Request == in.Request })
 	case model.CItemStop:
 		return sent(func(e model.Effect) bool { return e.Kind == model.EStopTask && e.Item == in.Item })
-	case model.CRebuild:
-		return th().Hold != model.HoldFrozen && !slices.ContainsFunc(th().Parts, func(p model.ParticipantID) bool {
-			is := s.Parts[p]
-			return old.Parts[p].Session == model.SLive && is.Session == model.SLive && is.Stale != s.Procs[is.Slot].Caps.Resumable
-		})
 	case model.CSpawn:
 		child := s.Threads[in.Thread]
 		return child.By == in.Part && isNew(s, child, in, s.Threads[s.Parts[in.Part].Thread].Project)

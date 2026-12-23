@@ -445,6 +445,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 type stepped struct {
 	k   *kstate
 	b   model.Batch
+	cut []model.ThreadID
 	err error
 }
 
@@ -469,17 +470,13 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 		r, ok = c.steps[key]
 	}
 	if !ok {
-		r.k, r.b, r.err = kernelStep(old, in, fault)
+		r.k, r.b, r.cut, r.err = kernelStep(old, in, fault)
 		if c.steps != nil {
 			if len(c.steps) >= maxSteps {
 				clear(c.steps)
 			}
 			c.steps[key] = r
 		}
-	}
-	if errors.Is(r.err, errStops) {
-		n.crash(c)
-		return n.step(c, model.Input{Kind: model.IRecovered}, false)
 	}
 	if r.err != nil {
 		return r.err
@@ -507,7 +504,7 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 	n.PK = n.PK.clone()
 	n.PK.fit(&n.K.State)
 	n.fit()
-	if err := n.note(c, old, in, fault, r.b); err != nil {
+	if err := n.note(c, old, in, fault, r.cut, r.b); err != nil {
 		return err
 	}
 	push(&n.Pending, r.b)
@@ -518,10 +515,7 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 	return nil
 }
 
-var (
-	errFault = errors.New("a fault the checker made")
-	errStops = errors.New("a failed step touched no thread to freeze, so the daemon stops")
-)
+var errFault = errors.New("a fault the checker made")
 
 // failing steps s on in, whose first self-check fails.
 func failing(s *k.State, in model.Input) (model.Batch, error) {
@@ -538,10 +532,60 @@ func failing(s *k.State, in model.Input) (model.Batch, error) {
 // nothing is an input's kind that no input has: a step that only runs the rules.
 const nothing model.IKind = 254
 
+// drops reports whether an input of kind is lost if taking it fails: whoever gave it is told, or, for
+// an event, maiD ends the session it lost track of. The rest are facts maiD must take.
+func drops(kind model.IKind) bool {
+	return kind == model.IEvent || kind == model.IAgent || kind == model.IView
+}
+
+// losesTrack returns the threads maiD loses track of when taking in fails: those whose session it is
+// from or ended, and those it would have changed. What was only asked of maiD loses it none.
+func losesTrack(old *kstate, in model.Input) []model.ThreadID {
+	after := old.Clone()
+	var lost []model.ThreadID
+	add := func(t model.ThreadID) {
+		if int(t) < len(old.Threads) && old.Threads[t].Exists && !slices.Contains(lost, t) {
+			lost = append(lost, t)
+		}
+	}
+	switch in.Kind {
+	case model.ICommand, model.IAgent, model.IView:
+		return nil
+	case model.IEvent:
+		if !taken(&old.State, in) {
+			return nil
+		}
+		add(old.Parts[in.Part].Thread)
+	case model.IRecovered:
+		for t := range after.Threads {
+			after.Threads[t].Open = false // clients that left are no change to follow
+		}
+	}
+	for p, pt := range old.Parts {
+		ended := in.Kind == model.IProcExited && in.Slot == pt.Slot || in.Kind == model.IRecovered && old.Procs[pt.Slot].State != model.PDown
+		if ended && (pt.Session != model.SNone || awaits(&old.State, model.ParticipantID(p))) {
+			add(pt.Thread)
+		}
+	}
+	for _, c := range after.Step(in).Changes {
+		switch c.Row {
+		case model.RowThread:
+			add(model.ThreadID(c.Key))
+		case model.RowPart:
+			add(after.Parts[c.Key].Thread)
+		case model.RowDelivery:
+			add(after.Deliveries[c.Key].Thread)
+		case model.RowTurn:
+			add(after.Turns[c.Key].Thread)
+		}
+	}
+	return lost
+}
+
 // kernelStep steps a copy of old and runs every check that needs only the kernel: its own
 // asserts, reconciling the dirty set against reconciling everything, undoing the step, and the
 // changes it reports against the rows that changed.
-func kernelStep(old *kstate, in model.Input, fault bool) (out *kstate, b model.Batch, err error) {
+func kernelStep(old *kstate, in model.Input, fault bool) (out *kstate, b model.Batch, cut []model.ThreadID, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("kernel panic: %v", r)
@@ -549,38 +593,45 @@ func kernelStep(old *kstate, in model.Input, fault bool) (out *kstate, b model.B
 	}()
 	s := old.Clone()
 	if fault {
-		b, err = failing(&s, in)
-		if len(b.Changes) == 0 { // it touched no thread to freeze, so the daemon stops
-			return nil, b, errStops
+		if b, err = failing(&s, in); !errors.Is(err, errFault) || errors.Is(err, k.ErrStop) {
+			return nil, b, nil, err
 		}
-		if !errors.Is(err, errFault) {
-			return nil, b, err
+		cut = losesTrack(old, in)
+		if drops(in.Kind) {
+			in = model.Input{Kind: nothing}
+		}
+		if err := checkChanges(&old.State, &s, in, b); err != nil {
+			return nil, b, nil, err
+		}
+		if (in.Kind == model.ICommand || in.Kind == nothing) && len(cut) == 0 && (len(b.Effects) > 0 ||
+			slices.ContainsFunc(b.Changes, func(c model.Change) bool { return c.Row != model.RowClient })) {
+			return nil, b, nil, fmt.Errorf("a step that failed still changed %v and sent %v", b.Changes, b.Effects)
 		}
 	} else {
 		full := old.Clone()
 		fb := full.StepAll(in)
 		b = s.Step(in)
 		if !sameStep(&s, b, &full, fb) {
-			return nil, b, fmt.Errorf("reconciling the dirty set differs from reconciling everything")
+			return nil, b, nil, fmt.Errorf("reconciling the dirty set differs from reconciling everything")
 		}
 		if fb = full.StepAll(model.Input{Kind: nothing}); len(fb.Changes)+len(fb.Effects) > 0 {
-			return nil, b, fmt.Errorf("the rules weren't done: run again, they change %v and send %v", fb.Changes, fb.Effects)
+			return nil, b, nil, fmt.Errorf("the rules weren't done: run again, they change %v and send %v", fb.Changes, fb.Effects)
 		}
 		u := s.Undone()
 		if !same(&u, &old.State, encodeState) {
-			return nil, b, fmt.Errorf("undoing the step doesn't restore the state before it")
+			return nil, b, nil, fmt.Errorf("undoing the step doesn't restore the state before it")
 		}
 		if err := checkChanges(&old.State, &s, in, b); err != nil {
-			return nil, b, err
+			return nil, b, nil, err
 		}
 		if err := s.Asserts(b); err != nil {
-			return nil, b, err
+			return nil, b, nil, err
 		}
 	}
 	if err := s.Invariants(); err != nil {
-		return nil, b, fmt.Errorf("the step's self-checks, over what it touched, missed: %v", err)
+		return nil, b, nil, fmt.Errorf("the step's self-checks, over what it touched, missed: %v", err)
 	}
-	return newState(s.Clone(), b.Wake), b, nil
+	return newState(s.Clone(), b.Wake), b, cut, nil
 }
 
 // commit lets the disk catch up with the kernel, then releases what waited for it.
@@ -864,14 +915,20 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERelease:
-		// A session with work keeps it: Claude Code at
-		// stdin EOF finishes its work first. The kernel learns it by the failure. A person who ends
-		// the session ends its task with it.
-		if w.Turn != 0 || len(w.Tasks) > 0 && e.Why != model.WhyPerson {
+		switch {
+		case e.Why == model.WhyCut:
+			if w.Hung {
+				return // its turn ignores the interrupt, so the session doesn't end
+			}
+		case w.Turn != 0 || len(w.Tasks) > 0 && e.Why != model.WhyPerson:
+			// A session with work keeps it: Claude Code at stdin EOF finishes its work first. The
+			// kernel learns it by the failure. A person who ends the session ends its task with it.
 			answer(model.Input{Ev: model.EvFailed})
 			return
 		}
-		w.sessW = sessW{Lost: c.NoResume}
+		w.sessW = sessW{Lost: w.Lost || c.NoResume && w.Open, Fresh: w.Fresh}
+		// Its agent's calls go with it: their credential was the session's.
+		s.FromMCP = slices.DeleteFunc(slices.Clone(s.FromMCP), func(in model.Input) bool { return in.Part == e.Part })
 		answer(model.Input{Ev: model.EvDone})
 		if perSession { // Claude Code exits once its session ends
 			s.Released = e.Gen
@@ -881,11 +938,11 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 }
 
 // canRefuse reports whether e's provider can turn it down: a process that never starts (the
-// agent isn't installed), or anything a session is asked but to change its settings, where the
-// values that start with "r" are refused.
+// agent isn't installed), or anything a session is asked but to end when cut, or to change its
+// settings, where the values that start with "r" are refused.
 func canRefuse(n *Node, e model.Effect) bool {
 	s := &n.Slots[e.Slot]
-	return e.Kind == model.EStart || e.Part != model.NoPart && s.Alive && s.Gen == e.Gen && !s.Hung && e.Kind != model.EConfigure
+	return e.Kind == model.EStart || e.Part != model.NoPart && s.Alive && s.Gen == e.Gen && !s.Hung && e.Kind != model.EConfigure && e.Why != model.WhyCut
 }
 
 func worldRefuses(n *Node, e model.Effect) {

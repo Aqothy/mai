@@ -47,7 +47,7 @@ type HeldWhy uint8
 const (
 	HeldNo         HeldWhy = iota
 	HeldNotArrived         // the agent refused it
-	HeldMaybe              // it was on its way in when the process ended
+	HeldMaybe              // it was on its way in when the process ended, or its session was cut
 )
 
 // DKind says who a delivery is from.
@@ -99,18 +99,18 @@ const (
 	SOpening
 	SLive
 	SClosing // a release is out; nothing is sent to the session until it answers
+	SCut     // maiD lost track of it (State.Contained): it is being ended, and nothing it says is taken
 )
 
 // Hold says why a thread's queue waits for its person. Holds are ordered: a higher one is
-// never replaced by a lower one, and a person's message clears any but HoldFrozen.
+// never replaced by a lower one, and a person's message clears any.
 type Hold uint8
 
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
-	HoldCut             // a process ended under a turn or a message on its way in, or the agent refused a message
+	HoldCut             // a process ended, or a session was cut, under a turn or a message on its way in, or the agent refused a message
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
-	HoldFrozen          // a self-check failed on a step that touched it; only a rebuild or a delete clears it
 )
 
 // Thread is a conversation: one queue, one hold, one turn at a time across its participants.
@@ -242,10 +242,11 @@ func name[K ~uint8](names []string, k K) string {
 type Why uint8
 
 const (
-	WhyPerson Why = iota // archive, delete, participant.release, Rebuild
+	WhyPerson Why = iota // archive, delete, participant.release
 	WhyIdle              // unwatched and idle for IdleAfter
 	WhyStale             // turns ran outside maiD on the open session: reopen it fresh
 	WhyWarm              // more quiet sessions nobody shows than WarmMax: the least recently active
+	WhyCut               // the session was cut: it ends whatever runs in it, and its answer is the last it says
 )
 
 // Effect is a command to the world. Every effect carries the generation it targets.
@@ -497,7 +498,6 @@ const (
 	CStop                 // thread.stop; Tree: Stop all, Force: Force stop
 	CSendNow              // delivery.send: a held or queued message goes next
 	CCancel               // delivery.cancel: a person deletes a held or queued message
-	CRebuild              // a frozen thread is rebuilt from the agent's own history
 	// thread.spawn: participant Part's thread gets child Thread, with an agent of Instance, and
 	// Part gets its answer. From an agent (IAgent), Key is its call's natural key.
 	CSpawn
@@ -520,7 +520,7 @@ const (
 	CImport         // thread.import: new thread Thread adopts the native session Text of Instance
 )
 
-var cKindNames = [...]string{CSend: "send", CStop: "stop", CSendNow: "sendNow", CCancel: "cancel", CRebuild: "rebuild",
+var cKindNames = [...]string{CSend: "send", CStop: "stop", CSendNow: "sendNow", CCancel: "cancel",
 	CSpawn: "spawn", CUpdate: "update", CCreate: "create", CDelete: "delete", CMove: "move",
 	CPartAdd: "partAdd", CPartRelease: "partRelease", CProjectAdd: "projectAdd",
 	CProjectUpdate: "projectUpdate", CProjectRemove: "projectRemove", CInstanceAdd: "instanceAdd",
@@ -612,7 +612,7 @@ const (
 	RAlreadyApplied        // seq <= LastSeq and older than ClientResultWindow
 	ROutOfOrder
 	RInvalid
-	RFrozen // the thread is frozen; recorded as the command's result, so retries stop
+	RFailed // taking it failed the kernel's self-checks, so it changed nothing; recorded, so retries stop
 )
 
 type Reply struct {

@@ -34,9 +34,6 @@ func (s *State) Asserts(b model.Batch) error {
 			if killing || stopping {
 				return fmt.Errorf("%v sent to slot %d gen %d, which is draining", e.Kind, e.Slot, e.Gen)
 			}
-			if th.Hold == model.HoldFrozen && (e.Kind != model.ERespond || s.Requests[e.Request].Answer != model.Cancelled) {
-				return fmt.Errorf("%v sent for frozen t%d", e.Kind, e.Thread)
-			}
 			if e.Kind != model.EPrompt {
 				break
 			}
@@ -59,7 +56,7 @@ func (s *State) Asserts(b model.Batch) error {
 			}
 		case model.ERelease:
 			// When a release is due is the checker's to judge: a later rule of the same step may change
-			// what it read, and a false alarm here freezes a healthy chat.
+			// what it read, and a false alarm here cuts a healthy chat.
 			if pt := s.Parts[e.Part]; pt.Running != 0 || pt.Tasks != 0 && e.Why != model.WhyPerson {
 				return fmt.Errorf("p%d's session released under turn %d and %d tasks", e.Part, pt.Running, pt.Tasks)
 			}
@@ -69,9 +66,6 @@ func (s *State) Asserts(b model.Batch) error {
 		if dl := s.Deliveries[d]; dl.Kind == model.DReply {
 			// A reply carries the child's answer, so it may only appear once the child is quiet.
 			ch := s.Threads[dl.From]
-			if ch.Hold == model.HoldFrozen {
-				continue
-			}
 			if s.running(dl.From) != 0 || len(ch.Queue) > 0 && (ch.Hold == model.HoldNone || ch.Sending != 0) {
 				return fmt.Errorf("reply from t%d created while it is still working", dl.From)
 			}
@@ -256,8 +250,8 @@ func (s *State) partOK(p model.ParticipantID) error {
 	for _, st := range []struct {
 		s model.SState
 		e model.EKind
-	}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}} {
-		if pt.Session == st.s && !s.inFlight(st.e, p) {
+	}{{model.SOpening, model.EOpen}, {model.SClosing, model.ERelease}, {model.SCut, model.ERelease}} {
+		if pt.Session == st.s && !s.inFlight(st.e, p) && (st.s != model.SCut || s.ready(p)) {
 			return fmt.Errorf("p%d is in session state %d with no effect for it in flight", p, pt.Session)
 		}
 	}

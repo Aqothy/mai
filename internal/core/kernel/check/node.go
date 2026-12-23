@@ -78,7 +78,7 @@ type sessW struct {
 	Turn     model.TurnID
 	Hung     bool         // this turn ignores interrupt
 	Stale    bool         // a turn ran on this session outside maiD since it opened
-	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so, or a rebuild
+	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so
 	Item     model.ItemID // the running item that isn't a task, and the turn it began in
 	ItemTurn model.TurnID
 	Tasks    []taskW

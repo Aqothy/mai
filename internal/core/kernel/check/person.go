@@ -25,11 +25,10 @@ type person struct {
 
 type threadP struct {
 	Stop    bool // the person's Stop applies, until they next act on the thread
-	Frozen  bool // a step that touched it failed its self-checks
 	Deleted bool // by its person, or an import that failed
 	// MustWait: since the person last acted on the thread, something happened that only they
-	// can decide: a process ended under a turn or a message on its way in, or the agent refused
-	// a message.
+	// can decide: a process ended, or a session was cut, under a turn or a message on its way in,
+	// or the agent refused a message.
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool
@@ -138,11 +137,6 @@ func choices(c *Config, n *Node) []*model.Input {
 	for t, th := range s.Threads {
 		t := model.ThreadID(t)
 		if !th.Exists || th.Deleted {
-			continue
-		}
-		if th.Hold == model.HoldFrozen {
-			add(model.Input{Cmd: model.CRebuild, Thread: t})
-			add(model.Input{Cmd: model.CDelete, Thread: t})
 			continue
 		}
 		for _, p := range th.Parts {
@@ -254,10 +248,7 @@ func answers(n *Node) []*model.Input {
 		if th.Deleted {
 			continue
 		}
-		switch {
-		case th.Hold == model.HoldFrozen:
-			out = append(out, &model.Input{Cmd: model.CRebuild, Thread: model.ThreadID(t)})
-		case th.Hold == model.HoldCut, th.Hold == model.HoldOpenFailed, th.Hold == model.HoldStopped && len(th.Queue) > 0:
+		if th.Hold == model.HoldCut || th.Hold == model.HoldOpenFailed || th.Hold == model.HoldStopped && len(th.Queue) > 0 {
 			// The person continues the participant whose work was cut, if one's was.
 			to := th.Address
 			for _, p := range th.Parts {
@@ -334,7 +325,7 @@ func (n *Node) overtaken(e model.Effect) model.DeliveryID {
 	return 0
 }
 
-// proceed records a person's go-ahead on t, by a message, by sending one now or by a rebuild.
+// proceed records a person's go-ahead on t, by a message or by sending one now.
 func (n *Node) proceed(t model.ThreadID) {
 	n.takenOut(t)
 	n.PK.Threads[t] = threadP{}
@@ -372,17 +363,13 @@ func (n *Node) stopped(old *kstate, t model.ThreadID) {
 }
 
 // note updates the person's record for a step the kernel took from old, and checks what it did
-// against it.
-func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.Batch) error {
+// against it. If it failed first (fault), cut are the threads maiD lost track of by that.
+func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, cut []model.ThreadID, b model.Batch) error {
 	pk := n.PK
-	for t := range old.Threads {
-		if t := model.ThreadID(t); n.K.Threads[t].Hold == model.HoldFrozen && old.Threads[t].Hold != model.HoldFrozen {
-			n.stopped(old, t)
-			tk := &pk.Threads[t]
-			*tk = threadP{Frozen: true, Stop: tk.Stop, Archived: tk.Archived, Deleted: tk.Deleted}
-		}
+	if fault && drops(in.Kind) {
+		in = model.Input{Kind: nothing}
 	}
-	n.noteCuts(old, in)
+	n.noteCuts(old, in, cut)
 	switch in.Kind {
 	case model.ICommand:
 		if r := b.Replies[0]; !r.Replay && r.Result != model.ROutOfOrder {
@@ -394,8 +381,8 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.
 			}
 		}
 	case model.IEvent:
-		if n.taken(&old.State, in) {
-			if in.Ev == model.EvAppend && old.Items[in.Item] == nil && c.Budget[Faults] == 0 {
+		if taken(&old.State, in) {
+			if in.Ev == model.EvAppend && old.Items[in.Item] == nil {
 				return fmt.Errorf("text for item %d, which maiD forgot", in.Item)
 			}
 			n.noteEvent(old, in)
@@ -414,7 +401,7 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, b model.
 			return err
 		}
 	}
-	if err := n.stepOK(c, old, in, b); err != nil {
+	if err := n.stepOK(c, old, in, cut, b); err != nil {
 		return err
 	}
 	return n.stopEnforced()
@@ -436,11 +423,6 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
 	case model.CCancel:
 		pk.Deliveries[in.Delivery].Canceled = true
-	case model.CRebuild:
-		n.proceed(in.Thread)
-		for _, p := range n.K.Threads[in.Thread].Parts {
-			n.Parts[p].Told = n.Parts[p].Open && !c.NoResume // the open that brings back what the thread missed is still to come
-		}
 	case model.CUpdate:
 		if in.Fields&model.FieldArchive != 0 && (in.Archive || pk.Threads[in.Thread].Archived) {
 			for u := range model.ThreadID(len(old.Threads)) {
@@ -526,7 +508,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		}
 	case model.EvTurnStarted:
 		// What starts on a process being killed ends with it.
-		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Archived || pk.Threads[pt.Thread].Frozen ||
+		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Archived ||
 			old.Procs[in.Slot].State == model.PKilling
 	case model.EvRequest:
 		if r := n.K.Requests[in.Request]; r.Thread != pt.Thread || r.Part != p || r.Turn != in.Turn || r.Kind != in.ReqKind {
@@ -536,7 +518,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		switch {
 		case e.Kind == model.EOpen && e.Origin.Kind == model.OriginFork:
 			pk.Parts[p].Opening = false // the provider can't fork it, so a new session is maiD's to open
-		case e.Kind == model.EOpen && !pk.Threads[pt.Thread].Frozen && !old.Threads[pt.Thread].Deleted &&
+		case e.Kind == model.EOpen && !old.Threads[pt.Thread].Deleted &&
 			(e.Origin.Kind == model.OriginImport && !pk.Threads[pt.Thread].Stop || n.awaited(old, p)):
 			pk.Threads[e.Thread].OpenFailed = true
 			if e.Origin.Kind == model.OriginImport { // an import that fails leaves nothing
@@ -604,14 +586,11 @@ func (n *Node) deletedTree(old *kstate, t model.ThreadID) {
 	n.PK.Threads[t].OpenFailed = true
 }
 
-// noteCuts records what a process's end left for the person to decide: the work it cut that
-// they hadn't stopped, or an agent that ended by itself with nothing running, while something
-// waited for it.
-func (n *Node) noteCuts(old *kstate, in model.Input) {
-	lost := func(slot int) bool {
-		if in.Kind == model.IRecovered {
-			return true
-		}
+// noteCuts records what the end of a process, or of a cut thread's sessions, left for the person to
+// decide: the work it cut that they hadn't stopped, or an agent that ended by itself with nothing
+// running, while something waited for it.
+func (n *Node) noteCuts(old *kstate, in model.Input, cut []model.ThreadID) {
+	exited := func(slot int) bool {
 		return in.Kind == model.IProcExited && in.Slot == slot && in.Gen == old.Procs[slot].Gen
 	}
 	worked := func(p model.ParticipantID) (works, cut bool) {
@@ -626,16 +605,16 @@ func (n *Node) noteCuts(old *kstate, in model.Input) {
 	}
 	for p, pt := range old.Parts {
 		tk := &n.PK.Threads[pt.Thread]
-		if _, cut := worked(model.ParticipantID(p)); lost(pt.Slot) && cut && !tk.Frozen && !old.Threads[pt.Thread].Deleted {
+		lost := in.Kind == model.IRecovered || exited(pt.Slot) || slices.Contains(cut, pt.Thread)
+		if _, unfinished := worked(model.ParticipantID(p)); lost && unfinished && !old.Threads[pt.Thread].Deleted {
 			tk.MustWait = true
 		}
 	}
 	for i, pt := range old.Parts {
 		p, th, tk, proc := model.ParticipantID(i), old.Threads[pt.Thread], &n.PK.Threads[pt.Thread], old.Procs[pt.Slot]
-		if in.Kind != model.IProcExited || !lost(pt.Slot) || proc.State == model.PKilling || th.Deleted || tk.Frozen || tk.Stop {
-			continue
-		}
-		if works, _ := worked(p); works || proc.State != model.PStarting && pt.Session != model.SOpening && pt.Session != model.SLive {
+		died := exited(pt.Slot) && proc.State != model.PKilling &&
+			(proc.State == model.PStarting || pt.Session == model.SOpening || pt.Session == model.SLive)
+		if works, _ := worked(p); works || !died && !slices.Contains(cut, pt.Thread) || th.Deleted || tk.Stop {
 			continue
 		}
 		importing := n.PK.Parts[p].Opening && th.Origin.Kind == model.OriginImport
@@ -676,7 +655,7 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 			return fmt.Errorf("d%d to p%d is gone, though nobody canceled it", d, dl.To)
 		}
 		if dl.State == model.DHeld && was != model.DHeld {
-			// Its process ended as it was on its way in, or an agent at rest refused it.
+			// Its session ended as it was on its way in, or an agent at rest refused it.
 			why, ok := model.HeldMaybe, was == model.DDispatching
 			if in.Kind == model.IEvent {
 				why = model.HeldNotArrived
@@ -715,7 +694,7 @@ func (n *Node) noteNew(c *Config, old *kstate, in model.Input) error {
 // answer to one of these, or NoThread.
 func working(s *k.State, t model.ThreadID) model.ThreadID {
 	th := s.Threads[t]
-	if th.Deleted || th.Hold == model.HoldFrozen {
+	if th.Deleted {
 		return model.NoThread
 	}
 	if th.Sending != 0 || len(th.Queue) > 0 && th.Hold == model.HoldNone ||
@@ -745,8 +724,6 @@ func (n *Node) allowed(c *Config, e model.Effect) error {
 	}
 	why := ""
 	switch {
-	case tk.Frozen && (e.Kind != model.ERelease || !tk.Archived) && e.Kind != model.EInterrupt && e.Kind != model.ERespond:
-		why = "which is frozen"
 	case (e.Kind == model.EPrompt || e.Kind == model.EOpen) && tk.Stop:
 		why = "after its person stopped it"
 	case e.Kind == model.EPrompt && !e.Steer && slices.ContainsFunc(n.K.Threads[e.Thread].Parts, func(p model.ParticipantID) bool {
@@ -796,7 +773,7 @@ func (n *Node) untold(p model.ParticipantID) bool {
 	return false
 }
 
-// stopEnforced checks that a stopped thread shows it is, and that everything a Stop applies to
+// stopEnforced checks that a thread waits for its person exactly when the record says so, and that everything a Stop applies to
 // is being ended, as soon as its process can take it: each turn interrupted, and none left
 // waiting on an answer.
 func (n *Node) stopEnforced() error {
@@ -816,8 +793,8 @@ func (n *Node) stopEnforced() error {
 		if th.Archived != tk.Archived && !th.Deleted {
 			return fmt.Errorf("t%d is archived: %v, want %v", t, th.Archived, tk.Archived)
 		}
-		if th.Hold < want && !th.Deleted {
-			return fmt.Errorf("t%d is to wait for its person (hold %d), but its hold is %d", t, want, th.Hold)
+		if th.Hold != want && !th.Deleted {
+			return fmt.Errorf("t%d's hold is to be %d, but it is %d", t, want, th.Hold)
 		}
 	}
 	for p, pt := range n.K.Parts {

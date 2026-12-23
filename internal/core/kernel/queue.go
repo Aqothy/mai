@@ -6,14 +6,6 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// hold raises t's hold to h. A lower hold never replaces a higher one: a crash during a
-// Stop leaves the thread stopped, and nothing but a rebuild or a delete unfreezes it.
-func (s *State) hold(t model.ThreadID, h model.Hold) {
-	if th := s.thread(t); h > th.Hold {
-		th.Hold = h
-	}
-}
-
 // stopped reports whether whatever runs in t is to end.
 func (s *State) stopped(t model.ThreadID) bool {
 	return s.Threads[t].Hold >= model.HoldStopped || s.Threads[t].Archived
@@ -116,7 +108,9 @@ func (s *State) issue(b *model.Batch, e model.Effect) {
 	e.ID = s.NextEffect
 	s.Inflight = append(s.Inflight, e)
 	b.Effects = append(b.Effects, e)
-	s.noteChanged(e.Thread)
+	if e.Thread != model.NoThread {
+		s.noteChanged(e.Thread)
+	}
 }
 
 func (s *State) hasInflight(match func(model.Effect) bool) bool {
@@ -177,13 +171,12 @@ func (s *State) endTurn(p model.ParticipantID) {
 
 // settledItem reports whether nothing more comes for it: it ended, and its turn did. A command
 // may outlive its turn (Codex reports its end late: `codex-rs/core/src/unified_exec/async_watcher.rs`).
-// A frozen thread takes nothing for its items but the end of a background task.
 func (s *State) settledItem(it *model.Item) bool {
 	if it.Status == model.ItemRunning {
 		return false
 	}
 	tu := s.findTurn(it.Turn)
-	return tu == nil || !tu.Running || s.Threads[it.Thread].Hold == model.HoldFrozen
+	return tu == nil || !tu.Running
 }
 
 // forget drops p's settled items from memory.

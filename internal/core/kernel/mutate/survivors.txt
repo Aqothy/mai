@@ -46,7 +46,6 @@ undo.go itemChanges: true for `s.settledItem(it)`
 	The index, its caches and shortcuts save time: without them the same answer is computed again.
 
 index.go grow: `>=` for `n > 0`
-queue.go hold: `>=` for `h > th.Hold`
 step.go step: `>=` for `in.At > s.Now`
 step.go nextWake: `<=` for `due < wake`
 	The bound's own value gives the same result either way.

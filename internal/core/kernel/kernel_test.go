@@ -23,8 +23,8 @@ type rig struct {
 
 func (r rig) step(in model.Input) model.Batch {
 	r.Helper()
-	b := r.s.Step(in)
-	if err := errors.Join(r.s.Asserts(b), r.s.Invariants()); err != nil {
+	b, err := r.s.Contained(in, func(s *State, b model.Batch) error { return errors.Join(s.Asserts(b), s.Invariants()) })
+	if err != nil {
 		r.Fatal(err)
 	}
 	return b
@@ -378,135 +378,153 @@ func TestClientResultWindow(t *testing.T) {
 	}
 }
 
-// Contained undoes a failed step and takes it again with the threads it changed frozen, and
-// without the input when it still fails; a step that fails with nothing to freeze is undone.
-func TestContained(t *testing.T) {
+// once fails a step's first self-check, and runs the kernel's own after it.
+func once(err error) func(*State, model.Batch) error {
+	failed := false
+	return func(s *State, b model.Batch) error {
+		if !failed {
+			failed = true
+			return err
+		}
+		return errors.Join(s.Asserts(b), s.Invariants())
+	}
+}
+
+// A message to a chat whose ID was left out goes nowhere.
+func TestLeftOutThread(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Project: model.NoProject})
+	if _, res := r.try(model.Input{Cmd: model.CSend, Thread: 1, Part: model.NoPart, Delivery: 1}); res != model.RInvalid {
+		t.Fatalf("result %v", res)
+	}
+}
+
+// What was only asked of maiD fails, and changes nothing else.
+func TestContainedAsk(t *testing.T) {
+	seeded := errors.New("seeded")
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	before := r.s.Clone()
+	send := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CSend, Delivery: 2}
+	create := model.Input{Kind: model.ICommand, Seq: send.Seq + 1, Cmd: model.CCreate, Thread: 2, Project: model.NoProject}
+	for _, in := range []model.Input{send, create} {
+		b, err := r.s.Contained(in, once(seeded))
+		if err != seeded || len(b.Replies) != 1 || b.Replies[0].Result != model.RFailed || len(b.Effects) != 0 {
+			t.Fatalf("%v: err %v, batch %+v, want it answered as failed", in.Cmd, err, b)
+		}
+		if b = r.step(in); !b.Replies[0].Replay || b.Replies[0].Result != model.RFailed {
+			t.Fatalf("%v sent again: %+v", in.Cmd, b.Replies)
+		}
+	}
+	call := model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: 1}
+	for _, in := range []model.Input{call, {Kind: model.IView, Open: true}} {
+		if b, err := r.s.Contained(in, once(seeded)); err != seeded || b.Rev == 0 || len(b.Changes)+len(b.Effects) != 0 {
+			t.Fatalf("%v: err %v, batch %+v, want it dropped", in.Kind, err, b)
+		}
+	}
+	if !reflect.DeepEqual(r.s.Threads, before.Threads) || !reflect.DeepEqual(r.s.Parts, before.Parts) {
+		t.Fatalf("threads %+v, want them as they were", r.s.Threads)
+	}
+}
+
+// An event that fails is dropped, and its thread's sessions with it: one with a process of its own
+// is ended with that, one on a process others share alone. A panic is a failure like any other.
+func TestContainedEvent(t *testing.T) {
 	seeded := errors.New("seeded")
 	r := newRig(t, 2)
-	for p := range model.ParticipantID(2) {
-		r.run(p, model.DeliveryID(p+1), model.Caps{})
-	}
-	send := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CSend, Thread: 1, Part: 1, Delivery: 3}
-	before := r.s.Clone()
-	b, err := r.s.Contained(send, func(s *State, _ model.Batch) error {
-		if s.Threads[1].Hold != model.HoldFrozen {
-			return seeded
-		}
-		return s.Invariants()
-	})
-	if err != seeded || r.s.Threads[1].Hold != model.HoldFrozen || inRange(r.s.Deliveries, model.DeliveryID(3)) ||
-		!reflect.DeepEqual(r.s.Threads[0], before.Threads[0]) {
-		t.Fatalf("err %v, threads %+v, want only t1 frozen and d3 not made", err, r.s.Threads)
-	}
-	if b.Replies[0].Result != model.RFrozen || !slices.ContainsFunc(b.Effects, func(e model.Effect) bool { return e.Kind == model.EKill && e.Slot == r.s.Parts[1].Slot }) {
-		t.Fatalf("replies %v, effects %v, want frozen and its process ended", b.Replies, b.Effects)
-	}
-
-	// An event that fails even so is dropped.
+	r.run(0, 1, model.Caps{})
+	r.run(1, 2, model.Caps{})
+	other := r.s.Threads[1]
 	ended := model.Input{Kind: model.IEvent, Slot: r.s.Parts[0].Slot, Gen: 1, Ev: model.EvTurnEnded, Turn: 1}
-	b, err = r.s.Contained(ended, func(s *State, _ model.Batch) error {
-		switch {
-		case s.Threads[0].Hold != model.HoldFrozen:
-			return seeded
-		case s.Parts[0].Running == 0:
-			return errors.New("the second failure, which says less")
-		}
-		return s.Invariants()
-	})
-	if err != seeded || r.s.Threads[0].Hold != model.HoldFrozen || r.s.Parts[0].Running != 1 || len(b.Replies) != 0 {
-		t.Fatalf("err %v, t0 %+v, want it frozen with its turn running", err, r.s.Threads[0])
+	b, err := r.s.Contained(ended, once(seeded))
+	r.only(b, model.EKill)
+	if err != seeded || r.s.Threads[0].Hold != model.HoldCut || r.s.Parts[0].Running != 0 || !reflect.DeepEqual(r.s.Threads[1], other) {
+		t.Fatalf("err %v, threads %+v, want t0 cut and t1 as it was", err, r.s.Threads)
 	}
 
-	// A command that fails even so isn't dropped, or its client would never learn of it.
-	rename := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CUpdate, Thread: 1, Fields: model.FieldTitle}
-	r.do(model.Input{Cmd: model.CRebuild, Thread: 1})
-	rename.Seq++
-	before = r.s.Clone()
-	b, err = r.s.Contained(rename, func(*State, model.Batch) error { return seeded })
-	if err != seeded || len(b.Replies) != 0 || !reflect.DeepEqual(r.s.Clone(), before) {
-		t.Fatalf("err %v, batch %+v, want the rename undone", err, b)
+	r = shared(t, resumable)
+	b, err = r.s.Contained(model.Input{Kind: model.IEvent, Slot: r.s.Parts[0].Slot, Gen: 1, Ev: model.EvDone, Effect: 999}, (*State).Asserts)
+	release := r.only(b, model.ERelease)
+	if err == nil || release.Why != model.WhyCut || r.s.Threads[0].Hold != model.HoldCut || r.s.Parts[1].Session != model.SLive {
+		t.Fatalf("err %v, %+v, want p0's session alone ended", err, release)
 	}
+	// So does text that fails.
+	c := shared(t, resumable)
+	c.ev(0, model.Input{Ev: model.EvItem, Item: 1})
+	b, err = c.s.Contained(model.Input{Kind: model.IEvent, Slot: c.s.Parts[0].Slot, Gen: 1, Ev: model.EvAppend, Item: 1, Text: "a"}, once(seeded))
+	if e := c.only(b, model.ERelease); err != seeded || e.Why != model.WhyCut {
+		t.Fatalf("err %v, %+v, want p0's session ended", err, e)
+	}
+	// Nothing the old session says is taken, and the next message waits until it has ended.
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1})
+	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 5})
+	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: 2})
+	if b = r.do(model.Input{Cmd: model.CSend, Delivery: 3}); len(b.Effects) != 0 || len(r.s.Items) != 0 || r.s.Parts[0].Running != 0 || len(r.s.Threads) != 2 {
+		t.Fatalf("effects %v, items %v, p0 %+v", b.Effects, r.s.Items, r.s.Parts[0])
+	}
+	r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)
+}
 
-	// So is text that fails, and a panic halfway freezes what it had touched.
-	r.do(model.Input{Cmd: model.CRebuild, Thread: 0})
-	for name, in := range map[string]model.Input{"text": {Ev: model.EvItem, Item: 1, Turn: 1}, "a panic": {Ev: model.EvDone, Effect: 999}} {
-		c := r.s.Clone()
-		in.Kind, in.Slot, in.Gen = model.IEvent, c.Parts[0].Slot, 1
-		check := func(s *State, _ model.Batch) error {
-			if s.Threads[0].Hold != model.HoldFrozen {
-				return seeded
-			}
-			return s.Invariants()
-		}
-		c.Procs[in.Slot].State = model.PUp
-		if _, err := c.Contained(in, check); err == nil || c.Threads[0].Hold != model.HoldFrozen {
-			t.Errorf("%s: err %v, hold %d, want t0 frozen", name, err, c.Threads[0].Hold)
-		}
-	}
-
-	// An agent's call that fails even so is dropped too: its caller is frozen, and isn't waiting.
-	c := before.Clone()
-	fails := 2
-	b, err = c.Contained(model.Input{Kind: model.IAgent, Part: 1, Slot: c.Parts[1].Slot, Gen: 1, Key: 1, Thread: 2}, func(*State, model.Batch) error {
-		if fails--; fails >= 0 {
-			return seeded
-		}
-		return nil
-	})
-	if err != seeded || b.Rev == 0 {
-		t.Fatalf("err %v, batch %+v, want the call dropped", err, b)
-	}
-
-	// The threads the rules reached count too: one whose idle session is released, and one that
-	// answers its parent since its child settled.
-	r = newRig(t, 1)
-	r.run(0, 1, model.Caps{Resumable: true})
-	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
-	unless := func(t model.ThreadID) func(*State, model.Batch) error {
-		return func(s *State, _ model.Batch) error {
-			if s.Threads[t].Hold != model.HoldFrozen {
-				return seeded
-			}
-			return nil
-		}
-	}
-	if _, err = r.s.Contained(model.Input{Kind: model.ITick, At: r.s.IdleAfter}, unless(0)); err != seeded || r.s.Threads[0].Hold != model.HoldFrozen {
-		t.Fatalf("an idle session: err %v, %+v, want t0 frozen", err, r.s.Threads[0])
+// A message that was on its way in when its thread is cut waits for its person, and so does one
+// that waits for a session to open.
+func TestCutMessage(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
+	open := r.only(r.started(0, resumable), model.EOpen)
+	r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
+	r.cut(0)
+	if d := r.s.Deliveries[1]; d.Held != model.HeldMaybe || r.s.Threads[0].Hold != model.HoldCut {
+		t.Fatalf("%+v, hold %d", d, r.s.Threads[0].Hold)
 	}
 	r = newRig(t, 1)
-	r.do(model.Input{Cmd: model.CSpawn, Thread: 1})
-	r.do(model.Input{Cmd: model.CSpawn, Part: 1, Thread: 2})
-	r.do(model.Input{Cmd: model.CCancel, Delivery: 2}) // t2 answers t1 with d3
-	r.do(model.Input{Cmd: model.CSend, Part: 2, Delivery: 9})
-	r.do(model.Input{Cmd: model.CCancel, Delivery: 1})
-	r.do(model.Input{Cmd: model.CCancel, Delivery: 3})
-	last := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CCancel, Delivery: 9}
-	if _, err = r.s.Contained(last, unless(1)); err != seeded || r.s.Threads[1].Hold != model.HoldFrozen {
-		t.Fatalf("an answer: err %v, %+v, want t1 frozen", err, r.s.Threads[1])
+	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
+	r.cut(0)
+	if d := r.s.Deliveries[1]; d.State != model.DQueued || r.s.Threads[0].Hold != model.HoldOpenFailed {
+		t.Fatalf("%+v, hold %d", d, r.s.Threads[0].Hold)
 	}
+	// One sent after a Stop goes on by itself: only what was stopped is cut.
+	r = newRig(t, 1)
+	r.run(0, 1, resumable)
+	r.do(model.Input{Cmd: model.CStop})
+	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
+	r.cut(0)
+	if h := r.s.Threads[0].Hold; h != model.HoldNone {
+		t.Fatalf("hold %d", h)
+	}
+}
+
+// What happened to a process or the clock is taken once the threads it would have changed are cut.
+// If that fails too, nothing is left but to stop.
+func TestContainedFact(t *testing.T) {
+	seeded := errors.New("seeded")
+	r := shared(t, resumable)
+	r.end(0)
+	tick := model.Input{Kind: model.ITick, At: r.s.IdleAfter}
+	b, err := r.s.Contained(tick, once(seeded))
+	if err != seeded || r.s.Now != tick.At || len(b.Effects) != 2 || b.Effects[0].Why != model.WhyCut {
+		t.Fatalf("err %v, now %d, effects %v, want both idle sessions cut", err, r.s.Now, b.Effects)
+	}
+	// An exit concerns no thread whose session had closed.
 	r = newRig(t, 1)
 	r.do(model.Input{Cmd: model.CPartAdd})
-
-	// A thread the step made is gone with it, so nothing is left to freeze, and a panic is a
-	// failure like any other.
-	create := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CCreate, Thread: 2, Project: model.NoProject}
-	before = r.s.Clone()
-	b, err = r.s.Contained(create, func(*State, model.Batch) error { return seeded })
-	if err != seeded || len(b.Replies) != 0 || !reflect.DeepEqual(r.s.Clone(), before) {
-		t.Fatalf("err %v, batch %+v, want the create undone", err, b)
+	r.run(0, 1, resumable)
+	r.end(0)
+	r.run(1, 2, resumable)
+	r.s.Parts[0].Session = model.SNone
+	b, err = r.s.Contained(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[0].Slot, Gen: 1}, once(seeded))
+	if err != seeded || len(b.Effects) != 0 || r.s.Parts[1].Running != 2 {
+		t.Fatalf("err %v, effects %v, p1 %+v, want its turn to go on", err, b.Effects, r.s.Parts[1])
 	}
-	// The thread that made one is frozen without it.
-	r.run(0, 1, model.Caps{})
-	child := model.ThreadID(len(r.s.Threads))
-	spawn := model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: child}
-	b, err = r.s.Contained(spawn, unless(0))
-	if err != seeded || r.s.Threads[0].Hold != model.HoldFrozen || inRange(r.s.Threads, child) || len(b.Changes) == 0 {
-		t.Fatalf("err %v, batch %+v, want t0 frozen and no child", err, b)
+	r = newRig(t, 1)
+	r.run(0, 1, resumable)
+	r.end(0)
+	before := r.s.Clone()
+	b, err = r.s.Contained(tick, func(*State, model.Batch) error { return seeded })
+	if !errors.Is(err, ErrStop) || !errors.Is(err, seeded) || !reflect.DeepEqual(b, model.Batch{}) || !reflect.DeepEqual(r.s.Clone(), before) {
+		t.Fatalf("err %v, batch %+v, want the step undone", err, b)
 	}
-	for _, kind := range []model.IKind{model.IProcExited, model.IEvent} { // no thread to freeze
-		if b, err = r.s.Contained(model.Input{Kind: kind, Slot: 99}, (*State).Asserts); err == nil || !reflect.DeepEqual(b, model.Batch{}) {
-			t.Fatalf("input %v: err %v, batch %+v, want the panic reported", kind, err, b)
-		}
+	if _, err = r.s.Contained(model.Input{Kind: model.IProcExited, Slot: 99}, (*State).Asserts); !errors.Is(err, ErrStop) {
+		t.Fatalf("err %v, want the panic reported", err)
 	}
 }
 
@@ -728,19 +746,6 @@ func TestArchiveEndsWork(t *testing.T) {
 	}
 }
 
-// A failed open takes no frozen import away.
-func TestOpenFailedLate(t *testing.T) {
-	r := newRig(t, 0)
-	r.do(model.Input{Cmd: model.CImport, Project: model.NoProject, Text: "k"})
-	e := r.only(r.started(0, model.Caps{}), model.EOpen)
-	r.s.step(model.Input{Kind: model.ITick}, false, []model.ThreadID{0})
-	r.s.Procs[r.s.Parts[0].Slot].State = model.PUp // as on a process it shares
-	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
-	if th := r.s.Threads[0]; th.Deleted || th.Hold != model.HoldFrozen {
-		t.Fatalf("a frozen import's failed open left %+v", th)
-	}
-}
-
 // A shown draft opens the session it addresses, and no other.
 func TestDraftOpensOne(t *testing.T) {
 	r := newRig(t, 0)
@@ -919,27 +924,6 @@ func TestOldCall(t *testing.T) {
 	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
 	if len(r.s.Threads) != 1 {
 		t.Fatal("a call of an older process made a thread")
-	}
-}
-
-// A chat that is undone as it is made leaves nothing behind, also under an ID that was left out.
-func TestContainedGap(t *testing.T) {
-	r := newRig(t, 1)
-	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Project: model.NoProject})
-	if _, res := r.try(model.Input{Cmd: model.CSend, Thread: 1, Part: model.NoPart, Delivery: 1}); res != model.RInvalid {
-		t.Fatalf("a message to a chat that isn't there: %v", res)
-	}
-	in := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CCreate, Thread: 1, Project: model.NoProject}
-	var seeded error
-	_, err := r.s.Contained(in, func(*State, model.Batch) error {
-		if seeded != nil {
-			return nil
-		}
-		seeded = errors.New("seeded")
-		return seeded
-	})
-	if th := r.s.Threads[1]; err != seeded || th.Exists || th.Hold != model.HoldNone {
-		t.Fatalf("error %v, and t1 is left as %+v", err, th)
 	}
 }
 

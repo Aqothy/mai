@@ -6,9 +6,8 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// command applies a client's command once, whatever is retried. refuse answers a new one
-// frozen: taking it failed, and froze what it touched.
-func (s *State) command(in model.Input, b *model.Batch, refuse bool) {
+// command applies a client's command once, whatever is retried.
+func (s *State) command(in model.Input, b *model.Batch) {
 	grow(&s.Clients, in.Client)
 	c := s.client(in.Client)
 	r := model.Reply{Client: in.Client, Seq: in.Seq}
@@ -23,10 +22,7 @@ func (s *State) command(in model.Input, b *model.Batch, refuse bool) {
 	default:
 		// Applying the command and recording its sequence commit together.
 		c.LastSeq = in.Seq
-		r.Result = model.RFrozen
-		if !refuse {
-			r.Result = s.apply(in, b)
-		}
+		r.Result = s.apply(in, b)
 		c.Results = append(c.Results, model.ClientResult{Seq: in.Seq, Result: r.Result})
 		if len(c.Results) > model.ClientResultWindow {
 			c.Results = c.Results[1:] // not moved down in place: the step's undo has the old slice
@@ -37,6 +33,8 @@ func (s *State) command(in model.Input, b *model.Batch, refuse bool) {
 
 func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 	switch in.Cmd {
+	case refused:
+		return model.RFailed
 	case model.CProjectAdd, model.CProjectUpdate, model.CProjectRemove,
 		model.CInstanceAdd, model.CInstanceUpdate, model.CInstanceRemove:
 		return s.setup(in)
@@ -66,11 +64,8 @@ func (s *State) apply(in model.Input, b *model.Batch) model.Result {
 			t = it.Thread
 		}
 	}
-	switch {
-	case !ok || !inRange(s.Threads, t) || !s.Threads[t].Exists || s.Threads[t].Deleted:
+	if !ok || !inRange(s.Threads, t) || !s.Threads[t].Exists || s.Threads[t].Deleted {
 		return model.RInvalid
-	case s.Threads[t].Hold == model.HoldFrozen && in.Cmd != model.CRebuild && in.Cmd != model.CDelete:
-		return model.RFrozen
 	}
 	s.touch(t)
 	return s.threadCommand(in, t, b)
@@ -174,18 +169,6 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		e := s.effect(model.EStopTask, it.Part)
 		e.Item = in.Item
 		s.issue(b, e)
-	case model.CRebuild:
-		if th.Hold != model.HoldFrozen {
-			return model.RInvalid
-		}
-		// The daemon re-imports the thread from the agent's own history: a session it has is
-		// reopened once its interrupted turn has ended, if its agent can.
-		s.proceed(t)
-		for _, p := range th.Parts {
-			if s.Parts[p].Session != model.SNone {
-				s.part(p).Stale = s.caps(p).Resumable
-			}
-		}
 	}
 	return model.ROK
 }
@@ -315,10 +298,6 @@ func (s *State) archive(root model.ThreadID, on bool) {
 func (s *State) delete(root model.ThreadID) {
 	for _, t := range s.subtree(root) {
 		th := s.thread(t)
-		if th.Deleted {
-			continue
-		}
-		th.Hold = model.HoldNone // a frozen thread's too
 		s.stop(t, false)
 		th.Deleted, th.Archived, th.Owes = true, true, false
 		for _, d := range s.index().delivers[t] {
