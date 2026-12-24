@@ -20,7 +20,7 @@ func (s *State) procLost(slot int, restart bool) {
 	var failed []model.ParticipantID
 	for _, part := range lost {
 		session := s.Parts[part].Session
-		if s.lose(part, restart) && died && (starting || session == model.SOpening || session == model.SLive) {
+		if s.lose(part) && died && (starting || session == model.SOpening || session == model.SLive) {
 			failed = append(failed, part)
 		}
 	}
@@ -34,10 +34,9 @@ func (s *State) procLost(slot int, restart bool) {
 
 // lose applies the crash rule to p, whose session is gone or cut, and reports whether p was idle. The
 // agent may have a message that was on its way in, so the message keeps its place in the queue, and the
-// session that opens next says whether it goes again (arrived). By itself maiD opens one for that
-// once, or a message that ends its agent would do so forever, and not after a restart, since its
-// person may have sent it long ago.
-func (s *State) lose(p model.ParticipantID, restart bool) (idle bool) {
+// session that opens next says whether it goes again (arrived). maiD opens none for that by itself: a
+// message that ends its agent would do so forever, and its person may have sent it long ago.
+func (s *State) lose(p model.ParticipantID) (idle bool) {
 	pt := s.part(p)
 	t := pt.Thread
 	s.touch(t)
@@ -48,10 +47,10 @@ func (s *State) lose(p model.ParticipantID, restart bool) (idle bool) {
 		}
 		idle = false
 		d := s.delivery(id)
-		if !d.Stopping && (restart || d.Retried) {
+		if !d.Stopping {
 			s.thread(t).Hold = model.HoldCut
 		}
-		d.State, d.Stopping, d.Unsure, d.Retried = model.DQueued, false, true, true
+		d.State, d.Stopping, d.Unsure = model.DQueued, false, true
 	}
 	if pt.Running != 0 {
 		s.endTurn(p, true)

@@ -34,7 +34,7 @@ func (s *State) step(in model.Input, all bool, cut []model.ThreadID) model.Batch
 		s.Now = in.At
 	}
 	for _, t := range cut {
-		s.cut(t, in.Kind == model.IRecovered)
+		s.cut(t)
 	}
 	switch in.Kind {
 	case model.ICommand:

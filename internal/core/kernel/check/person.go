@@ -60,7 +60,6 @@ type deliveryP struct {
 	Stopped  bool // on its way in when its person pressed Stop: the turn it starts must end
 	Canceled bool // by its person
 	Unsure   bool // its session ended as it was on its way in, and no other has opened since
-	Retried  bool // that has happened
 	// After is a message this one, a steer, goes behind: when it came, that one was on its way in
 	// or about to start a turn.
 	After model.DeliveryID
@@ -428,7 +427,7 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 	case model.CSendNow:
 		n.proceed(n.K.Deliveries[in.Delivery].Thread)
 		was := pk.Deliveries[in.Delivery]
-		pk.Deliveries[in.Delivery] = deliveryP{Steer: true, Unsure: was.Unsure, Retried: was.Retried}
+		pk.Deliveries[in.Delivery] = deliveryP{Steer: true, Unsure: was.Unsure}
 		n.first(n.K.Deliveries[in.Delivery].Thread, in.Delivery)
 	case model.CSpawn:
 		n.takenOut(n.K.Parts[in.Part].Thread)
@@ -632,8 +631,8 @@ func (n *Node) noteCuts(old *kstate, in model.Input, cut []model.ThreadID) {
 			if sent(&old.State, d) && old.Deliveries[d].To == p {
 				worked[p] = true
 				dk := &n.PK.Deliveries[d]
-				tk.MustWait = tk.MustWait || !dk.Stopped && (dk.Retried || in.Kind == model.IRecovered)
-				dk.Stopped, dk.Unsure, dk.Retried = false, true, true
+				tk.MustWait = tk.MustWait || !dk.Stopped
+				dk.Stopped, dk.Unsure = false, true
 			}
 		}
 	}

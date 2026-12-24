@@ -312,6 +312,7 @@ func TestProcess(t *testing.T) {
 		opened(t, l, a, 0, 1)
 		a.procs[0].Emit(adapter.Event{Says: adapter.TurnEnded{Turn: "1"}})
 		a.procs[0].Exited()
+		synctest.Wait()
 		applied(t, l.Command(send(2, 0, 2), adapter.Message{Text: "hello"}), model.ROK) // no cut turn holds it
 		if _, do := last[adapter.Open](t, a); do.How != adapter.OpenResume || do.Session != "s" || len(a.procs) != 2 {
 			t.Fatalf("%d processes, and the last opens %+v", len(a.procs), do)

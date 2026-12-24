@@ -193,7 +193,6 @@ func (e *Enc) Delivery(d Delivery) {
 	e.Bool(d.Steer)
 	e.Bool(d.Stopping)
 	e.Bool(d.Unsure)
-	e.Bool(d.Retried)
 	e.I(d.Resends)
 	e.I(int(d.Turn))
 	e.U(uint8(d.Kind))

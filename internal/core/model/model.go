@@ -81,8 +81,7 @@ type Delivery struct {
 	// Unsure: its session ended as it was on its way in, so its agent may have it. The next session
 	// to open says (Input.Has).
 	Unsure  bool
-	Retried bool // that happened before: after a second time only its person sends it again
-	Resends int  // times a person sent it again after it was held as refused or unsure
+	Resends int // times a person sent it again after it was held as refused or unsure
 	Turn    TurnID
 	Kind    DKind
 	From    ThreadID // DReply: the child thread

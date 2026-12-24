@@ -61,10 +61,10 @@ func (s *State) try(in model.Input, cut []model.ThreadID, check func(s *State, b
 // cut ends what runs in t by the crash rule, though its agents didn't crash: maiD lost track of
 // them. A process that serves t alone is ended too. On one that others share, only t's session is
 // (reconcilePart), and nothing it says is taken anymore.
-func (s *State) cut(t model.ThreadID, restart bool) {
+func (s *State) cut(t model.ThreadID) {
 	for _, p := range s.Threads[t].Parts {
 		had := s.Parts[p].Session != model.SNone
-		if s.lose(p, restart) {
+		if s.lose(p) {
 			s.openFailed(p) // or what waits would run into the same bug again, perhaps forever
 		}
 		s.dropInflight(func(e model.Effect) bool { return e.Part == p })

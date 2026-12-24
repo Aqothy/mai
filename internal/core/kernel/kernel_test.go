@@ -465,15 +465,18 @@ func TestContainedEvent(t *testing.T) {
 	r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)
 }
 
-// A message that was on its way in when its thread is cut goes again if the next session lacks it.
-// One that waits for a session to open waits for its person.
+// A message that was on its way in when its thread is cut waits for its person, and then goes again if
+// the next session lacks it. One that waits for a session to open waits for its person too.
 func TestCutMessage(t *testing.T) {
 	r := newRig(t, 1)
 	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
 	open := r.only(r.started(0, resumable), model.EOpen)
 	r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
 	r.cut(0)
-	r.exits(0)
+	if b := r.exits(0); len(b.Effects) != 0 || r.s.Threads[0].Hold != model.HoldCut {
+		t.Fatalf("effects %v, hold %d", b.Effects, r.s.Threads[0].Hold)
+	}
+	r.do(model.Input{Cmd: model.CSendNow, Delivery: 1})
 	open = r.only(r.started(0, resumable), model.EOpen)
 	if !slices.Equal(open.Asks, []model.DeliveryID{1}) {
 		t.Fatalf("%+v doesn't ask about d1", open)
@@ -514,6 +517,7 @@ func TestAskedMessage(t *testing.T) {
 		open := r.only(r.started(0, resumable), model.EOpen)
 		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
 		r.exits(0)
+		r.do(model.Input{Cmd: model.CSendNow, Delivery: 2})
 		open = r.only(r.started(0, resumable), model.EOpen)
 		r.do(model.Input{Cmd: model.CSend, Part: 1, Delivery: 3})
 		prompt := r.only(r.do(model.Input{Cmd: model.CMove, Delivery: 3}), model.EPrompt)
