@@ -122,7 +122,7 @@ type Hold uint8
 const (
 	HoldNone       Hold = iota
 	HoldOpenFailed      // opening or resuming its session failed, or its process ended first
-	HoldCut             // a session ended under a turn, or a message on its way in that maiD won't send again by itself, or the agent refused one
+	HoldCut             // a turn was cut or failed, or a message was refused or cut on its way in and won't go again by itself
 	HoldStopped         // the person's Stop: a rule ends any turn that runs in it
 )
 
@@ -590,6 +590,7 @@ type Input struct {
 	New      bool  // EvOpened: the session starts empty, also if one the provider lost was to be reopened
 	Has      []Has // EvOpened: whether it has each message in Effect.Asks; none if it can't tell
 	Stale    bool  // EvRejected: the session changed outside maiD since its last turn here
+	Failed   bool  // EvTurnEnded: it ended by an error, not by its agent finishing
 	Key      int
 	Open     bool // IView
 	Steer    bool // CSend: the mode

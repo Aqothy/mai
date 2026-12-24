@@ -53,11 +53,8 @@ func (s *State) lose(p model.ParticipantID, restart bool) (idle bool) {
 		}
 		d.State, d.Stopping, d.Unsure, d.Retried = model.DQueued, false, true, true
 	}
-	if r := pt.Running; r != 0 {
-		if !s.findTurn(r).Stopping {
-			s.thread(t).Hold = model.HoldCut
-		}
-		s.endTurn(p)
+	if pt.Running != 0 {
+		s.endTurn(p, true)
 	}
 	pt.Session, pt.Stale = model.SNone, false
 	s.endSession(p)

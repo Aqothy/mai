@@ -180,12 +180,18 @@ func (s *State) startTurn(p model.ParticipantID, id model.TurnID, stopping bool)
 	th.Draft, th.LastActive = false, s.Now
 }
 
-func (s *State) endTurn(p model.ParticipantID) {
+// endTurn ends p's turn. One that was cut (its session ended under it, or it failed) leaves what waits
+// to its person, unless they had stopped it: sent now, the next message would likely fail too.
+func (s *State) endTurn(p model.ParticipantID, cut bool) {
 	pt := s.part(p)
 	id := pt.Running
-	s.turn(id).Running = false
+	tu := s.turn(id)
+	tu.Running = false
 	pt.Running = 0
 	th := s.thread(pt.Thread)
+	if cut && !tu.Stopping {
+		th.Hold = model.HoldCut
+	}
 	th.Log = append(th.Log, id)
 	s.undo.ended = append(s.undo.ended, p)
 }

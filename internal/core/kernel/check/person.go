@@ -28,7 +28,8 @@ type threadP struct {
 	Deleted bool // by its person, or an import that failed
 	// MustWait: since the person last acted on the thread, something happened that only they
 	// can decide: a session ended under a turn, or, for the second time or with the daemon, under a
-	// message on its way in; or the agent refused a message, or began it and was cut, or can't tell.
+	// message on its way in; or a turn failed; or the agent refused a message, or began it and was cut,
+	// or can't tell.
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool
@@ -530,6 +531,10 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		// What starts on a process being killed ends with it.
 		at(&pk.Turns, in.Turn).Stopped = pk.Threads[pt.Thread].Stop || pk.Threads[pt.Thread].Archived ||
 			old.Procs[in.Slot].State == model.PKilling
+	case model.EvTurnEnded:
+		if in.Failed && !pk.Turns[in.Turn].Stopped {
+			pk.Threads[pt.Thread].MustWait = true // the next message would likely fail too
+		}
 	case model.EvRequest:
 		if r := n.K.Requests[in.Request]; r.Thread != pt.Thread || r.Part != p || r.Turn != in.Turn || r.Kind != in.ReqKind {
 			push(&n.Violations, fmt.Sprintf("request %d is recorded as %+v", in.Request, r))

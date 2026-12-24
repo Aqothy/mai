@@ -147,8 +147,13 @@ type (
 // TurnStarted is a turn the agent began by itself.
 type TurnStarted struct{ Turn string }
 
-// TurnEnded comes after its requests are closed.
-type TurnEnded struct{ Turn string }
+// TurnEnded comes after its requests are closed. Failed says that the turn didn't finish: its provider
+// reported an error, refused, or ran out of tokens for the answer. The next message would likely meet
+// the same.
+type TurnEnded struct {
+	Turn   string
+	Failed bool
+}
 
 // ItemUpsert makes an item, or replaces its status and fields. It may end after its turn.
 type ItemUpsert struct {

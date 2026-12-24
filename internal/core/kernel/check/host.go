@@ -174,7 +174,7 @@ func says(in model.Input) adapter.Event {
 	case model.EvTurnStarted:
 		ev.Says = adapter.TurnStarted{Turn: turn}
 	case model.EvTurnEnded:
-		ev.Says = adapter.TurnEnded{Turn: turn}
+		ev.Says = adapter.TurnEnded{Turn: turn, Failed: in.Failed}
 	case model.EvDone:
 		ev.Says = adapter.Done{Settings: in.Settings}
 	case model.EvFailed:

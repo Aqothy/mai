@@ -428,8 +428,12 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 	}
 	if !w.Hung {
 		if !w.asks() {
+			ms.spend(Fails, labelf("turn %d fails", w.Turn), func(m *Node) error {
+				m.endTurn(p, false, true)
+				return nil
+			})
 			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
-				m.endTurn(p, false)
+				m.endTurn(p, false, false)
 				return nil
 			})
 			if len(w.Unread) > 0 {
@@ -752,12 +756,12 @@ func (n *Node) reads(p model.ParticipantID) {
 
 // endTurn ends p's running turn in the world, by its own end or an interrupt, and records it. The
 // messages it didn't read come back, but Claude Code goes on with them if nobody stopped it.
-func (n *Node) endTurn(p model.ParticipantID, interrupted bool) {
+func (n *Node) endTurn(p model.ParticipantID, interrupted, failed bool) {
 	w := &n.Parts[p]
 	if w.Rec.Turn == w.Turn {
 		w.Rec.Done = true
 	}
-	n.emit(p, model.Input{Ev: model.EvTurnEnded, Turn: w.Turn})
+	n.emit(p, model.Input{Ev: model.EvTurnEnded, Turn: w.Turn, Failed: failed})
 	w.Turn, w.Interrupted = 0, false
 	switch {
 	case len(w.Unread) == 0:
@@ -774,9 +778,13 @@ func (n *Node) endTurn(p model.ParticipantID, interrupted bool) {
 // interrupted ends p's turn if an interrupt waited only for its requests.
 func (n *Node) interrupted(p model.ParticipantID) {
 	if w := &n.Parts[p]; w.Interrupted && !w.asks() {
-		n.endTurn(p, true)
+		n.stopTurn(p)
 	}
 }
+
+// stopTurn ends p's running turn by its interrupt, which Claude Code reports as an error
+// (`error_during_execution`).
+func (n *Node) stopTurn(p model.ParticipantID) { n.endTurn(p, true, folds(n, p)) }
 
 func (n *Node) endTask(p model.ParticipantID, task model.ItemID) {
 	n.emit(p, model.Input{Ev: model.EvItem, ItemKind: model.ItemTask, Item: task, Status: model.ItemDone})
@@ -948,7 +956,7 @@ func worldHandle(c *Config, n *Node, e heard) {
 		case w.asks():
 			w.Interrupted = true
 		default:
-			n.endTurn(e.Part, true)
+			n.stopTurn(e.Part)
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERespond:

@@ -77,6 +77,7 @@ func (e *Enc) Input(in Input) {
 		e.U(uint8(h))
 	}
 	e.Bool(in.Stale)
+	e.Bool(in.Failed)
 	e.I(in.Key)
 	e.Bool(in.Open)
 	e.Bool(in.Steer)

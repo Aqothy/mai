@@ -320,7 +320,7 @@ func (s *State) event(in model.Input) {
 		// What starts by itself on a process being killed ends with it.
 		s.startTurn(in.Part, in.Turn, p.State == model.PKilling)
 	case model.EvTurnEnded:
-		s.endTurn(in.Part)
+		s.endTurn(in.Part, in.Failed)
 		th.LastActive = s.Now
 	case model.EvDone, model.EvFailed:
 		s.outcome(e, in)
