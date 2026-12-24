@@ -79,7 +79,6 @@ func (s *State) sends(t model.ThreadID) bool {
 	return slices.ContainsFunc(s.Threads[t].Queue, func(id model.DeliveryID) bool { return s.Deliveries[id].State == model.DDispatching })
 }
 
-// enqueue adds d to t's queue at index at.
 func (s *State) enqueue(t model.ThreadID, d model.DeliveryID, at int) {
 	th := s.thread(t)
 	th.Queue = slices.Insert(slices.Clip(th.Queue), at, d)

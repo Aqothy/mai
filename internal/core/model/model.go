@@ -29,7 +29,6 @@ const (
 	NoProject ProjectID     = -1
 )
 
-// DState is a delivery's state.
 type DState uint8
 
 const (
@@ -345,7 +344,6 @@ type Item struct {
 	Rev     Rev
 }
 
-// Text joins the item's text.
 func (it Item) Text() string { return strings.Join(it.Segs, "") }
 
 type ReqKind uint8
@@ -484,8 +482,6 @@ type Change struct {
 	Offset int    // OpAppend: where the appended text starts, in UTF-8 bytes
 	Text   string // OpAppend: the appended text delta (empty on redacted replays)
 }
-
-// Inputs.
 
 type IKind uint8
 

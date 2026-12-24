@@ -2,7 +2,7 @@ import Foundation
 
 /// What a row shows. Each case carries everything its layout needs, as
 /// values, so a row can be laid out on any thread. One row per top-level
-/// block, with no slicing (`REDESIGN.md §1, §7 R2`).
+/// block, with no slicing.
 nonisolated enum TranscriptRowKind: Hashable, Sendable {
     /// A user prompt: one bubble, its parsed Markdown blocks laid out inside.
     case userMessage([MarkdownBlock])

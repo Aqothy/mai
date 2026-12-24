@@ -11,7 +11,6 @@ import (
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// Edge is one transition.
 type Edge struct {
 	Label label
 	Next  *Node

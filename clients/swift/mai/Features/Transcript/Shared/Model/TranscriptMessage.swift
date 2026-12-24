@@ -52,7 +52,7 @@ nonisolated struct TranscriptMessage: Hashable, Sendable {
     }
 
     /// Produces the row kinds for a parsed message's `blocks` — strictly one
-    /// row per top-level block with no slicing (`REDESIGN.md §7 R2`).
+    /// row per top-level block with no slicing.
     static func rowKinds(for blocks: [MarkdownBlock], kind: Kind) -> [TranscriptRowKind] {
         switch kind {
         case .user:

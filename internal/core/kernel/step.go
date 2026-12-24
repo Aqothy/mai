@@ -385,7 +385,6 @@ func (s *State) outcome(e model.Effect, in model.Input) {
 	}
 }
 
-// append adds text to an item.
 func (s *State) append(in model.Input) {
 	s.noteChanged(s.Parts[in.Part].Thread)
 	if s.Items[in.Item] == nil {

@@ -58,8 +58,8 @@ $(FFF_STAMP):
 fff-verify: fff
 	sh tools/fff-smoke/verify_staged.sh $(FFF_DIR)/lib
 
-# The checks (docs/v2/verification.md). `check` is for every edit, `verify` for a finished
-# change, `verify-long` for a milestone. Each result is kept until a file it read changes: Go
+# The checks. `check` is for every edit, `verify` for a finished change, `verify-long` for a
+# milestone. Each result is kept until a file it read changes: Go
 # keeps its tests', and build/checked the rest. GOMAXPROCS bounds the cores they use, and nice
 # leaves those to whatever else the machine does.
 export GOMAXPROCS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
