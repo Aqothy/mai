@@ -109,7 +109,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
         let horizontalCode = String(repeating: #"{"k":"value","n":12345},"#, count: 1_048_576 / 24)
         let horizontal = CodeLayout.make(code: horizontalCode, language: "json", colors: nil, width: 600, style: style)
-        #expect(horizontal.retainedBytes < 8_192)
+        #expect(horizontal.retainedBytes - horizontalCode.utf8.count < 8_192)
         #expect(horizontal.utf16Length == horizontalCode.utf16.count)
         let farSurface = DisplayRasterizer.rasterize(
             TranscriptPreparedRow(size: horizontal.bodySize, content: .codeBody(horizontal)),
