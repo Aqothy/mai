@@ -44,12 +44,13 @@ func (s *State) place(t model.ThreadID, steer bool) int {
 
 // next returns the message in t's queue that can go now, or 0: with no turn running only the
 // first, and otherwise the first that may join its agent's turn. Those that join wait in the turn
-// together until the agent reads them, between two steps; any other goes alone.
+// together until the agent reads them, between two steps; any other goes alone. So does one that hands
+// turns over: if its agent doesn't take it, the next message is to carry them.
 func (s *State) next(t model.ThreadID) model.DeliveryID {
 	th := &s.Threads[t]
 	idle := s.running(t) == 0
 	if th.Hold != model.HoldNone || s.hasInflight(func(e model.Effect) bool {
-		return e.Kind == model.EPrompt && e.Thread == t && (idle || !e.Steer || s.handsOver(e))
+		return e.Kind == model.EPrompt && e.Thread == t && (idle || !e.Steer || len(s.Handoff(e)) > 0)
 	}) {
 		return 0
 	}
@@ -68,10 +69,16 @@ func (s *State) next(t model.ThreadID) model.DeliveryID {
 	return 0
 }
 
-// handsOver reports whether Prompt e carries turns its session lacks. If its agent doesn't take it, the
-// next message is to carry them, so none goes before that is known.
-func (s *State) handsOver(e model.Effect) bool {
-	return e.Lo < e.Own || slices.ContainsFunc(s.Threads[e.Thread].Log[e.Lo:e.Hi], func(id model.TurnID) bool { return s.findTurn(id).Part != e.Part })
+// Handoff returns the turns Prompt e carries, since its session lacks them: other agents' that it hasn't
+// been given, and its own that went with a session it lost.
+func (s *State) Handoff(e model.Effect) []model.Turn {
+	var out []model.Turn
+	for i, id := range s.Threads[e.Thread].Log[e.Lo:e.Hi] {
+		if t := s.findTurn(id); t.Part != e.Part || e.Lo+i < e.Own {
+			out = append(out, *t)
+		}
+	}
+	return out
 }
 
 // sends reports whether a message in t's queue is on its way in: its agent hasn't read it yet.

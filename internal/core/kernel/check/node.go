@@ -69,18 +69,18 @@ type partW struct {
 	// one (NoResume, Gone): its own turns before it are gone, and are handed over.
 	LostAt int
 	Made   bool // it has had a session
-	Key    int  // which of the empty sessions made for it this is
+	Key    int  // which of the sessions opened for it this is, counting from 1
 }
 
 // sessW is what ends with a session.
 type sessW struct {
 	Open     bool
 	Turn     model.TurnID
-	Hung     bool           // this turn ignores interrupt
-	Stale    bool           // a turn ran on this session outside maiD since it opened
-	Told     bool           // maiD knows this session has what its thread lacks: a stale rejection said so
-	Unread   []model.Effect // the Prompts its running turn hasn't read yet: an agent reads between two steps
-	Item     model.ItemID   // the running item that isn't a task, and the turn it began in
+	Hung     bool         // this turn ignores interrupt
+	Stale    bool         // a turn ran on this session outside maiD since it opened
+	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so
+	Unread   []heard      // the Prompts its running turn hasn't read yet: an agent reads between two steps
+	Item     model.ItemID // the running item that isn't a task, and the turn it began in
 	ItemTurn model.TurnID
 	Tasks    []taskW
 	Reqs     []reqW

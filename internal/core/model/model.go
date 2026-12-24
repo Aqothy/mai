@@ -598,8 +598,8 @@ type Input struct {
 	Archive  bool // CUpdate
 	Pin      bool // CUpdate
 	Fields   Fields
-	Text     string
-	TextLen  int // EvAppend (redacted journal replay): byte length when Text is omitted
+	Text     string // EvOpened: what the agent calls the session, which the kernel leaves to the host
+	TextLen  int    // EvAppend (redacted journal replay): byte length when Text is omitted
 	Path     string
 	Index    int
 	Instance InstanceID

@@ -80,6 +80,6 @@ verify-long: verify
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check.
-$(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model -type f)
+$(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model internal/core/effects internal/adapter -type f)
 	nice go run ./internal/core/kernel/mutate
 	@mkdir -p $(@D) && touch $@

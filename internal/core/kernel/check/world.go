@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Aqothy/maiD/internal/core/effects"
 	k "github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -301,36 +302,34 @@ func (ms *moves) kernelTakes() {
 // refuses it, or takes a Prompt and dies.
 func (ms *moves) providerTakes(s int, e model.Effect) {
 	c, n := ms.c, ms.n
-	ms.add(labelf("provider handles %v", &e), func(m *Node) error {
-		pop(&m.Slots[s].ToWorld)
-		worldHandle(c, m, e)
-		return nil
-	})
-	if canRefuse(n, e) {
-		ms.spend(Fails, labelf("provider refuses %v", &e), func(m *Node) error {
+	take := func(do func(m *Node, x heard)) func(m *Node) error {
+		return func(m *Node) error {
 			pop(&m.Slots[s].ToWorld)
-			worldRefuses(c, m, e)
-			return nil
-		})
+			x, err := m.hears(c, e)
+			if err == nil {
+				do(m, x)
+			}
+			return err
+		}
+	}
+	ms.add(labelf("provider handles %v", &e), take(func(m *Node, x heard) { worldHandle(c, m, x) }))
+	if canRefuse(n, e) {
+		ms.spend(Fails, labelf("provider refuses %v", &e), take(func(m *Node, x heard) { worldRefuses(m, x) }))
 	}
 	if e.Kind == model.EStart {
-		ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs as it starts", s, e.Gen), func(m *Node) error {
-			pop(&m.Slots[s].ToWorld)
-			worldHandle(c, m, e)
+		ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs as it starts", s, e.Gen), take(func(m *Node, x heard) {
+			worldHandle(c, m, x)
 			pop(&m.Slots[s].FromSup)
 			m.Slots[s].Hung = true
-			return nil
-		})
+		}))
 	}
 	if e.Kind == model.EPrompt && promptTakeable(n, e) {
-		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), func(m *Node) error {
-			pop(&m.Slots[s].ToWorld)
-			for _, x := range append(slices.Clip(m.Parts[e.Part].Unread), e) {
-				takePrompt(c, m, x)
+		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), take(func(m *Node, x heard) {
+			for _, u := range append(slices.Clip(m.Parts[e.Part].Unread), x) {
+				takePrompt(m, u)
 			}
 			m.exit(c, s)
-			return nil
-		})
+		}))
 	}
 }
 
@@ -382,7 +381,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		ms.spend(Requests, labelf("p%d's agent withdraws request %d", p, r.ID), func(m *Node) error {
 			m.Parts[p].closes(r.ID)
 			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: r.ID})
-			m.interrupted(ms.c, p)
+			m.interrupted(p)
 			return nil
 		})
 	}
@@ -423,19 +422,19 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		ms.spend(Items, labelf("turn %d starts an item", w.Turn), func(m *Node) error {
 			m.NextItem++
 			m.Parts[p].Item, m.Parts[p].ItemTurn = m.NextItem, w.Turn
-			m.emit(p, model.Input{Ev: model.EvItem, Item: m.NextItem, Turn: w.Turn})
+			m.emit(p, model.Input{Ev: model.EvItem, Item: m.NextItem, Turn: w.Turn, Text: "a tool"})
 			return nil
 		})
 	}
 	if !w.Hung {
 		if !w.asks() {
 			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
-				m.endTurn(ms.c, p, false)
+				m.endTurn(p, false)
 				return nil
 			})
 			if len(w.Unread) > 0 {
 				ms.ends(labelf("turn %d reads d%d", w.Turn, w.Unread[0].Delivery), func(m *Node) error {
-					m.reads(ms.c, p)
+					m.reads(p)
 					return nil
 				})
 			}
@@ -466,6 +465,24 @@ const maxSteps = 1 << 9 // remembered per run: a depth-first search meets the sa
 // step gives the kernel in, failing its first self-check if fault, and holds the result
 // against the person's record.
 func (n *Node) step(c *Config, in model.Input, fault bool) error {
+	took := false
+	if in.Kind == model.IEvent {
+		// As the daemon's loop does. What the router drops the kernel is given all the same, to
+		// change nothing.
+		h := &host{pk: n.PK, s: &n.K.State}
+		said, ok := effects.Event(h, h.s, in.Slot, in.Gen, says(in))
+		said.At = in.At
+		if ok != taken(&n.K.State, in) {
+			return fmt.Errorf("the router passes on %v: %v", inputName(in), ok)
+		}
+		if !ok && h.named {
+			return fmt.Errorf("the router drops %v, but numbers what it names", inputName(in))
+		}
+		if ok && !same(said, in, (*model.Enc).Input) {
+			return fmt.Errorf("the router makes %v of %v", inputName(said), inputName(in))
+		}
+		took = ok && !fault
+	}
 	if len(n.Segs) > 0 && !fault {
 		last := &n.Segs[len(n.Segs)-1]
 		push(&last.Inputs, in)
@@ -510,6 +527,9 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 	n.K = r.k
 	n.PK = n.PK.clone()
 	n.PK.fit(&n.K.State)
+	if took {
+		(&host{pk: n.PK, s: &n.K.State}).Took(in)
+	}
 	n.fit()
 	if err := n.note(c, old, in, fault, r.cut, r.b); err != nil {
 		return err
@@ -725,14 +745,14 @@ func (n *Node) exit(c *Config, slot int) {
 }
 
 // reads has p's agent read the first of the messages that wait for it.
-func (n *Node) reads(c *Config, p model.ParticipantID) {
+func (n *Node) reads(p model.ParticipantID) {
 	e := pop(&n.Parts[p].Unread)
-	n.emit(p, model.Input{Ev: model.EvAccepted, Effect: e.ID, Delivery: e.Delivery, Turn: takePrompt(c, n, e)})
+	n.emit(p, model.Input{Ev: model.EvAccepted, Effect: e.ID, Delivery: e.Delivery, Turn: takePrompt(n, e)})
 }
 
 // endTurn ends p's running turn in the world, by its own end or an interrupt, and records it. The
 // messages it didn't read come back, but Claude Code goes on with them if nobody stopped it.
-func (n *Node) endTurn(c *Config, p model.ParticipantID, interrupted bool) {
+func (n *Node) endTurn(p model.ParticipantID, interrupted bool) {
 	w := &n.Parts[p]
 	if w.Rec.Turn == w.Turn {
 		w.Rec.Done = true
@@ -742,7 +762,7 @@ func (n *Node) endTurn(c *Config, p model.ParticipantID, interrupted bool) {
 	switch {
 	case len(w.Unread) == 0:
 	case !interrupted && folds(n, p):
-		n.reads(c, p)
+		n.reads(p)
 	default:
 		for _, e := range w.Unread {
 			n.emit(p, model.Input{Ev: model.EvRejected, Effect: e.ID})
@@ -752,9 +772,9 @@ func (n *Node) endTurn(c *Config, p model.ParticipantID, interrupted bool) {
 }
 
 // interrupted ends p's turn if an interrupt waited only for its requests.
-func (n *Node) interrupted(c *Config, p model.ParticipantID) {
+func (n *Node) interrupted(p model.ParticipantID) {
 	if w := &n.Parts[p]; w.Interrupted && !w.asks() {
-		n.endTurn(c, p, true)
+		n.endTurn(p, true)
 	}
 }
 
@@ -783,20 +803,11 @@ func folds(n *Node, p model.ParticipantID) bool {
 }
 
 // takePrompt gives e's message to its agent, and returns the turn it starts or joins.
-func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
+func takePrompt(n *Node, e heard) model.TurnID {
 	w := &n.Parts[e.Part]
 	n.Deliveries[e.Delivery].Taken++
 	n.Deliveries[e.Delivery].Key = w.Key
-	// The state as committed with the Prompt; under ActBeforeCommit, the disk doesn't have it.
-	s := &n.D.State
-	if c.ActBeforeCommit {
-		s = &n.K.State
-	}
-	for i, id := range s.Threads[e.Thread].Log[e.Lo:e.Hi] {
-		if findTurn(s, id).Part != e.Part || e.Lo+i < e.Own {
-			push(&w.Ctx, id)
-		}
-	}
+	w.Ctx = append(slices.Clip(w.Ctx), e.Missed...)
 	if w.Turn != 0 {
 		*at(&n.Had, w.Turn) = int8(len(w.Ctx))
 		return w.Turn
@@ -808,7 +819,7 @@ func takePrompt(c *Config, n *Node, e model.Effect) model.TurnID {
 	return w.Turn
 }
 
-func worldHandle(c *Config, n *Node, e model.Effect) {
+func worldHandle(c *Config, n *Node, e heard) {
 	s := &n.Slots[e.Slot]
 	switch e.Kind {
 	case model.EStart:
@@ -843,15 +854,15 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		if o := e.Origin; o.Kind == model.OriginFork {
 			src := &n.Parts[o.From]
 			if log := n.D.Threads[n.D.Parts[o.From].Thread].Log; src.Lost || slices.Index(log, o.At) < src.LostAt {
-				worldRefuses(c, n, e) // the source's session no longer has the turn
+				worldRefuses(n, e) // the source's session no longer has the turn
 				return
 			}
 		}
 		if e.Origin.Kind == model.OriginImport && w.Lost && !c.NoResume {
-			worldRefuses(c, n, e)
+			worldRefuses(n, e)
 			return
 		}
-		if e.Origin.Kind == model.OriginNew && w.Key != n.PD.Parts[e.Part].Key {
+		if e.Origin.Kind == model.OriginNew && e.Session != sessionName(e.Part, w.Key) {
 			w.Lost = true // maiD never recorded the last one: a crash came first
 		}
 		if w.Fresh || w.Lost {
@@ -862,9 +873,10 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			w.Rec.Title = ""
 		}
 		opened := model.Input{Ev: model.EvOpened, New: e.Origin.Kind == model.OriginNew && (w.Lost || w.Fresh || !w.Made)}
-		if opened.New {
+		if opened.New || e.Origin.Kind != model.OriginNew {
 			w.Key++
 		}
+		opened.Text = sessionName(e.Part, w.Key)
 		for _, d := range e.Asks {
 			switch {
 			case c.NoResume || c.Vague || opened.New:
@@ -917,7 +929,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		answer(model.Input{Ev: result, Settings: has})
 	case model.EPrompt:
-		if !promptTakeable(n, e) {
+		if !promptTakeable(n, e.Effect) {
 			// A steer whose turn has ended, or a session that ran turns outside maiD: the
 			// adapter compares the session file with what maiD recorded, before sending.
 			answer(model.Input{Ev: model.EvRejected, Stale: !e.Steer && w.Open && w.Turn == 0 && w.Stale})
@@ -927,7 +939,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 			push(&w.Unread, e)
 			return
 		}
-		answer(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: takePrompt(c, n, e)})
+		answer(model.Input{Ev: model.EvAccepted, Delivery: e.Delivery, Turn: takePrompt(n, e)})
 	case model.EInterrupt:
 		// An agent waiting on an answer can't end its turn: ACP requires the client to answer
 		// open permission requests with cancelled.
@@ -936,7 +948,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		case w.asks():
 			w.Interrupted = true
 		default:
-			n.endTurn(c, e.Part, true)
+			n.endTurn(e.Part, true)
 		}
 		answer(model.Input{Ev: model.EvDone})
 	case model.ERespond:
@@ -946,7 +958,7 @@ func worldHandle(c *Config, n *Node, e model.Effect) {
 		}
 		n.Responds[e.Request]++
 		answer(model.Input{Ev: model.EvDone})
-		n.interrupted(c, e.Part)
+		n.interrupted(e.Part)
 	case model.EStopTask:
 		if w.runs(e.Item) {
 			n.endTask(e.Part, e.Item)
@@ -983,7 +995,7 @@ func canRefuse(n *Node, e model.Effect) bool {
 	return e.Kind == model.EStart || e.Part != model.NoPart && s.Alive && s.Gen == e.Gen && !s.Hung && e.Kind != model.EConfigure && e.Why != model.WhyCut
 }
 
-func worldRefuses(c *Config, n *Node, e model.Effect) {
+func worldRefuses(n *Node, e heard) {
 	if e.Kind == model.EStart {
 		push(&n.Slots[e.Slot].FromSup, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
 		return
@@ -1001,7 +1013,7 @@ func worldRefuses(c *Config, n *Node, e model.Effect) {
 	}
 	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
 	if e.Kind == model.ERespond {
-		n.interrupted(c, e.Part)
+		n.interrupted(e.Part)
 	}
 }
 

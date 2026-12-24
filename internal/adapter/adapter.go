@@ -1,0 +1,190 @@
+// Package adapter is the contract between maiD's core and what speaks one provider's protocol:
+// commands go to an Instance, and everything it has to say comes back on one Stream, in the order
+// the provider produced it.
+//
+// Sessions, turns, items and requests go by the agent's own names here. A turn's or an item's is unique
+// in its session for good, whatever process the session runs on: an adapter whose agent gives none
+// makes one up that is. A request's is unique while the request is open. "" is none.
+package adapter
+
+import "github.com/Aqothy/maiD/internal/core/model"
+
+// Instance is one provider process, or a connection to its service.
+type Instance interface {
+	// Submit never blocks. Nothing waits behind a command: an Interrupt reaches the provider while
+	// an Open or a Prompt of its session is unanswered.
+	Submit(Command)
+	// Close says the process is gone, or the host is done with it. Once it returns, the instance
+	// emits nothing more.
+	Close()
+}
+
+type Stream interface {
+	// Emit may block, on this instance's own queue only: a flood slows the agent it comes from.
+	Emit(Event)
+}
+
+// Command is something for a session to do. It has exactly one outcome, an event with its ID, unless
+// the instance closes first.
+type Command struct {
+	ID      model.EffectID
+	Session model.ParticipantID // maiD's own name for the session, also before the agent has one
+	Do      Do
+}
+
+// Do is one of the types below, down to Rename.
+type Do interface{ do() }
+
+// Open's outcome is SessionOpened or Failed.
+type Open struct {
+	How      How
+	Session  string // the one to resume, fork or import
+	Through  string // OpenFork: the last turn to copy
+	Settings []model.Setting
+	// Asks are the messages that were on their way in when the last session ended:
+	// SessionOpened.Has answers for each.
+	Asks []model.DeliveryID
+}
+
+type How uint8
+
+const (
+	OpenNew    How = iota
+	OpenResume     // a session the provider no longer has is no failure: a new one opens instead
+	OpenFork
+	OpenImport
+)
+
+// Prompt's outcome is InputAccepted once the agent has read the message, or InputRejected.
+type Prompt struct {
+	Delivery model.DeliveryID // for the agent to keep with the message, where it can (SessionOpened.Has)
+	Join     string           // the running turn the message is for; "" starts one
+	Missed   []Turn           // the chat's turns that this session lacks, oldest first
+	Message  Message
+}
+
+type Message struct {
+	Text  string
+	Files []File
+}
+
+type File struct {
+	Name string
+	Type string // its media type
+	Data []byte
+}
+
+// Turn is one a session is told of, since another ran it.
+type Turn struct {
+	Agent  string // the provider whose agent ran it
+	Asked  []Message
+	Answer string
+}
+
+// Interrupt ends the running turn, whose TurnEnded comes before or after the outcome, Done. One the
+// provider can't take yet is held until it can, so Failed means the turn has ended.
+type Interrupt struct{ Turn string }
+
+// Release ends the session: after Done it says nothing more. Failed means it stays open, since it had
+// work after all; that work ends with it if Why is WhyPerson and it is a background task, and
+// whatever it is if Why is WhyCut, which never fails.
+type Release struct{ Why model.Why }
+
+// StopTask ends one background task, whose ItemUpsert comes before or after the outcome.
+type StopTask struct{ Item string }
+
+// Respond answers an open request. The answer model.Cancelled is maiD's own: a Stop.
+type Respond struct{ Request, Answer string }
+
+// Configure's outcome says what the session has for these settings now, changed or not.
+type Configure struct{ Settings []model.Setting }
+
+type Rename struct{ Title string }
+
+func (Open) do()      {}
+func (Prompt) do()    {}
+func (Interrupt) do() {}
+func (Release) do()   {}
+func (StopTask) do()  {}
+func (Respond) do()   {}
+func (Configure) do() {}
+func (Rename) do()    {}
+
+type Event struct {
+	Session model.ParticipantID
+	Command model.EffectID // the one it is the outcome of; 0 is none
+	Says    Says
+}
+
+// Says is one of the types below. What an adapter doesn't know is an ItemUpsert of kind ItemExt,
+// never dropped.
+type Says interface{ says() }
+
+type SessionOpened struct {
+	Session  string
+	New      bool // it starts empty, also if one the provider lost was to be resumed
+	Has      []model.Has
+	Settings []model.Setting
+}
+
+// InputAccepted comes before anything else of a turn the message starts, and is all that says it
+// started.
+type InputAccepted struct {
+	Delivery model.DeliveryID
+	Turn     string // the one that took the message, whatever Prompt.Join was
+}
+
+type InputRejected struct {
+	Stale bool // turns ran in the session outside maiD, so it has to be opened again first
+}
+
+// Done and Failed are the outcomes of every command without one of its own. Settings is Configure's.
+type (
+	Done   struct{ Settings []model.Setting }
+	Failed struct{ Settings []model.Setting }
+)
+
+// TurnStarted is a turn the agent began by itself.
+type TurnStarted struct{ Turn string }
+
+// TurnEnded comes after its requests are closed.
+type TurnEnded struct{ Turn string }
+
+// ItemUpsert makes an item, or replaces its status and fields. It may end after its turn.
+type ItemUpsert struct {
+	Item, Turn string
+	Kind       model.ItemKind
+	Status     model.ItemStatus
+	Fields     string // the item's own, which the core doesn't read
+}
+
+// ItemAppend adds to an item's text.
+type ItemAppend struct{ Item, Text string }
+
+type RequestOpened struct {
+	Request, Turn string
+	Kind          model.ReqKind
+}
+
+// RequestClosed: the agent withdrew the request, or its turn is about to end.
+type RequestClosed struct{ Request string }
+
+// ConfigChanged has only the settings the agent itself changed.
+type ConfigChanged struct{ Settings []model.Setting }
+
+// Title is the session's name: a new one, or, right after SessionOpened, the one it has.
+type Title struct{ Text string }
+
+func (SessionOpened) says() {}
+func (InputAccepted) says() {}
+func (InputRejected) says() {}
+func (Done) says()          {}
+func (Failed) says()        {}
+func (TurnStarted) says()   {}
+func (TurnEnded) says()     {}
+func (ItemUpsert) says()    {}
+func (ItemAppend) says()    {}
+func (RequestOpened) says() {}
+func (RequestClosed) says() {}
+func (ConfigChanged) says() {}
+func (Title) says()         {}

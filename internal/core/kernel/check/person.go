@@ -35,7 +35,8 @@ type threadP struct {
 }
 
 type partP struct {
-	Key     int    // which of the empty sessions made for it maiD has on record
+	Key     int    // which of its sessions (partW.Key) maiD is to have on record
+	Kept    string // the one it has: the daemon's router keeps it (host)
 	Opening bool   // its fork or import, which the provider can do, is to open its session
 	Named   bool   // its agent is to have the thread's name, which a person chose after its own
 	Untold  bool   // its agent refused that name
@@ -394,6 +395,9 @@ func (n *Node) note(c *Config, old *kstate, in model.Input, fault bool, cut []mo
 			}
 			n.noteEvent(old, in)
 		}
+		if p := in.Part; pk.Parts[p].Kept != sessionName(p, pk.Parts[p].Key) {
+			return fmt.Errorf("maiD has session %q on record for p%d, not its number %d", pk.Parts[p].Kept, p, pk.Parts[p].Key)
+		}
 	}
 	if err := n.noteNew(c, old, in); err != nil {
 		return err
@@ -501,9 +505,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	has := n.K.Parts[p].Settings
 	switch in.Ev {
 	case model.EvOpened:
-		if in.New {
-			pk.Parts[p].Key = n.Parts[p].Key
-		}
+		pk.Parts[p].Key = n.Parts[p].Key
 		for _, d := range e.Asks {
 			if !pk.Deliveries[d].Unsure {
 				continue // its person canceled it meanwhile

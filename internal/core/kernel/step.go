@@ -237,17 +237,24 @@ func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.I
 	return true
 }
 
-func (s *State) event(in model.Input) {
+// Takes reports whether the kernel takes event in. What it doesn't changes nothing.
+func (s *State) Takes(in model.Input) bool {
 	p := s.Procs[in.Slot]
 	if in.Gen != p.Gen || p.State < model.PUp {
-		return // fenced: an older process, or one the kernel already counts as gone
+		return false // fenced: an older process, or one the kernel already counts as gone
 	}
 	if in.Ev == model.EvFailed && p.State == model.PKilling {
-		return // the kill's doing, not the provider's word on the command, which the exit voids
+		return false // the kill's doing, not the provider's word on the command, which the exit voids
 	}
-	if s.Parts[in.Part].Session == model.SCut && !s.hasInflight(func(e model.Effect) bool { return e.ID == in.Effect }) {
-		return // all that counts of it is that it ended
+	// All that counts of a cut session is that it ended.
+	return s.Parts[in.Part].Session != model.SCut || s.hasInflight(func(e model.Effect) bool { return e.ID == in.Effect })
+}
+
+func (s *State) event(in model.Input) {
+	if !s.Takes(in) {
+		return
 	}
+	p := s.Procs[in.Slot]
 	if content(in) {
 		s.append(in)
 		return
