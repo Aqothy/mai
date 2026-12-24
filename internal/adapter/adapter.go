@@ -85,9 +85,11 @@ type Turn struct {
 // provider can't take yet is held until it can, so Failed means the turn has ended.
 type Interrupt struct{ Turn string }
 
-// Release ends the session: after Done it says nothing more. Failed means it stays open, since it had
-// work after all; that work ends with it if Why is WhyPerson and it is a background task, and
-// whatever it is if Why is WhyCut, which never fails.
+// Release ends the session: after Done it says nothing more by itself, but an Interrupt, a Respond or a
+// StopTask sent before maiD heard of that still has its outcome. Failed means it stays open, since it
+// had work after all; that work ends with it if Why is WhyPerson and it is a background task, and
+// whatever it is if Why is WhyCut. That never fails, also if the session isn't open yet, and voids
+// the session's other commands.
 type Release struct{ Why model.Why }
 
 // StopTask ends one background task, whose ItemUpsert comes before or after the outcome.

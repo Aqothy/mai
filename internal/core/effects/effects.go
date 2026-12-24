@@ -1,6 +1,6 @@
 // Package effects is the way between the kernel and the adapters: an effect becomes a command
 // (Command), and what a session says becomes an input (Event). Between them they fill in what the
-// kernel leaves out (Host).
+// kernel leaves out (Host). Loop steps the kernel and has everything pass through them.
 package effects
 
 import (

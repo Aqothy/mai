@@ -73,6 +73,7 @@ check: fff
 verify: fff
 	nice golangci-lint run ./...
 	nice go test ./...
+	nice go test -race ./internal/core/effects ./internal/sim
 	$(MAKE) $(CHECKED)/mutate
 
 verify-long: verify

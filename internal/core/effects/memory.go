@@ -59,8 +59,12 @@ func (m *Memory) Name(k Kind, number int) (session, called string) {
 	return x.session, x.name
 }
 
-// Keep keeps the content of message d, before the kernel takes the command that sends it.
-func (m *Memory) Keep(d model.DeliveryID, msg adapter.Message) { m.messages[d] = msg }
+// Keep keeps the content of message d. It never changes, so only the first counts.
+func (m *Memory) Keep(d model.DeliveryID, msg adapter.Message) {
+	if _, ok := m.messages[d]; !ok {
+		m.messages[d] = msg
+	}
+}
 
 func (m *Memory) Message(d model.DeliveryID) adapter.Message { return m.messages[d] }
 

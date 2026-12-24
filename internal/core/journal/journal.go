@@ -31,6 +31,21 @@ type Segment struct {
 	Inputs   []model.Input
 }
 
+// Recorder journals a run as it goes.
+type Recorder struct{ Segs []Segment }
+
+// Record starts a journal of what is stepped from s.
+func Record(s *k.State) *Recorder { return &Recorder{Segs: []Segment{{Snapshot: s.Clone()}}} }
+
+// Stepped takes the next input, with the state after it, and why its step failed if it did.
+func (r *Recorder) Stepped(in model.Input, s *k.State, err error) {
+	seg := &r.Segs[len(r.Segs)-1]
+	seg.Inputs = append(seg.Inputs, in)
+	if err != nil {
+		r.Segs = append(r.Segs, Segment{Snapshot: s.Clone()})
+	}
+}
+
 // Check is an assertion over one step: the state after it and what it produced, as the kernel's
 // own (State.Asserts).
 type Check func(s *k.State, b model.Batch) error
