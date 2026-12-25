@@ -27,9 +27,8 @@ type threadP struct {
 	Stop    bool // the person's Stop applies, until they next act on the thread
 	Deleted bool // by its person, or an import that failed
 	// MustWait: since the person last acted on the thread, something happened that only they
-	// can decide: a session ended under a turn, or, for the second time or with the daemon, under a
-	// message on its way in; or a turn failed; or the agent refused a message, or began it and was cut,
-	// or can't tell.
+	// can decide: a session ended under a turn or a message on its way in; or a turn failed; or the
+	// agent refused a message, or began it and was cut, or can't tell.
 	MustWait   bool
 	OpenFailed bool // opening a session failed, or its process ended first
 	Archived   bool

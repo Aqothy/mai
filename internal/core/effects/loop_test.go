@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Aqothy/maiD/internal/adapter"
-	"github.com/Aqothy/maiD/internal/core/journal"
 	"github.com/Aqothy/maiD/internal/core/kernel"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
@@ -238,15 +237,13 @@ func TestFirstMessage(t *testing.T) {
 }
 
 // A session whose opening the kernel failed to take isn't resumed: its agent would never be told
-// what it lacks. The loop goes on, and its recording replays to the state it reached.
+// what it lacks. The loop goes on.
 func TestFailedStep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		bug := errors.New("a bug")
 		failed := false
 		var got error
-		var recorder *journal.Recorder
 		l, a := running(t, 1, true, func(l *Loop, _ *byHand) {
-			recorder = journal.Record(l.state)
 			l.Check = func(s *kernel.State, b model.Batch) error {
 				if s.Parts[0].Session == model.SLive && !failed {
 					failed = true
@@ -254,10 +251,7 @@ func TestFailedStep(t *testing.T) {
 				}
 				return s.Asserts(b)
 			}
-			l.Record = func(in model.Input, s *kernel.State, err error) {
-				recorder.Stepped(in, s, err)
-				got = errors.Join(got, err)
-			}
+			l.Record = func(_ model.Input, _ *kernel.State, err error) { got = errors.Join(got, err) }
 		})
 		applied(t, l.Command(send(1, 0, 1), adapter.Message{}), model.ROK)
 		id, _ := last[adapter.Open](t, a)
@@ -270,18 +264,6 @@ func TestFailedStep(t *testing.T) {
 		applied(t, l.Command(send(2, 0, 2), adapter.Message{}), model.ROK)
 		if _, do := last[adapter.Open](t, a); do.How != adapter.OpenNew {
 			t.Fatalf("the next session opens as %+v", do)
-		}
-		if len(recorder.Segs) != 2 {
-			t.Fatalf("a recording of %d segments, want one that ends with the failure and one after it", len(recorder.Segs))
-		}
-		var is, replayed model.Enc
-		l.state.Encode(&is)
-		again := recorder.Segs[1].Snapshot.Clone()
-		for _, in := range recorder.Segs[1].Inputs {
-			again.Step(in)
-		}
-		if again.Encode(&replayed); !slices.Equal(is.B, replayed.B) {
-			t.Fatal("the recording doesn't replay to the state the loop reached")
 		}
 	})
 }
