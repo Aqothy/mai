@@ -83,6 +83,8 @@ func (p *process) crosses(c Crossing, names used) error {
 		}
 		p.asked[c.Command.ID] = *c.Command
 		return nil
+	case c.Broke:
+		return nil
 	case c.Event == nil:
 		p.closed = true
 		return nil

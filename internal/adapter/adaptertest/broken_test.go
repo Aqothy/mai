@@ -7,6 +7,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +109,25 @@ var breaks = map[string]struct {
 			b.Instance.Submit(c)
 		}
 	}}, "reached its agent"},
+	"R6, a refused message is sent again, and nobody hears of it": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if x, ok := ev.Says.(adapter.InputRejected); ok && !x.Stale {
+			c, _ := b.command(ev.Command)
+			b.Instance.Submit(c)
+			return
+		}
+		b.emit(ev)
+	}}, "but its agent got it"},
+	"a refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if x, ok := ev.Says.(adapter.InputRejected); ok {
+			ev.Says = adapter.InputRejected{Stale: !x.Stale}
+		}
+		b.emit(ev)
+	}}, "is said to be refused"},
+	"what the agent said last is lost as it ends": {broken{output: func(r io.Reader) io.Reader {
+		h := &hasty{chunks: make(chan []byte, 1), over: make(chan struct{})}
+		go h.run(r)
+		return h
+	}}, "but its agent has"},
 	"R6, a message has a deadline": {broken{submit: func(b *brokenInstance, c adapter.Command) {
 		b.Instance.Submit(c)
 		if _, ok := c.Do.(adapter.Prompt); ok {
@@ -266,12 +287,53 @@ func TestBroken(t *testing.T) {
 	}
 }
 
+// An adapter that hangs for good ends the test at once, with a recording that says where.
+func TestStuck(t *testing.T) {
+	var never chan bool
+	var mu sync.Mutex
+	hangs := map[string]struct {
+		broken
+		says string
+	}{
+		"Submit": {broken{submit: func(*brokenInstance, adapter.Command) { <-never }}, "has Submit block"},
+		"Close":  {broken{closes: func(*brokenInstance) { <-never }}, "never ends"},
+		"a lock": {broken{submit: func(*brokenInstance, adapter.Command) { mu.Lock() }}, "adaptertest_test.TestStuck"},
+	}
+	const variable = "ADAPTERTEST_HANGS"
+	if x, ok := hangs[os.Getenv(variable)]; ok {
+		synctest.Test(t, func(t *testing.T) {
+			x.Driver, x.shared = sim.Driver{}, &shared{}
+			a := through(x.broken, sim.New(1))
+			a.Patience = time.Second
+			adaptertest.Test(t, 1, a)
+		})
+		return
+	}
+	for name, x := range hangs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStuck$")
+			cmd.Env = append(os.Environ(), variable+"="+name)
+			out, err := cmd.CombinedOutput()
+			path := regexp.MustCompile(`-recording (\S+)`).FindSubmatch(out)
+			if err == nil || path == nil || !strings.Contains(string(out), x.says) {
+				t.Fatalf("%v: %s", err, out)
+			}
+			defer os.Remove(string(path[1]))
+			if r, err := adaptertest.Load(string(path[1])); err != nil || r.Judge() == nil {
+				t.Fatalf("the recording: %v", err)
+			}
+		})
+	}
+}
+
 // failing has a chat through a broken adapter, and judges its recording twice: as it is, and from the file.
 func failing(t *testing.T, seed uint64, x broken) (judged error) {
 	synctest.Test(t, func(t *testing.T) {
 		x.Driver, x.shared = sim.Driver{}, &shared{}
 		a := sim.New(seed)
 		a.Caps = model.Caps{Steer: true, Resumable: true, StopTask: true, Fork: true} // so that all of it is used
+		a.Dies = seed%2 == 0
 		r := adaptertest.Chat(seed, through(x, a))
 		judged = r.Judge()
 		if judged == nil {
@@ -419,6 +481,44 @@ func (b *brokenInstance) isOver() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.over
+}
+
+// hasty is an output that drops what is still on its way once the process is gone, as exec.Cmd's Wait does.
+type hasty struct {
+	chunks chan []byte
+	over   chan struct{}
+	left   []byte
+}
+
+func (h *hasty) run(r io.Reader) {
+	defer close(h.over)
+	for {
+		b := make([]byte, 4096)
+		n, err := r.Read(b)
+		if err != nil {
+			return
+		}
+		h.chunks <- b[:n]
+	}
+}
+
+func (h *hasty) Read(b []byte) (int, error) {
+	if len(h.left) == 0 {
+		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-h.over:
+			return 0, io.EOF
+		default:
+		}
+		select {
+		case <-h.over:
+			return 0, io.EOF
+		case h.left = <-h.chunks:
+		}
+	}
+	n := copy(b, h.left)
+	h.left = h.left[n:]
+	return n, nil
 }
 
 // flood keeps all that is written to it until it is read.

@@ -222,11 +222,7 @@ func (p *process) act() {
 	}
 	s := p.sessions[c.Session]
 	if s == nil {
-		if _, ok := c.Do.(adapter.Prompt); ok {
-			p.say(&session{id: c.Session}, c.ID, adapter.InputRejected{})
-		} else {
-			p.say(&session{id: c.Session}, c.ID, adapter.Failed{})
-		}
+		p.say(&session{id: c.Session}, c.ID, adapter.Failed{})
 		return
 	}
 	p.do(s, c)
@@ -235,7 +231,15 @@ func (p *process) act() {
 func (p *process) say(s *session, id model.EffectID, x adapter.Says) {
 	if p.out.Encode(adapter.Event{Session: s.id, Command: id, Says: x}) != nil {
 		p.end()
+		if s.record != nil {
+			s.Lost = true
+		}
 	}
+}
+
+func (p *process) refuse(s *session, c adapter.Command, stale bool) {
+	s.Refused = append(s.Refused, adaptertest.Refused{Delivery: c.Do.(adapter.Prompt).Delivery, Stale: stale})
+	p.say(s, c.ID, adapter.InputRejected{Stale: stale})
 }
 
 func (p *process) open(c adapter.Command, do adapter.Open) {
@@ -315,7 +319,7 @@ func (p *process) do(s *session, c adapter.Command) {
 	case adapter.Prompt:
 		switch {
 		case p.oneIn(15):
-			p.say(s, c.ID, adapter.InputRejected{Stale: do.Join == "" && s.turn == "" && p.oneIn(2)})
+			p.refuse(s, c, do.Join == "" && s.turn == "" && p.oneIn(2))
 		case s.turn != "":
 			s.unread = append(s.unread, c)
 		default:
@@ -509,6 +513,7 @@ func (p *process) read(s *session, c adapter.Command) {
 	p.a.mu.Unlock()
 	if p.a.Dies && p.oneIn(20) {
 		p.end() // and maiD never learns that it was read
+		s.Lost = true
 		return
 	}
 	p.say(s, c.ID, adapter.InputAccepted{Delivery: do.Delivery, Turn: s.turn})
@@ -534,7 +539,7 @@ func (p *process) endTurn(s *session, interrupted, failed bool) {
 		return
 	}
 	for _, c := range s.unread {
-		p.say(s, c.ID, adapter.InputRejected{})
+		p.refuse(s, c, false)
 	}
 	s.unread = nil
 }

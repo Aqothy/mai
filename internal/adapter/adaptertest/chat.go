@@ -1,6 +1,7 @@
 package adaptertest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ type Agent struct {
 	// Sessions are what the agent itself has, by its own names, once its processes are gone.
 	Sessions func() map[string]Session
 	Hangs    bool // some of its processes answer nothing from some moment on
+	// Patience is how long a chat may take by a real clock; 0 is 30 seconds.
+	Patience time.Duration
 }
 
 type Supervisor interface {
@@ -41,8 +44,9 @@ type Supervisor interface {
 var Settings = []string{"mode", "model"}
 
 // Chat has people ask for anything there is, all at once, until nothing moves. In half of the chats the kernel has
-// bugs: some of its steps fail. It runs in a synctest bubble, whose clock stands still while anything waits for a
-// sync.Mutex: an adapter that holds one as it emits hangs there at times, though it keeps the contract.
+// bugs: some of its steps fail. In a synctest bubble the clock stands still while anything waits for a sync.Mutex:
+// an adapter that holds one as it emits hangs there at times, though it keeps the contract. A chat that hangs ends
+// the program, with its recording.
 func Chat(seed uint64, a Agent) *Recording {
 	r := rand.New(rand.NewPCG(seed, 1))
 	may := func() bool { return r.IntN(2) == 0 }
@@ -51,6 +55,11 @@ func Chat(seed uint64, a Agent) *Recording {
 	s.IdleAfter, s.WarmMax = 200, r.IntN(3)
 
 	listens := &listener{Driver: a.Driver}
+	defer listens.over.Store(true)
+	watched <- func() {
+		time.AfterFunc(cmp.Or(a.Patience, 30*time.Second), listens.stuck)
+	}
+	defer time.AfterFunc(100*time.Hour, listens.stuck).Stop() // at once in a bubble in which nothing moves
 	agents := a.Run(listens)
 	l := effects.New(&s, agents)
 	recorder := journal.Record(&s)
@@ -157,8 +166,19 @@ func Chat(seed uint64, a Agent) *Recording {
 	}
 	listens.mu.Lock()
 	defer listens.mu.Unlock()
-	rec.Crossed = listens.crossed
+	rec.Crossed, listens.crossed = listens.crossed, nil
 	return rec
+}
+
+// watched is what to do outside of any bubble, where the clock is real.
+var watched = make(chan func())
+
+func init() {
+	go func() {
+		for do := range watched {
+			do()
+		}
+	}()
 }
 
 var errBug = errors.New("a bug that the bench made")
@@ -206,14 +226,40 @@ func anything(r *rand.Rand, new string) model.Input {
 // listener is a driver that writes down what crosses to and from another.
 type listener struct {
 	adapter.Driver
+	over    atomic.Bool // the chat is
 	mu      sync.Mutex
 	crossed []Crossing
+}
+
+// stuck ends the program if the chat isn't over: what hangs can't be ended, nor the rest be judged meanwhile.
+func (l *listener) stuck() {
+	if l.over.Load() {
+		return
+	}
+	l.mu.Lock()
+	r := &Recording{Crossed: slices.Clone(l.crossed), Stuck: true}
+	l.mu.Unlock()
+	debug.SetTraceback("all") // to show what waits for what
+	panic(r.keep(r.Judge()))
+}
+
+// keep saves r, which err is wrong with, and says how to judge it again.
+func (r *Recording) keep(err error) error {
+	path, saving := r.Save()
+	return errors.Join(fmt.Errorf("%w\nTo judge it again: go test ./internal/adapter/adaptertest -run TestRecording -recording %s", err, path), saving)
 }
 
 func (l *listener) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, model.Caps, error) {
 	to := out.(*effects.Process)
 	x := &listened{l: l, process: Process{to.Slot, to.Gen}, out: out, output: p.Output}
 	p.Output = x
+	run := p.Go
+	p.Go = func(do func()) {
+		run(func() {
+			defer x.breaks()
+			do()
+		})
+	}
 	i, caps, err := l.Driver.Attach(p, x)
 	if err != nil {
 		return nil, caps, err
@@ -251,7 +297,16 @@ func (x *listened) Submit(c adapter.Command) {
 		defer x.l.mu.Unlock()
 		x.l.crossed[at].Took = time.Since(start)
 	}()
+	defer x.breaks()
 	x.Instance.Submit(c)
+}
+
+// breaks writes down a panic, which goes on.
+func (x *listened) breaks() {
+	if bug := recover(); bug != nil {
+		x.crosses(Crossing{Broke: true})
+		panic(bug)
+	}
 }
 
 func (x *listened) Emit(ev adapter.Event) {
@@ -268,6 +323,7 @@ func (x *listened) Emit(ev adapter.Event) {
 }
 
 func (x *listened) Close() {
+	defer x.breaks()
 	x.Instance.Close()
 	x.crosses(Crossing{})
 }
@@ -285,11 +341,7 @@ func Test(t *testing.T, seed uint64, a Agent) *Recording {
 	t.Helper()
 	r := Chat(seed, a)
 	if err := r.Judge(); err != nil {
-		path, saving := r.Save()
-		t.Errorf("%v\nTo judge it again: go test ./internal/adapter/adaptertest -run TestRecording -recording %s", err, path)
-		if saving != nil {
-			t.Error(saving)
-		}
+		t.Error(r.keep(err))
 	}
 	return r
 }

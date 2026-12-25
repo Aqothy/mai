@@ -24,6 +24,7 @@ type Recording struct {
 	Crash    string            // what the loop panicked with
 	Replies  []model.Reply
 	Crossed  []Crossing
+	Stuck    bool               // the chat never ended, so there is nothing else here but Crossed
 	Sessions map[string]Session // by the agent's name for each
 }
 
@@ -33,12 +34,13 @@ type Process struct {
 	Gen  model.Gen
 }
 
-// Crossing is something that crossed the line between maiD and an adapter: a command, an event, or, with
-// neither, the end of Close.
+// Crossing is something that crossed the line between maiD and an adapter: a command, an event, a panic, or,
+// with none of them, the end of Close.
 type Crossing struct {
 	Process
 	Command *adapter.Command
 	Event   *adapter.Event
+	Broke   bool
 	Took    time.Duration // Command: how long Submit blocked. For good is -1
 	Amid    bool          // Event: another Emit of the process was under way
 	Ahead   int           // Event: how many bytes the adapter read of its agent's output while Emit blocked
@@ -51,6 +53,14 @@ type Session struct {
 	Copied   []string // the turns it was forked with
 	Turns    []Turn
 	Requests []Request // in the order it made them
+	Refused  []Refused
+	Lost     bool // it ended before its adapter had read all of this, so maiD may lack the last
+}
+
+// Refused is a message that a session got and didn't take.
+type Refused struct {
+	Delivery model.DeliveryID
+	Stale    bool
 }
 
 type Turn struct {
@@ -78,6 +88,9 @@ func (c Crossing) String() string {
 		return at + fmt.Sprintf("<- p%d #%d %s", c.Command.Session, c.Command.ID, do(c.Command.Do))
 	case c.Event != nil:
 		return at + fmt.Sprintf("-> p%d #%d %s", c.Event.Session, c.Event.Command, do(c.Event.Says))
+	}
+	if c.Broke {
+		return at + "panics"
 	}
 	return at + "closed"
 }
