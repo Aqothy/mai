@@ -19,7 +19,7 @@ FFF_HEADER_SHA256 := 00caf0483ebc77461fbe0f79ab1c2b61f5b9fb5f1b39efc85d2b33bbb54
 FFF_DIR := build/fff/$(FFF_TAG)
 FFF_STAMP := $(FFF_DIR)/.$(FFF_TAG)
 
-.PHONY: client-gen-setup generate build run fff test fff-verify check verify verify-long lint test-short scopes test-rest race
+.PHONY: client-gen-setup generate build run fff test fff-verify check verify verify-long lint test-short scopes test-rest race published acp-newest
 
 client-gen-setup: $(CLIENT_GEN_STAMP)
 
@@ -86,14 +86,26 @@ test-short: fff
 scopes: fff
 	nice go test ./internal/core/kernel/check -run '^TestScopes$$'
 
-test-rest: fff
+test-rest: fff published
 	@set -o pipefail; nice go test ./... -skip '^TestScopes$$' | $(call slow,30)
+
+# What the providers publish, which the adapters' feature lists are compared with. To move ACP's version, take a
+# stable v1 release (schema-v1.*).
+ACP_SCHEMA := 1.39.1
+
+published:
+	@tools/published.sh $(ACP_SCHEMA)
+
+# ACP is no program that gets updated here, so a new release would go unnoticed.
+acp-newest:
+	@newest=$$(git ls-remote --tags --refs --sort=-v:refname https://github.com/agentclientprotocol/agent-client-protocol 'schema-v1.*' | sed 's|.*/schema-v||;q'); \
+	test "$$newest" = "$(ACP_SCHEMA)" || { echo "ACP's schema $$newest is out: set ACP_SCHEMA to it" >&2; exit 1; }
 
 race: fff
 	nice go test -race ./internal/core/effects
 	nice go test -race -short ./internal/adapter/adaptertest -run '^TestMadeUp$$'
 
-verify-long: verify
+verify-long: verify acp-newest
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
