@@ -8,8 +8,11 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -49,7 +52,7 @@ func main() {
 	flag.Parse()
 	d.only = regexp.MustCompile(*only)
 	err := d.run()
-	if d.dir != "" {
+	if d.dir != "" && d.tempDir {
 		os.RemoveAll(d.dir)
 	}
 	if err != nil {
@@ -63,8 +66,10 @@ type driver struct {
 	only *regexp.Regexp
 	all  bool
 
-	dir     string
-	mutants []mutant // mutant i is i+1 everywhere else
+	dir       string
+	tempDir   bool
+	killsPath string
+	mutants   []mutant // mutant i is i+1 everywhere else
 
 	mu      sync.Mutex
 	noticed map[int]string // by what
@@ -75,9 +80,6 @@ func (d *driver) run() error {
 	start := time.Now()
 	known, err := survivors()
 	if err != nil {
-		return err
-	}
-	if d.dir, err = os.MkdirTemp("", "mutate"); err != nil {
 		return err
 	}
 	if err := d.build(); err != nil {
@@ -155,6 +157,14 @@ func survivors() (map[string]string, error) {
 	return out, nil
 }
 
+// writeIfChanged avoids rewriting unchanged overlay files so Go's build cache hits across runs.
+func writeIfChanged(path string, data []byte) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
 // build makes the two programs that hold every mutant: this one, as the worker, and the
 // kernel's unit tests.
 func (d *driver) build() error {
@@ -163,17 +173,38 @@ func (d *driver) build() error {
 		return err
 	}
 	kernel := strings.TrimSpace(string(out))
-	if err := os.Symlink(kernel, filepath.Join(d.dir, "kernel")); err != nil { // where the unit tests run
-		return err
+	if cacheRoot, err := os.UserCacheDir(); err == nil {
+		sum := sha256.Sum256([]byte(kernel))
+		base := filepath.Join(cacheRoot, "maid-mutate")
+		d.dir = filepath.Join(base, "overlay-"+hex.EncodeToString(sum[:6]))
+		d.killsPath = filepath.Join(base, "kills.json")
+		if err := os.MkdirAll(d.dir, 0o700); err != nil {
+			d.dir = ""
+		}
+	}
+	if d.dir == "" {
+		if d.dir, err = os.MkdirTemp("", "mutate"); err != nil {
+			return err
+		}
+		d.tempDir = true
+	}
+	link := filepath.Join(d.dir, "kernel")
+	if target, err := os.Readlink(link); err != nil || target != kernel {
+		_ = os.Remove(link)
+		if err := os.Symlink(kernel, link); err != nil { // where the unit tests run
+			return err
+		}
 	}
 	files, err := filepath.Glob(filepath.Join(kernel, "*.go"))
 	if err != nil {
 		return err
 	}
+	slices.Sort(files)
 	replace := map[string]string{}
 	put := func(path, text string) error {
-		replace[path] = filepath.Join(d.dir, strconv.Itoa(len(replace))+".go")
-		return os.WriteFile(replace[path], []byte(text), 0o600)
+		dst := filepath.Join(d.dir, strconv.Itoa(len(replace))+".go")
+		replace[path] = dst
+		return writeIfChanged(dst, []byte(text))
 	}
 	var unitTests []string
 	for _, path := range files {
@@ -221,7 +252,7 @@ func (d *driver) build() error {
 		return err
 	}
 	file := filepath.Join(d.dir, "overlay.json")
-	if err := os.WriteFile(file, overlay, 0o600); err != nil {
+	if err := writeIfChanged(file, overlay); err != nil {
 		return err
 	}
 	builds := [][]string{
@@ -459,8 +490,48 @@ const (
 	maxStates  = 500
 )
 
+type killHint struct {
+	Walks int    `json:"w,omitempty"`
+	Seed  uint64 `json:"s,omitempty"`
+	Scope string `json:"sc,omitempty"`
+}
+
+func loadKills(path string) map[string]killHint {
+	out := map[string]killHint{}
+	if path == "" {
+		return out
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+func saveKills(path string, hints map[string]killHint) {
+	if path == "" {
+		return
+	}
+	raw, err := json.Marshal(hints)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "kills-*.tmp")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	_, werr := tmp.Write(raw)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(name)
+		return
+	}
+	_ = os.Rename(name, path)
+}
+
 func (d *driver) checker(mutants []int, say func(string)) error {
 	pool := check.NewPool(func() *exec.Cmd { return exec.Command(filepath.Join(d.dir, "worker")) })
+	defer pool.Close()
 	scopes := check.Scopes()
 	name := func(t check.Task) string {
 		if t.Walks > 0 {
@@ -495,23 +566,78 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 	tasks = slices.DeleteFunc(tasks, func(t check.Task) bool { return base[t].States > maxStates })
 	say(fmt.Sprintf("%d blocks of walks and %d scopes pass without a mutant", walkBlocks, len(tasks)-walkBlocks))
 	slices.SortStableFunc(tasks[walkBlocks:], func(a, b check.Task) int { return cmp.Compare(base[a].States, base[b].States) })
+
+	// Interleave tiny scopes ahead of walk blocks 5..50 so mutants caught by a specific small
+	// scope fail in milliseconds instead of wading through 5,000 random walks first.
+	const headWalks = 5
+	var ordered []check.Task
+	ordered = append(ordered, tasks[:min(headWalks, walkBlocks)]...)
+	var restScopes []check.Task
+	for _, t := range tasks[walkBlocks:] {
+		if base[t].States <= 100 {
+			ordered = append(ordered, t)
+		} else {
+			restScopes = append(restScopes, t)
+		}
+	}
+	ordered = append(ordered, tasks[min(headWalks, walkBlocks):walkBlocks]...)
+	ordered = append(ordered, restScopes...)
+
+	byHint := make(map[killHint]check.Task, len(ordered))
+	hintOf := func(t check.Task) killHint {
+		if t.Walks > 0 {
+			return killHint{Walks: t.Walks, Seed: t.Seed}
+		}
+		return killHint{Scope: scopes[t.Scope].Name}
+	}
+	for _, t := range ordered {
+		byHint[hintOf(t)] = t
+	}
+	kills := loadKills(d.killsPath)
+	updated := maps.Clone(kills)
+
+	tryTask := func(m int, t check.Task) bool {
+		if !base[t].Differs[m] { // it changes nothing there
+			return false
+		}
+		with := t
+		with.Mutant, with.MaxStates = m, 1000+20*base[t].States
+		a, err := pool.Do(with)
+		if err != nil {
+			a.Violation = "the checker died: " + err.Error()
+		}
+		if a.Violation != "" {
+			d.notice(m, name(t)+": "+a.Violation)
+			d.mu.Lock()
+			updated[d.mutants[m-1].Name] = hintOf(t)
+			d.mu.Unlock()
+			return true
+		}
+		return false
+	}
+
 	each(len(mutants), func(i int) {
 		m := mutants[i]
-		for _, t := range tasks {
-			if !base[t].Differs[m] { // it changes nothing there
+		mname := d.mutants[m-1].Name
+		var tried check.Task
+		var hasTried bool
+		if h, ok := kills[mname]; ok {
+			if t, ok := byHint[h]; ok {
+				if tryTask(m, t) {
+					return
+				}
+				tried, hasTried = t, true
+			}
+		}
+		for _, t := range ordered {
+			if hasTried && t == tried {
 				continue
 			}
-			with := t
-			with.Mutant, with.MaxStates = m, 1000+20*base[t].States
-			a, err := pool.Do(with)
-			if err != nil {
-				a.Violation = "the checker died: " + err.Error()
-			}
-			if a.Violation != "" {
-				d.notice(m, name(t)+": "+a.Violation)
-				break
+			if tryTask(m, t) {
+				return
 			}
 		}
 	})
+	saveKills(d.killsPath, updated)
 	return nil
 }
