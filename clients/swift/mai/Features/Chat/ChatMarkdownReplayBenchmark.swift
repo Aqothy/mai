@@ -3,6 +3,7 @@
     import AquaText
     import CoreGraphics
     import Foundation
+    import SwiftWords
 
     #if os(macOS)
         import AppKit
@@ -44,7 +45,7 @@
             for fixture in fixtures {
                 let bytes = fixture.text.utf8.count
                 let started = ContinuousClock.now
-                _ = MarkdownPlanner.blocks(from: fixture.text)
+                _ = MarkdownParser.blocks(from: fixture.text)
                 let parse = milliseconds(started.duration(to: .now))
                 print(result(["fixture": fixture.name, "mode": "one-shot parse", "bytes": bytes, "totalMilliseconds": parse,
                     "mebibytesPerSecond": Double(bytes) / 1_048_576 / max(parse / 1000, 1e-9)]))
@@ -278,7 +279,7 @@
 
             // Pasted text and code chunks around Core Text's 10,240-unit switch.
             let pasted = String(repeating: "The quick brown fox, AVATAR office affluent Toyota; fi ffl.\n", count: 200)
-            let pastedBlocks = MarkdownPlanner.blocks(from: pasted)
+            let pastedBlocks = MarkdownParser.blocks(from: pasted)
             var pastedLayout: TranscriptPreparedRow?
             let pastedMs = median { pastedLayout = layout(.thought(pastedBlocks)) }
             let firstLine = pastedLayout.flatMap {
@@ -419,7 +420,7 @@
             let user500KB = String(repeating: logLine, count: 500_000 / logLine.utf8.count)
             measureGiant(
                 "giant-user-500kb",
-                row: TranscriptRow(id: "gu", kind: .userMessage(MarkdownPlanner.blocks(from: user500KB))))
+                row: TranscriptRow(id: "gu", kind: .userMessage(MarkdownParser.blocks(from: user500KB))))
         }
     }
 #endif

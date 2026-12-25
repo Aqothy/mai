@@ -4,6 +4,7 @@
     @testable import AquaText
     import CoreGraphics
     import Foundation
+    import SwiftWords
     import Testing
 
     @testable import mai
@@ -157,7 +158,7 @@
             let url = try #require(URL(string: "https://example.com/docs"))
             let linkBlock = MarkdownBlock.paragraph([
                 MarkdownInline(text: "Visit "),
-                MarkdownInline(text: "docs", style: [], link: url),
+                MarkdownInline(text: "docs", style: [], link: url.absoluteString),
                 MarkdownInline(text: " now"),
             ])
             let rows = [

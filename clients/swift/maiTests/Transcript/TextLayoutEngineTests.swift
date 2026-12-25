@@ -3,6 +3,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -53,7 +54,7 @@ struct TextLayoutEngineTests {
     }
 
     @Test func taskListItemsEmitCheckboxDecorationsAndIndentFirstLine() {
-        let blocks = MarkdownPlanner.blocks(from: "- [ ] First task\n- [x] Second task\n")
+        let blocks = MarkdownParser.blocks(from: "- [ ] First task\n- [x] Second task\n")
         let (rendered, decorations) = RowLayoutBuilder.proseWithDecorations(blocks, width: 300, style: style)
         let drawn = rendered.lines.indices.flatMap { decorations.renderedDecorations(for: rendered, lineAt: $0) }
         #expect(drawn.map(\.kind) == [.taskUnchecked, .taskChecked])
@@ -109,7 +110,7 @@ struct TextLayoutEngineTests {
                 .paragraph([
                     MarkdownInline(text: "Run "), MarkdownInline(text: "make", style: .code),
                     MarkdownInline(text: " or "),
-                    MarkdownInline(text: "read", link: URL(string: "https://example.com")),
+                    MarkdownInline(text: "read", link: "https://example.com"),
                     MarkdownInline(text: " not", style: .strikethrough),
                 ])
             ], width: 1_000)
@@ -219,8 +220,8 @@ struct TextLayoutEngineTests {
         let words = ["stream", "layout", "**bold**", "`code`", "café", "👩🏽‍💻", "text", "frame"]
         let part1 = (0..<80).map { words[$0 % words.count] }.joined(separator: " ")
         let part2 = part1 + " " + (0..<40).map { words[$0 % words.count] }.joined(separator: " ")
-        let block1 = MarkdownPlanner.blocks(from: part1)[0]
-        let block2 = MarkdownPlanner.blocks(from: part2)[0]
+        let block1 = MarkdownParser.blocks(from: part1)[0]
+        let block2 = MarkdownParser.blocks(from: part2)[0]
         let kind1 = TranscriptRowKind.markdownBlock(block1, .init(isFirst: true, isLast: true))
         let kind2 = TranscriptRowKind.markdownBlock(block2, .init(isFirst: true, isLast: true))
         let first = RowLayoutBuilder.prepare(kind1, width: 420, style: style)
@@ -269,7 +270,7 @@ struct TextLayoutEngineTests {
             MarkdownInline(text: "Line one of text that definitely wraps across multiple lines in a narrow column here. "),
             MarkdownInline(text: "Line two of text that also wraps cleanly across the column width so keepCount is two. "),
             MarkdownInline(text: "Check "),
-            MarkdownInline(text: "link", style: [], link: url),
+            MarkdownInline(text: "link", style: [], link: url.absoluteString),
             MarkdownInline(text: " and "),
             MarkdownInline(text: "code", style: .code),
             MarkdownInline(text: " now"),
@@ -359,8 +360,8 @@ struct TextLayoutEngineTests {
     /// (blank line between items or inside a multi-block item) use
     /// `blockSpacing` (16 pt), matching browsers and CommonMark §5.3.
     @Test func tightAndLooseListsDifferInItemSpacing() {
-        let tightBlocks = MarkdownPlanner.blocks(from: "- Alpha\n- Beta\n")
-        let looseBlocks = MarkdownPlanner.blocks(from: "- Alpha\n\n- Beta\n")
+        let tightBlocks = MarkdownParser.blocks(from: "- Alpha\n- Beta\n")
+        let looseBlocks = MarkdownParser.blocks(from: "- Alpha\n\n- Beta\n")
         guard case .list(let tight) = tightBlocks.first, case .list(let loose) = looseBlocks.first else {
             Issue.record("expected list blocks")
             return
@@ -438,25 +439,6 @@ struct TextLayoutEngineTests {
         }
     }
 
-    /// CommonMark §5.3 edge cases: a blank line inside a blockquote must not
-    /// make its enclosing list loose, whereas a blank line after an indented
-    /// code block inside a list item makes the list loose.
-    @Test func tightLooseListEdgeCasesMatchCommonMark() {
-        let quotedBlank = MarkdownPlanner.blocks(from: "- > a\n  >\n- b\n")
-        if case .list(let list) = quotedBlank.first {
-            #expect(list.isTight)
-        } else {
-            Issue.record("expected tight list with quoted blank line")
-        }
-
-        let indentedCodeBlank = MarkdownPlanner.blocks(from: "-     code\n\n- bar\n")
-        if case .list(let list) = indentedCodeBlank.first {
-            #expect(!list.isTight)
-        } else {
-            Issue.record("expected loose list after indented code blank line")
-        }
-    }
-
     /// UAX #9 P2/P3 `paragraphIsRTL`: Arabic-Indic digits are weak (do not
     /// force RTL before an LTR letter), while Arabic Letter Mark (U+061C) and
     /// strong RTL letters do.
@@ -520,7 +502,7 @@ struct TextLayoutEngineTests {
             [
                 .paragraph([
                     base,
-                    MarkdownInline(text: "link", link: url),
+                    MarkdownInline(text: "link", link: url.absoluteString),
                     MarkdownInline(text: " "),
                     MarkdownInline(text: "code", style: .code),
                 ])

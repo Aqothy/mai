@@ -2,6 +2,7 @@ import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// Lays one chat row out on any thread. Pure and thread-safe.
 nonisolated enum RowLayoutBuilder {
@@ -32,7 +33,7 @@ nonisolated enum RowLayoutBuilder {
         case .markdownBlock(let block, let position):
             let top = position.spacingAbove(style)
             let bottom = position.spacingBelow(style)
-            switch block {
+            switch block.shown {
             case .code(let language, let code):
                 let prevCode = sameStyle ? previous?.content.codeLayout : nil
                 let display = CodeLayout.displayName(language)

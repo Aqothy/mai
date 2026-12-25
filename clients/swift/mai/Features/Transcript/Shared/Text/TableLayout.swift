@@ -1,6 +1,7 @@
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// A Markdown table: one `TextLayout` per cell, columns sized to their
 /// content between the chat's minimum and maximum widths, 24 points between
@@ -94,7 +95,7 @@ nonisolated struct TableLayout: Sendable {
                 let slack = columnWidths[column] - layout.size.width
                 let offset: CGFloat =
                     switch alignment {
-                    case .leading: 0
+                    case .leading, nil: 0
                     case .center: (slack / 2).rounded()
                     case .trailing: slack
                     }
@@ -142,7 +143,7 @@ nonisolated struct TableLayout: Sendable {
     static func tabSeparatedText(_ table: MarkdownTable) -> String {
         ([table.header] + table.rows).map { row in
             (0..<table.columnCount).map { column in
-                row.indices.contains(column) ? row[column].map(\.text).joined() : ""
+                row.indices.contains(column) ? row[column].map(\.shownText).joined() : ""
             }.joined(separator: "\t")
         }.joined(separator: "\n")
     }

@@ -3,6 +3,7 @@ import AquaText
 import CoreGraphics
 import CoreText
 import Foundation
+import SwiftWords
 
 /// Prepared chat row conforming to `AquaDisplay`'s item-rendering, selection,
 /// scrollable-region, and overlay protocols.
@@ -191,7 +192,7 @@ nonisolated struct TranscriptPendingItem: ExpandableDisplayItem, SelectableDispl
     }
 
     func expand(context: DisplayContext) -> [any DisplayItem] {
-        let blocks = MarkdownPlanner.blocks(from: source)
+        let blocks = MarkdownParser.blocks(from: source).orText(source)
         return message.rows(from: blocks)
     }
 

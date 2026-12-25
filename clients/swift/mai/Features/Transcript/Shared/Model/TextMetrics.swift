@@ -1,4 +1,5 @@
 import Foundation
+import SwiftWords
 
 /// The size of a row's text, which its estimated height is made from
 /// (`HeightEstimator`): counted once off the main thread where message rows
@@ -40,16 +41,16 @@ nonisolated struct TextMetrics: Hashable, Sendable {
         switch block {
         case .paragraph(let inlines), .heading(_, let inlines):
             lines += 1
-            for inline in inlines { add(inline.text) }
-        case .code(_, let code):
+            for inline in inlines { add(inline.shownText) }
+        case .code(_, let code), .html(let code), .math(let code):
             lines += 1
             add(code)
         case .list(let list):
             for item in list.items {
                 for child in item.blocks { add(child) }
             }
-        case .quote(let children):
-            for child in children { add(child) }
+        case .quote, .footnote:
+            for child in block.shownChildren { add(child) }
         case .table(let table):
             lines += table.rows.count + 1
         case .rule:

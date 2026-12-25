@@ -3,6 +3,7 @@
 import CoreGraphics
 import Foundation
 import QuartzCore
+import SwiftWords
 import Synchronization
 import Testing
 #if os(iOS)

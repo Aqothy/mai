@@ -2,6 +2,7 @@
 @testable import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -92,7 +93,7 @@ nonisolated struct TextLayoutDirectionTests {
         // Arabic link before LTR text must be clickable over the Arabic run, not zero-width.
         let url = try #require(URL(string: "https://example.com/rtl"))
         let linkStyled = AttributedTextBuilder.build(
-            [.paragraph([MarkdownInline(text: "مرحبا", link: url), MarkdownInline(text: " world")])],
+            [.paragraph([MarkdownInline(text: "مرحبا", link: url.absoluteString), MarkdownInline(text: " world")])],
             style: style)
         let linkLayout = TextLayoutEngine.layout(linkStyled, width: 400, options: options)
         let linkLine = try #require(linkLayout.lines.first)

@@ -3,6 +3,7 @@ import AquaText
 import CoreGraphics
 import Foundation
 import Observation
+import SwiftWords
 
 #if os(macOS)
     import AppKit

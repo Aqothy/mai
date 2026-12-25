@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import IOSurface
+import SwiftWords
 
 @testable import mai
 

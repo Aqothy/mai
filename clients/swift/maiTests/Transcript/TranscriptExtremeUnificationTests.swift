@@ -3,6 +3,7 @@
 import CoreGraphics
 import Foundation
 import QuartzCore
+import SwiftWords
 import Synchronization
 import Testing
 
@@ -41,7 +42,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
 
         for (kind, source, expectedRows) in cases {
             let message = TranscriptMessage(kind: kind, turnID: "t", ref: "r")
-            let blocks = MarkdownPlanner.blocks(from: source)
+            let blocks = MarkdownParser.blocks(from: source)
             let rows = message.rows(from: blocks)
             #expect(rows.count == expectedRows, "expected one row per block for \(kind), got \(rows.count)")
             let row = rows[0]
@@ -63,7 +64,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
         let unit = "lorem ipsum dolor sit amet "
         let giant = String(repeating: unit, count: 64_000 / unit.utf8.count)
         let rows = TranscriptMessage(kind: .assistant, turnID: "t", ref: "a")
-            .rows(from: MarkdownPlanner.blocks(from: giant))
+            .rows(from: MarkdownParser.blocks(from: giant))
         #expect(rows.count == 1)
         let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
         controller.setRows(rows)
@@ -255,7 +256,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             #expect(scrollView.textInputView.inputView?.frame == .zero)
 
             let code = (0..<12).map { "line \($0) " + String(repeating: "x", count: 400) }.joined(separator: "\n")
-            let blocks = MarkdownPlanner.blocks(from: "Intro paragraph.\n\n```\n\(code)\n```")
+            let blocks = MarkdownParser.blocks(from: "Intro paragraph.\n\n```\n\(code)\n```")
             let rows = blocks.indices.map { index in
                 TranscriptRow(
                     id: "m#\(index)", sourceID: "m", kind: .markdownBlock(blocks[index], .of(index, in: blocks)),
@@ -318,7 +319,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
             }
 
             let message = TranscriptMessage(kind: kind, turnID: "t\(iter)", ref: "r\(iter)")
-            let blocks = MarkdownPlanner.blocks(from: md)
+            let blocks = MarkdownParser.blocks(from: md)
             let rows = message.rows(from: blocks)
             #expect(!rows.isEmpty)
             let width = CGFloat([320, 520, 760][iter % 3])

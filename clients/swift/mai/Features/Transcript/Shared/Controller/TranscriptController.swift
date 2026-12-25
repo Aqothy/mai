@@ -2,6 +2,7 @@ import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// Chat-domain coordinator over `AquaDisplay.DisplayController`: observes
 /// `ThreadStore`, turns conversation turns into display items, drives live

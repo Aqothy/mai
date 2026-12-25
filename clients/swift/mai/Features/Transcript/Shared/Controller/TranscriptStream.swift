@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// A message streaming into the transcript: where its text comes from and
 /// what the stream worker last made of it.

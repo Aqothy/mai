@@ -2,6 +2,7 @@ import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// Markdown blocks to `StyledText`, with the chat's prose styling: body text,
 /// the compact heading scale, list markers and indents, quote bars, inline
@@ -66,10 +67,10 @@ nonisolated struct AttributedTextBuilder {
         return builder.text
     }
 
-    /// Quotes and lists recurse through here and `append(_:environment:)` for
-    /// lists, a frame each per nesting level, so leaves and item markers are
-    /// built out of line: a level costs only these small frames (layout runs
-    /// on workers' 512 KB stacks, as deep as the parser's `maxNesting`).
+    /// Quotes, footnotes and lists recurse through here and `append(_:environment:)`
+    /// for lists, a frame each per nesting level, so leaves and item markers are
+    /// built out of line: a level costs only these small frames (layout runs on
+    /// workers' 512 KB stacks, and the parser nests 100 levels).
     mutating func append(_ block: MarkdownBlock, environment: Environment) {
         switch block {
         case .quote(let blocks):
@@ -77,6 +78,8 @@ nonisolated struct AttributedTextBuilder {
             quoted.quoteBars.append(environment.indent)
             quoted.indent += style.quoteBarWidth + style.quoteIndent
             for child in blocks { append(child, environment: quoted) }
+        case .footnote:
+            for child in block.shownChildren { append(child, environment: environment) }
         case .list(let list):
             append(list, environment: environment)
         default:
@@ -93,7 +96,7 @@ nonisolated struct AttributedTextBuilder {
         case .heading(let level, let inlines):
             beginParagraph(environment)
             append(inlines, Inline(role: style.headingRole(level: level), bold: true, color: baseColor))
-        case .code(_, let code):
+        case .code(_, let code), .html(let code), .math(let code):
             beginParagraph(environment)
             let start = text.length
             appendRun(code, font: style.font(.code), style: TextRunStyle(color: baseColor))
@@ -103,7 +106,7 @@ nonisolated struct AttributedTextBuilder {
         case .rule(let spelling):
             beginParagraph(environment, isRule: true)
             appendRun(spelling, font: style.font(.body), style: TextRunStyle(color: .clear))
-        case .quote, .list:
+        case .quote, .list, .footnote:
             append(block, environment: environment)
         }
     }
@@ -167,19 +170,19 @@ nonisolated struct AttributedTextBuilder {
 
     private mutating func append(_ inlines: [MarkdownInline], _ base: Inline) {
         for inline in inlines {
-            let role: TranscriptStyle.FontRole = inline.style.contains(.code) ? .code : base.role
+            let role: TranscriptStyle.FontRole = inline.isShownAsCode ? .code : base.role
             let font = style.font(
                 role, bold: base.bold || inline.style.contains(.strong), italic: inline.style.contains(.emphasis))
             var runStyle = TextRunStyle(color: base.color)
-            if inline.style.contains(.code) {
+            if inline.isShownAsCode {
                 runStyle.backgroundColor = .inlineCodeBackground
             }
             runStyle.isStruck = inline.style.contains(.strikethrough)
-            if let url = inline.link {
+            if let url = TranscriptLinkPolicy.url(for: inline.link) {
                 runStyle.isUnderlined = true
                 runStyle.linkIndex = text.link(url)
             }
-            appendRun(inline.text, font: font, style: runStyle)
+            appendRun(inline.shownText, font: font, style: runStyle)
         }
     }
 

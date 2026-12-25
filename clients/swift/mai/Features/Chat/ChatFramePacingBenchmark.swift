@@ -4,6 +4,7 @@ import Darwin.Mach
 import OSLog
 import QuartzCore
 import SwiftUI
+import SwiftWords
 
 #if os(macOS)
     import AppKit

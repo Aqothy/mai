@@ -1,4 +1,5 @@
 import Foundation
+import SwiftWords
 
 /// The transcript's rows from its turns, by the chat's rules:
 /// - user messages and each turn's final assistant message always show;

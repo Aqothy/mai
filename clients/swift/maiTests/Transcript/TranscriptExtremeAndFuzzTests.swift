@@ -5,6 +5,7 @@ import CoreText
 import Foundation
 import IOSurface
 import QuartzCore
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -353,7 +354,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
     @Test func unchunkedUserAndThoughtSelectableTextMatchesLaidOutText() async {
         let style = await TranscriptStyle.current()
         let source = "Check **bold**, *italic*, `code`, and [link](https://example.com)."
-        let blocks = MarkdownPlanner.blocks(from: source)
+        let blocks = MarkdownParser.blocks(from: source)
         for kind in [TranscriptRowKind.userMessage(blocks), TranscriptRowKind.thought(blocks)] {
             let laidOut = RowLayoutBuilder.prepare(kind, width: 728, style: style)
             let fallback = RowSelectableText.string(for: kind, style: style)

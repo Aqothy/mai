@@ -1,13 +1,14 @@
 import AquaDisplay
 import AquaText
 import Foundation
+import SwiftWords
 
 /// A row's selectable text without its layout: built by the same code the
 /// layout's text comes from, so offsets agree (`RowContentLayout.selectableString`).
 nonisolated enum RowSelectableText {
     static func string(for kind: TranscriptRowKind, style: TranscriptStyle) -> String? {
         switch kind {
-        case .markdownBlock(.code(_, let code), _):
+        case .markdownBlock(.code(_, let code), _), .markdownBlock(.html(let code), _), .markdownBlock(.math(let code), _):
             return code
         case .markdownBlock(.table(let table), _):
             return TableLayout.tabSeparatedText(table)
@@ -28,7 +29,7 @@ nonisolated enum RowSelectableText {
     /// Parses an unparsed `.pendingMessage` on demand when the user copies it,
     /// returning the exact same plain text it produces once parsed.
     static func renderedPendingString(message: TranscriptMessage, source: String, style: TranscriptStyle) -> String {
-        let blocks = MarkdownPlanner.blocks(from: source)
+        let blocks = MarkdownParser.blocks(from: source).orText(source)
         let rows = message.rows(from: blocks)
         var result = ""
         var hasPart = false
@@ -45,7 +46,7 @@ nonisolated enum RowSelectableText {
     /// layouts. Matches `RowContentLayout.selectableLength`.
     static func utf16Length(for kind: TranscriptRowKind) -> Int? {
         switch kind {
-        case .markdownBlock(.code(_, let code), _):
+        case .markdownBlock(.code(_, let code), _), .markdownBlock(.html(let code), _), .markdownBlock(.math(let code), _):
             return code.utf16.count
         case .markdownBlock(.table(let table), _):
             return tableUTF16Length(table)
@@ -70,7 +71,7 @@ nonisolated enum RowSelectableText {
         func addRow(_ row: [[MarkdownInline]]) {
             let limit = min(columns, row.count)
             for col in 0..<limit {
-                for inline in row[col] { total += inline.text.utf16.count }
+                for inline in row[col] { total += inline.shownText.utf16.count }
             }
         }
         addRow(table.header)
@@ -84,7 +85,7 @@ nonisolated enum RowSelectableText {
             if total > 0 { total += 1 }
         }
         func appendInlines(_ inlines: [MarkdownInline]) {
-            for inline in inlines { total += inline.text.utf16.count }
+            for inline in inlines { total += inline.shownText.utf16.count }
         }
         func decimalDigitCount(_ value: Int) -> Int {
             var remaining = value.magnitude
@@ -97,8 +98,8 @@ nonisolated enum RowSelectableText {
         }
         func appendBlock(_ block: MarkdownBlock) {
             switch block {
-            case .quote(let children):
-                for child in children { appendBlock(child) }
+            case .quote, .footnote:
+                for child in block.shownChildren { appendBlock(child) }
             case .list(let list):
                 for (offset, item) in list.items.enumerated() {
                     for (blockIndex, child) in item.blocks.enumerated() {
@@ -122,7 +123,7 @@ nonisolated enum RowSelectableText {
             case .paragraph(let inlines), .heading(_, let inlines):
                 beginParagraph()
                 appendInlines(inlines)
-            case .code(_, let code):
+            case .code(_, let code), .html(let code), .math(let code):
                 beginParagraph()
                 total += code.utf16.count
             case .table(let table):
@@ -164,7 +165,7 @@ nonisolated enum RowSelectableText {
     private static func trailingBreak(of blocks: [MarkdownBlock], paragraph: CopyBreak = .paragraph) -> CopyBreak {
         switch blocks.last {
         case .paragraph?: paragraph
-        case .quote(let children)?: trailingBreak(of: children)
+        case .quote?, .footnote?: trailingBreak(of: blocks.last?.shownChildren ?? [])
         case .list(let list)?: trailingBreak(of: list.items.last?.blocks ?? [], paragraph: list.isTight ? .line : .paragraph)
         default: .line
         }
@@ -183,7 +184,7 @@ nonisolated enum RowSelectableText {
         switch kind {
         case .markdownBlock(let block, _):
             switch block {
-            case .list, .quote: blocksBlankLines([block])
+            case .list, .quote, .footnote: blocksBlankLines([block])
             default: []
             }
         case .userMessage(let blocks), .thought(let blocks):
@@ -201,12 +202,12 @@ nonisolated enum RowSelectableText {
             if !result.isEmpty { result += "\n" }
         }
         func appendInlines(_ inlines: [MarkdownInline]) {
-            for inline in inlines { result += inline.text }
+            for inline in inlines { result += inline.shownText }
         }
         func appendBlock(_ block: MarkdownBlock, listDepth: Int) {
             switch block {
-            case .quote(let children):
-                for child in children { appendBlock(child, listDepth: listDepth) }
+            case .quote, .footnote:
+                for child in block.shownChildren { appendBlock(child, listDepth: listDepth) }
             case .list(let list):
                 let bullet = ["•", "◦", "▪"][listDepth % 3]
                 for (offset, item) in list.items.enumerated() {
@@ -231,7 +232,7 @@ nonisolated enum RowSelectableText {
             case .paragraph(let inlines), .heading(_, let inlines):
                 beginParagraph()
                 appendInlines(inlines)
-            case .code(_, let code):
+            case .code(_, let code), .html(let code), .math(let code):
                 beginParagraph()
                 result += code
             case .table(let table):
@@ -270,7 +271,7 @@ nonisolated enum RowSelectableText {
             lastBreak = copyBreak
         }
         func appendInlines(_ inlines: [MarkdownInline]) {
-            for inline in inlines { total += inline.text.utf16.count }
+            for inline in inlines { total += inline.shownText.utf16.count }
         }
         func decimalDigitCount(_ value: Int) -> Int {
             var remaining = value.magnitude
@@ -283,8 +284,8 @@ nonisolated enum RowSelectableText {
         }
         func appendBlock(_ block: MarkdownBlock, paragraphBreak: CopyBreak) {
             switch block {
-            case .quote(let children):
-                for child in children { appendBlock(child, paragraphBreak: .paragraph) }
+            case .quote, .footnote:
+                for child in block.shownChildren { appendBlock(child, paragraphBreak: .paragraph) }
             case .list(let list):
                 let nestedBreak: CopyBreak = list.isTight ? .line : .paragraph
                 for (offset, item) in list.items.enumerated() {
@@ -312,7 +313,7 @@ nonisolated enum RowSelectableText {
             case .heading(_, let inlines):
                 beginParagraph(copyBreak: .line)
                 appendInlines(inlines)
-            case .code(_, let code):
+            case .code(_, let code), .html(let code), .math(let code):
                 beginParagraph(copyBreak: .line)
                 total += code.utf16.count
             case .table(let table):

@@ -2,6 +2,7 @@
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -102,7 +103,7 @@ struct TranscriptBuilderTests {
         #expect(pending.map(label) == ["user", "pending", "actions"])
         #expect(pending[1].sourceID == "t1|m2")
         let parsed = TranscriptBuilder(
-            blocks: { _, source in MarkdownPlanner.blocks(from: source) }, expandedTurnIDs: [], workingPhrase: ""
+            blocks: { _, source in MarkdownParser.blocks(from: source) }, expandedTurnIDs: [], workingPhrase: ""
         ).rows(for: turns)
         #expect(parsed.map(\.id) == ["user|t1|m1", "t1|m2#0", "t1|m2#1", "actions|t1"])
         #expect(parsed.filter { $0.sourceID == "t1|m2" }.count == 2)

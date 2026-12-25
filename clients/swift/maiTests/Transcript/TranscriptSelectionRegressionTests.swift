@@ -2,6 +2,7 @@
 @testable import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -18,7 +19,7 @@ struct TranscriptSelectionRegressionTests {
             (.user, jsonPrompt),
         ] {
             let message = TranscriptMessage(kind: kind, turnID: "t", ref: "r")
-            let rows = message.rows(from: MarkdownPlanner.blocks(from: source))
+            let rows = message.rows(from: MarkdownParser.blocks(from: source))
             #expect(rows.count == 1, "expected one row per block with no slicing")
 
             let controller = TranscriptController(configuration: TranscriptController.testingConfiguration)
@@ -47,7 +48,7 @@ struct TranscriptSelectionRegressionTests {
         let copiedBeforeParse = controller.selectedText()
         #expect(copiedBeforeParse == "Hello there and code!")
 
-        let parsedRows = msg.rows(from: MarkdownPlanner.blocks(from: source))
+        let parsedRows = msg.rows(from: MarkdownParser.blocks(from: source))
         controller.replaceRows(0..<1, with: parsedRows, heights: [:])
         #expect(controller.canvas.hasValidSelection)
         #expect(controller.selectedText() == copiedBeforeParse)

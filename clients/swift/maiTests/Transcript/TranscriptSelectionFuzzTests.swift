@@ -2,6 +2,7 @@
 @testable import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -31,8 +32,8 @@ struct TranscriptSelectionFuzzTests {
                 kind = .markdownBlock(
                     .table(MarkdownTable(alignments: cells.map { _ in .leading }, header: cells, rows: [cells, cells])),
                     .single)
-            case 3: kind = .userMessage(MarkdownPlanner.blocks(from: text(&rng, 300)))
-            case 4: kind = .thought(MarkdownPlanner.blocks(from: text(&rng, 300)))
+            case 3: kind = .userMessage(MarkdownParser.blocks(from: text(&rng, 300)))
+            case 4: kind = .thought(MarkdownParser.blocks(from: text(&rng, 300)))
             case 5: kind = .activity(summary: "Read files")
             default: kind = .markdownBlock(.heading(level: 2, [MarkdownInline(text: text(&rng, 40))]), .single)
             }

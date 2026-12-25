@@ -2,6 +2,7 @@
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -45,36 +46,67 @@ struct TranscriptRowRegressionTests {
         #expect(planRow?.kind == .notice(title: "Plan", text: "✓ Fix geometry\n○ Verify benchmarks"))
     }
 
-    /// CommonMark §5.3: a link reference definition after a blank line is not a
-    /// block, so a 1-item list stays tight unless a real block follows it.
-    @Test func linkDefinitionAfterBlankLineKeepsListTight() {
-        let tight = MarkdownPlanner.blocks(from: "- foo\n\n  [a]: /url")
-        if case .list(let list)? = tight.first {
-            #expect(list.isTight)
-        } else {
-            Issue.record("expected tight list")
-        }
+    /// Markdown without a look of its own shows as text, and the text that Copy takes without a layout is the text on
+    /// screen.
+    @Test func htmlImagesAndFootnotesShowAsText() async {
+        let style = await TranscriptStyle.current()
+        let source = """
+            Press <kbd>K</kbd>, see ![a cat](cat.png) and the note[^1].
 
-        let loose = MarkdownPlanner.blocks(from: "- foo\n\n  [a]: /url\n  bar")
-        if case .list(let list)? = loose.first {
-            #expect(!list.isTight)
-        } else {
-            Issue.record("expected loose list when a second paragraph follows")
-        }
+            [^1]: From the *manual*.
 
-        let defOnlyFirstItemTight = MarkdownPlanner.blocks(from: "- [a]: /url\n\n  bar")
-        if case .list(let list)? = defOnlyFirstItemTight.first {
-            #expect(list.isTight)
-        } else {
-            Issue.record("expected tight list when only one real block follows a link def")
-        }
+                Second paragraph.
 
-        let blankBetweenItemsLoose = MarkdownPlanner.blocks(from: "- [a]: /url\n\n- bar")
-        if case .list(let list)? = blankBetweenItemsLoose.first {
-            #expect(!list.isTight)
-        } else {
-            Issue.record("expected loose list when a blank line separates two items")
+            <details>more</details>
+
+            - item[^1]
+
+              [^2]: Nested.
+
+            | a[^1] | <br> |
+            | --- | --- |
+            """
+        let blocks = MarkdownParser.blocks(from: source)
+        let shown = [
+            "Press <kbd>K</kbd>, see ![a cat](cat.png) and the note[1].", "[1] From the manual.\nSecond paragraph.",
+            "<details>more</details>", "•  item[1]\n[2] Nested.", "a[1]\t<br>",
+        ]
+        #expect(blocks.count == shown.count)
+        for (index, (block, text)) in zip(blocks, shown).enumerated() {
+            let kind = TranscriptRowKind.markdownBlock(block, .of(index, in: blocks))
+            let layout = RowLayoutBuilder.prepare(kind, width: 600, style: style).content
+            #expect(RowSelectableText.string(for: kind, style: style) == text)
+            #expect(RowSelectableText.utf16Length(for: kind) == text.utf16.count)
+            #expect(layout.selectableString == text)
         }
+        let first = AttributedTextBuilder.build([blocks[0]], style: style)
+        #expect(first.runs.filter { $0.style.backgroundColor == .inlineCodeBackground }.count == 3)
+    }
+
+    /// `[WIP]: refactor` only defines a link, so it has no blocks, but the message still says something.
+    @Test func aMessageThatOnlyDefinesLinksShowsAsWritten() async {
+        let style = await TranscriptStyle.current()
+        let source = "[WIP]: refactor"
+        for kind in [TranscriptMessage.Kind.user, .assistant, .thought] {
+            let message = TranscriptMessage(kind: kind, turnID: "t", ref: "a")
+            let written = message.rows(from: [.paragraph([MarkdownInline(text: source)])])
+            let pending = TranscriptPendingItem(row: message.pendingRow(source: source), message: message, source: source)
+            #expect(pending.expand(context: DisplayContext()) as? [TranscriptRow] == written)
+            #expect(RowSelectableText.renderedPendingString(message: message, source: source, style: style) == source)
+            let streamed = await TranscriptStreamWorker().run(
+                .init(
+                    messageID: message.id, kind: kind, text: source, isFinished: true, width: 400, style: style,
+                    codeColors: [:], isDark: nil))
+            #expect(streamed.rows.map(\.kind) == written.map(\.kind))
+        }
+    }
+
+    /// A model's output must not launch apps or open files.
+    @Test func onlyWebAndMailLinksOpen() async throws {
+        let blocks = MarkdownParser.blocks(
+            from: "[a](javascript:alert(1)) [b](file:///etc) [c](foo/bar) [d]() [e](<https://e.com/a b>) <f@g.com>")
+        let text = AttributedTextBuilder.build(blocks, style: await TranscriptStyle.current())
+        #expect(text.links.map(\.absoluteString) == ["https://e.com/a%20b", "mailto:f@g.com"])
     }
 
     /// Live `.reasoning` deltas streamed via `ThreadStore.streamingText` must

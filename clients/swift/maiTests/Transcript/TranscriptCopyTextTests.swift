@@ -1,5 +1,6 @@
 @testable import AquaDisplay
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai
@@ -38,7 +39,7 @@ struct TranscriptCopyTextTests {
 
     @Test func aReplyCopiesWithBlankLinesBetweenParagraphs() throws {
         let message = TranscriptMessage(kind: .assistant, turnID: "t", ref: "a")
-        let rows = message.rows(from: MarkdownPlanner.blocks(from: reply))
+        let rows = message.rows(from: MarkdownParser.blocks(from: reply))
         let controller = controller(rows)
         controller.selectAll()
         #expect(controller.selectedText() == copied)
@@ -97,7 +98,7 @@ struct TranscriptCopyTextTests {
             id: message.pendingRowID, sourceID: message.id, kind: .pendingMessage(message, source: source),
             messageID: message.id, role: .assistant)
         let unparsed = controller(rowsAroundAReply([pending]))
-        let parsed = controller(rowsAroundAReply(message.rows(from: MarkdownPlanner.blocks(from: source))))
+        let parsed = controller(rowsAroundAReply(message.rows(from: MarkdownParser.blocks(from: source))))
         unparsed.selectAll()
         parsed.selectAll()
         // `<p>hi</p><pre>x</pre><h1>Title</h1><p>Body</p><pre>code</pre><h2>Next</h2>` in Chrome.

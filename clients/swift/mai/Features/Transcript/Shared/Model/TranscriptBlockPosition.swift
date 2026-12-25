@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// Where a block sits in its message, which decides the space around it:
 /// the message's inset at its ends, `TranscriptStyle.blockSpacing` between blocks

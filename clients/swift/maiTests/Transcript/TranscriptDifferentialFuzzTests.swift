@@ -3,6 +3,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai

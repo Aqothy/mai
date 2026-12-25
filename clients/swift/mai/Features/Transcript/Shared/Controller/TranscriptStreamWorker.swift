@@ -1,6 +1,7 @@
 import AquaDisplay
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// Parses streaming messages and prepares changed blocks off the
 /// main thread, one update per frame at most.
@@ -48,7 +49,7 @@ actor TranscriptStreamWorker {
         var parser = parsers[update.messageID] ?? StreamingMarkdownParser()
         let blocks: [MarkdownBlock]
         if update.isFinished {
-            blocks = parser.finish(update.text)
+            blocks = parser.finish(update.text).orText(update.text)
             parsers[update.messageID] = nil
         } else {
             let snapshot = parser.update(update.text)

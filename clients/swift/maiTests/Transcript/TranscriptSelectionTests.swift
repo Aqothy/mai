@@ -2,6 +2,7 @@
 @testable import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 import Testing
 
 @testable import mai

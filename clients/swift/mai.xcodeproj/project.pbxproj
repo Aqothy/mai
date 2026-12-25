@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F39A402030DF19B700AAFEF2 /* SwiftWords in Frameworks */ = {isa = PBXBuildFile; productRef = F39A401F30DF19B700AAFEF2 /* SwiftWords */; };
 		F3E6437530C1184600B9C335 /* AquaDisplay in Frameworks */ = {isa = PBXBuildFile; productRef = F3E6437430C1184600B9C335 /* AquaDisplay */; };
 		F3E6437730C1184600B9C335 /* AquaText in Frameworks */ = {isa = PBXBuildFile; productRef = F3E6437630C1184600B9C335 /* AquaText */; };
 /* End PBXBuildFile section */
@@ -60,6 +61,7 @@
 		000000000000000130000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				F39A402030DF19B700AAFEF2 /* SwiftWords in Frameworks */,
 				F3E6437730C1184600B9C335 /* AquaText in Frameworks */,
 				F3E6437530C1184600B9C335 /* AquaDisplay in Frameworks */,
 			);
@@ -111,6 +113,7 @@
 			packageProductDependencies = (
 				F3E6437430C1184600B9C335 /* AquaDisplay */,
 				F3E6437630C1184600B9C335 /* AquaText */,
+				F39A401F30DF19B700AAFEF2 /* SwiftWords */,
 			);
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* mai.app */;
@@ -167,6 +170,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				F3E6437330C1184600B9C335 /* XCLocalSwiftPackageReference "../../../AquaDisplay" */,
+				F39A401E30DF19B700AAFEF2 /* XCLocalSwiftPackageReference "../../../SwiftWords" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 000000000000000000000020 /* Products */;
@@ -703,6 +707,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		F39A401E30DF19B700AAFEF2 /* XCLocalSwiftPackageReference "../../../SwiftWords" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../../SwiftWords;
+		};
 		F3E6437330C1184600B9C335 /* XCLocalSwiftPackageReference "../../../AquaDisplay" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../../AquaDisplay;
@@ -710,6 +718,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		F39A401F30DF19B700AAFEF2 /* SwiftWords */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftWords;
+		};
 		F3E6437430C1184600B9C335 /* AquaDisplay */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AquaDisplay;

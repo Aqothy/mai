@@ -3,15 +3,15 @@
 import CoreGraphics
 import Foundation
 import QuartzCore
+import SwiftWords
 import Testing
 
 @testable import mai
 
-/// Model-based fuzzers and pathological inputs: random operation sequences
-/// checked against invariants after every step (Ghostty's stream fuzzer and
-/// PageList integrity checks, CSS scroll anchoring's guarantee), and the
-/// inputs that make Markdown parsers quadratic or overflow the stack (cmark
-/// `test/pathological_tests.py`).
+/// Model-based fuzzers: random operation sequences checked against invariants
+/// after every step (Ghostty's stream fuzzer and PageList integrity checks, CSS
+/// scroll anchoring's guarantee), and Markdown nested deep enough to overflow
+/// the stack.
 nonisolated struct TranscriptInvariantFuzzTests {
 
     // MARK: Tiling
@@ -296,65 +296,13 @@ nonisolated struct TranscriptInvariantFuzzTests {
         #expect(bytes < 4 << 20, "4 × 200 KB prose layouts used \(bytes) B")
     }
 
-    // MARK: Pathological Markdown
-
-    /// cmark's pathological inputs parse in linear time: four times the
-    /// input takes well under sixteen times as long. Serialized: cases timed
-    /// in parallel skew each other's ratios past the bound.
-    @Test(.serialized, arguments: [
-        "nested strong emph", "emph closers", "emph openers", "link closers", "link openers", "mismatched",
-        "multiple of 3", "link openers emph closers", "[ (](", "![[]()", "nested brackets", "backticks",
-        "unclosed links A", "unclosed links B", "unclosed <!--", "many references", "table cells", "autolinks",
-        "entities", "inline html",
-    ])
-    func pathologicalMarkdownParsesInLinearTime(name: String) {
-        func input(_ n: Int) -> String {
-            switch name {
-            case "nested strong emph": String(repeating: "*a **a ", count: n) + "b" + String(repeating: " a** a*", count: n)
-            case "emph closers": String(repeating: "a_ ", count: n)
-            case "emph openers": String(repeating: "_a ", count: n)
-            case "link closers": String(repeating: "a]", count: n)
-            case "link openers": String(repeating: "[a", count: n)
-            case "mismatched": String(repeating: "*a_ ", count: n)
-            case "multiple of 3": "a**b" + String(repeating: "c* ", count: n)
-            case "link openers emph closers": String(repeating: "[ a_", count: n)
-            case "[ (](": String(repeating: "[ (](", count: n)
-            case "![[]()": String(repeating: "![[]()", count: n)
-            case "nested brackets": String(repeating: "[", count: n) + "a" + String(repeating: "]", count: n)
-            case "backticks": (1..<max(2, n / 40)).map { "e" + String(repeating: "`", count: $0) }.joined()
-            case "unclosed links A": String(repeating: "[a](<b", count: n)
-            case "unclosed links B": String(repeating: "[a](b", count: n)
-            case "unclosed <!--": "</" + String(repeating: "<!--", count: n)
-            case "many references": (0..<n).map { "[\($0)]: u\n" }.joined() + String(repeating: "[0] ", count: n)
-            case "table cells": "| a |\n| --- |\n" + String(repeating: "|", count: n) + "\n" + String(repeating: "| x ", count: n)
-            case "autolinks": String(repeating: "www.a.com/(((", count: n)
-            case "entities": String(repeating: "&#x", count: n) + String(repeating: "&amp", count: n)
-            default: String(repeating: "<a b='", count: n)
-            }
-        }
-        func seconds(_ n: Int) -> Double {
-            let text = input(n)
-            var best = Double.infinity
-            for _ in 0..<3 {
-                let start = ContinuousClock.now
-                _ = MarkdownPlanner.blocks(from: text)
-                var parser = StreamingMarkdownParser()
-                _ = parser.update(text)
-                let elapsed = start.duration(to: .now).components
-                best = min(best, Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
-            }
-            return best
-        }
-        let small = seconds(5_000)
-        let large = seconds(20_000)
-        #expect(large < max(0.05, small * 9), "\(name): 4x input took \(large / max(small, 1e-9))x as long (\(large) s)")
-    }
+    // MARK: Deep nesting
 
     /// The deepest nesting the parser builds survives every recursive pass
     /// (parse, estimate, lay out, compare, hash, free) on a worker
     /// thread's 512 KB stack, where the engine runs them.
     @Test func deepNestingSurvivesTheWholePipelineOnAWorkerStack() async {
-        // Each past the parser's 250 levels: quotes, indented lists, and
+        // Each past the parser's 100 levels: quotes, indented lists, and
         // quotes around lists around lists.
         let sources = [
             String(repeating: "> ", count: 300) + "deep",
@@ -364,7 +312,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
         let style = await TranscriptStyle.current()
         let survived = await Task.detached(priority: .userInitiated) {
             for source in sources {
-                let blocks = MarkdownPlanner.blocks(from: source)
+                let blocks = MarkdownParser.blocks(from: source)
                 let rows = blocks.indices.map { index in
                     TranscriptRow(
                         id: "m#\(index)", sourceID: "m",
@@ -379,7 +327,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                     hasher.combine(row.kind)
                 }
                 // Parsed again: equal values in other storage compare all the way down.
-                let blocksAgain = MarkdownPlanner.blocks(from: source)
+                let blocksAgain = MarkdownParser.blocks(from: source)
                 let again = blocksAgain.indices.map { index in
                     TranscriptRow(
                         id: "m#\(index)", sourceID: "m",

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftWords
 
 /// A message of the transcript, of any kind (user, assistant, reasoning): its
 /// Markdown is parsed whole off the main thread, and its kind decides only

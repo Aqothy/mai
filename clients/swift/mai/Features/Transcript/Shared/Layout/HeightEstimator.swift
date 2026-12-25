@@ -2,6 +2,7 @@ import AquaDisplay
 import AquaText
 import CoreGraphics
 import Foundation
+import SwiftWords
 
 /// A row's height before its layout lands, from its kind and precomputed text
 /// size (`TranscriptRow.metrics`) at the column width — strictly O(1), never
@@ -24,7 +25,7 @@ nonisolated enum HeightEstimator {
         case .markdownBlock(let block, let position):
             let spacing = position.spacingAbove(style) + position.spacingBelow(style)
             switch block {
-            case .code:
+            case .code, .html, .math:
                 height = spacing + CodeLayout.height(lines: metrics.lines, style: style)
             case .table(let table):
                 let rows = CGFloat(table.rows.count + 1)
