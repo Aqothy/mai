@@ -53,6 +53,13 @@ type want struct {
 	Pending bool // the person's choice hasn't been answered by a session yet
 }
 
+func (p *partP) want(setting string) *want {
+	if k := slices.Index(settingIDs[:], setting); k >= 0 {
+		return &p.Want[k]
+	}
+	return &want{} // an agent has others too, which nobody here changes
+}
+
 type deliveryP struct {
 	Steer    bool // its person sent it as a steer, or sent it now
 	Now      bool // it went before all that waited: sent now, moved there, or the first since a Stop or a cut
@@ -582,7 +589,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 		// stands alone: the agent's change to one stays unless the person's change to it is still
 		// on its way. Every value is new, so maiD's record shows which events it took.
 		for _, st := range in.Settings {
-			w := &pk.Parts[p].Want[slices.Index(settingIDs[:], st.ID)]
+			w := pk.Parts[p].want(st.ID)
 			if v, _ := setting(has, st.ID); !w.Pending && v == st.Value {
 				w.Value = v
 			}
@@ -592,7 +599,7 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	// settings go with the next one.
 	if e.Kind == model.EConfigure || e.Kind == model.EOpen && in.Ev == model.EvOpened {
 		for _, st := range e.Settings {
-			w := &pk.Parts[p].Want[slices.Index(settingIDs[:], st.ID)]
+			w := pk.Parts[p].want(st.ID)
 			if w.Pending && w.Value == st.Value {
 				v, _ := setting(has, st.ID)
 				*w = want{Value: v}

@@ -100,7 +100,7 @@ func valid(s *k.State, in model.Input) bool {
 	}
 	switch in.Cmd {
 	case model.CSend:
-		return newMessage
+		return newMessage && in.Delivery != 0
 	case model.CSendNow, model.CCancel:
 		return d.State == model.DQueued || d.State == model.DHeld
 	case model.CMove:
@@ -123,7 +123,7 @@ func valid(s *k.State, in model.Input) bool {
 	case model.CCreate, model.CImport:
 		return newThread && (in.Cmd != model.CImport || !imported(s, in)) && hasInstance(s, in.Instance) && newMessage && (in.Project == model.NoProject || hasProject(s, in.Project))
 	case model.CProjectAdd:
-		return !hasProject(s, in.Project) && (int(in.Project) >= len(s.Projects) || s.Projects[in.Project].Rev == 0)
+		return in.Project >= 0 && !hasProject(s, in.Project) && (int(in.Project) >= len(s.Projects) || s.Projects[in.Project].Rev == 0)
 	case model.CProjectUpdate:
 		return hasProject(s, in.Project)
 	case model.CProjectRemove:
@@ -131,7 +131,7 @@ func valid(s *k.State, in model.Input) bool {
 			return th.Exists && !th.Deleted && th.Project == in.Project
 		}))
 	case model.CInstanceAdd:
-		return int(in.Instance) >= len(s.Instances)
+		return int(in.Instance) >= len(s.Instances) || !s.Instances[in.Instance].Exists && s.Instances[in.Instance].Rev == 0
 	case model.CInstanceUpdate:
 		return hasInstance(s, in.Instance)
 	case model.CInstanceRemove:

@@ -480,13 +480,13 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 		said, ok := effects.Event(h, h.s, in.Slot, in.Gen, says(in))
 		said.At = in.At
 		if ok != taken(&n.K.State, in) {
-			return fmt.Errorf("the router passes on %v: %v", inputName(in), ok)
+			return fmt.Errorf("the router passes on %v: %v", InputName(in), ok)
 		}
 		if !ok && h.named {
-			return fmt.Errorf("the router drops %v, but numbers what it names", inputName(in))
+			return fmt.Errorf("the router drops %v, but numbers what it names", InputName(in))
 		}
 		if ok && !same(said, in, (*model.Enc).Input) {
-			return fmt.Errorf("the router makes %v of %v", inputName(said), inputName(in))
+			return fmt.Errorf("the router makes %v of %v", InputName(said), InputName(in))
 		}
 		took = ok && !fault
 	}
@@ -501,7 +501,11 @@ func (n *Node) step(c *Config, in model.Input, fault bool) error {
 		r, ok = c.steps[key]
 	}
 	if !ok {
-		r.k, r.b, r.cut, r.err = kernelStep(old, in, fault)
+		step := kernelStep
+		if c.followed {
+			step = followedStep
+		}
+		r.k, r.b, r.cut, r.err = step(old, in, fault)
 		if c.steps != nil {
 			if len(c.steps) >= maxSteps {
 				clear(c.steps)
@@ -685,7 +689,7 @@ func commit(m *Node) error {
 	for _, b := range m.Pending {
 		m.release(b)
 		for _, r := range b.Replies {
-			if r.Result == model.ROK && !r.Replay {
+			if r.Client == 0 && r.Result == model.ROK && !r.Replay {
 				a := at(&m.Acked, r.Seq)
 				if *a++; *a > 1 {
 					return fmt.Errorf("command seq %d acknowledged as applied twice", r.Seq)
@@ -899,14 +903,8 @@ func worldHandle(c *Config, n *Node, e heard) {
 		}
 		w.sessW, w.Made = sessW{Open: true}, true
 		if o := e.Origin; o.Kind == model.OriginFork {
-			// The forked session holds what its source's did through turn At: the source's own
-			// turns and the turns handed to it.
-			w.Ctx, w.Rec.Title = nil, n.Parts[o.From].Rec.Title
-			for _, id := range n.D.Threads[e.Thread].Log {
-				if findTurn(&n.D.State, id).Part == o.From || slices.Contains(n.had(o), id) {
-					push(&w.Ctx, id)
-				}
-			}
+			w.Rec.Title = n.Parts[o.From].Rec.Title
+			n.forks(e.Part, o)
 		}
 		for _, st := range e.Settings {
 			if strings.HasPrefix(st.Value, "r") {
@@ -1025,6 +1023,18 @@ func worldRefuses(n *Node, e heard) {
 	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
 	if e.Kind == model.ERespond {
 		n.interrupted(e.Part)
+	}
+}
+
+// forks gives p's session what its source's held through turn o.At: the source's own turns and the turns
+// handed to it.
+func (n *Node) forks(p model.ParticipantID, o model.Origin) {
+	w := &n.Parts[p]
+	w.Ctx = nil
+	for _, id := range n.D.Threads[n.D.Parts[p].Thread].Log {
+		if findTurn(&n.D.State, id).Part == o.From || slices.Contains(n.had(o), id) {
+			push(&w.Ctx, id)
+		}
 	}
 }
 

@@ -185,7 +185,7 @@ func (l label) String() string {
 	for i, a := range args {
 		switch a := a.(type) {
 		case *model.Input:
-			args[i] = inputName(*a)
+			args[i] = InputName(*a)
 		case *model.Effect:
 			args[i] = effectName(*a)
 		}
@@ -193,7 +193,8 @@ func (l label) String() string {
 	return fmt.Sprintf(l.format, args...)
 }
 
-func inputName(in model.Input) string {
+// InputName is in with every field that is set.
+func InputName(in model.Input) string {
 	kind := in.Kind.String()
 	switch in.Kind {
 	case model.ICommand:

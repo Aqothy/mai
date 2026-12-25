@@ -86,7 +86,8 @@ type Config struct {
 	// Saw is told of each input the kernel took, and what came of it.
 	Saw func(in model.Input, b model.Batch)
 
-	steps map[stepKey]stepped // the run's
+	steps    map[stepKey]stepped // the run's
+	followed bool                // a Followed's
 }
 
 // Seg is one daemon run as the repro journal holds it: the state the run started from (the

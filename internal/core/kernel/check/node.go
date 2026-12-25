@@ -26,7 +26,7 @@ type Node struct {
 	FromClient []model.Input
 	Script     []model.Input // the config's, then what the person decided to do
 	Sent       int
-	Acked      []int8 // per command: times it was acknowledged as applied
+	Acked      []int8 // per command of client 0, the walks' only one: times it was acknowledged as applied
 
 	NextTurn  model.TurnID
 	NextItem  model.ItemID
@@ -281,17 +281,22 @@ func Initial(c *Config) *Node {
 	for _, t := range c.Extra {
 		s.AddPart(t, c.instance(1))
 	}
-	start := newState(s.Clone(), 0)
-	n := &Node{K: start, D: start, Script: c.Script, Left: c.Budget, NextChild: model.ThreadID(len(s.Threads))}
+	n := starting(s.Clone())
+	n.Script, n.Left, n.NextChild = c.Script, c.Budget, model.ThreadID(len(s.Threads))
 	for range c.Spawns {
 		n.SpawnLeft = append(n.SpawnLeft, 1)
 	}
 	if c.Journal {
 		n.Segs = []Seg{{Snapshot: s.Clone()}}
 	}
-	pk := &person{}
-	pk.fit(&start.State)
-	n.PK, n.PD = pk, pk
+	return n
+}
+
+// starting is a world in which nothing has happened yet, with the kernel at s.
+func starting(s k.State) *Node {
+	start, pk := newState(s, 0), &person{}
+	pk.fit(&s)
+	n := &Node{K: start, D: start, PK: pk, PD: pk}
 	n.fit()
 	return n
 }
