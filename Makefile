@@ -14,8 +14,8 @@ CLIENT_GEN_STAMP := tools/client-gen/node_modules/.package-lock.json
 # below, and check that the functions finder_darwin.go calls kept their
 # signatures.
 FFF_TAG := $(shell sed -n 's|^\#cgo CFLAGS: .*/build/fff/\([^/]*\)/include$$|\1|p' internal/workspacesearch/fff/finder_darwin.go)
-FFF_DYLIB_SHA256 := d052aae92b8d89f4734399aa53f80a327c4931f1b5dea0a7d96f9c488229ba43
-FFF_HEADER_SHA256 := a74f5051edf60b4209aad2ded20e67bba85c72e0c1d3bc8e1ad0818e8e8ad6fb
+FFF_DYLIB_SHA256 := 913b3a77d8586a6357584afebc2b5e1cfa53db5fc8f65ccc7332b0fda59ecd56
+FFF_HEADER_SHA256 := 00caf0483ebc77461fbe0f79ab1c2b61f5b9fb5f1b39efc85d2b33bbb54a95de
 FFF_DIR := build/fff/$(FFF_TAG)
 FFF_STAMP := $(FFF_DIR)/.$(FFF_TAG)
 
