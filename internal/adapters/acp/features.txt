@@ -1,0 +1,112 @@
+# Every method of ACP v1, unstable ones included, and every kind of session update, content and tool call content.
+# The test beside this file fails when ACP publishes one that isn't here, or stops publishing one that is.
+
+used: starting the program, and signing in and out
+    initialize
+    authenticate
+    logout
+    auth/status
+    auth/status_update
+
+used: opening, reopening, importing and closing a chat
+    session/new
+    session/load
+    session/resume
+    session/list
+    session/close
+
+used: forking a chat (unstable)
+    session/fork
+    SessionUpdate/cursor_update
+
+used: a reply, from its message to its end
+    session/prompt
+    session/cancel
+    session/update
+    $/cancel_request
+
+used: what a reply shows
+    SessionUpdate/user_message_chunk
+    SessionUpdate/agent_message_chunk
+    SessionUpdate/agent_thought_chunk
+    SessionUpdate/tool_call
+    SessionUpdate/tool_call_update
+    SessionUpdate/plan
+    SessionUpdate/plan_update
+    SessionUpdate/plan_removed
+    SessionUpdate/notice
+    SessionUpdate/compaction_update
+    SessionUpdate/compaction_summary_chunk
+    ContentBlock/text
+    ContentBlock/image
+    ContentBlock/audio
+    ContentBlock/resource_link
+    ContentBlock/resource
+    ToolCallContent/content
+    ToolCallContent/diff
+
+used: its subagents, as chats of their own
+    SessionUpdate/subagent_update
+    SessionUpdate/session_message
+    SessionUpdate/session_message_chunk
+    ToolCallContent/session
+
+used: questions and permissions
+    session/request_permission
+    elicitation/create
+    elicitation/complete
+
+used: the model, the mode and other settings
+    session/options
+    session/set_config_option
+    session/set_mode
+    SessionUpdate/config_option_update
+    SessionUpdate/current_mode_update
+
+used: what / offers
+    SessionUpdate/available_commands_update
+
+used: the chat's name
+    session/set_title
+    SessionUpdate/session_info_update
+
+used: the context window
+    SessionUpdate/usage_update
+
+skipped: the agent reads files and runs commands itself
+    fs/read_text_file
+    fs/write_text_file
+    terminal/create
+    terminal/output
+    terminal/release
+    terminal/wait_for_exit
+    terminal/kill
+    ToolCallContent/terminal
+
+skipped: after the beta, a suggested next message (unstable)
+    SessionUpdate/prompt_suggestions_update
+
+skipped: maiD's archive and delete are its own, and leave the agent's session alone
+    session/delete
+    session/archive
+    session/unarchive
+
+skipped: the plan's limits and the tokens of each call (unstable)
+    quota/status
+    quota/status_update
+    SessionUpdate/token_usage
+
+skipped: whether a session works, also one maiD didn't open (unstable)
+    session/status
+
+skipped: choosing the company that serves the agent's models (unstable)
+    providers/list
+    providers/set
+    providers/disable
+
+skipped: MCP servers inside the client; maiD has none (unstable)
+    mcp/message
+
+skipped: for programs that sit between a client and an agent (unstable)
+    proxy/initialize
+    proxy/successor

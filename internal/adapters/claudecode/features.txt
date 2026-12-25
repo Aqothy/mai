@@ -1,0 +1,167 @@
+# Every message of Claude Code's stream-json protocol that the Agent SDK's types declare, as type/subtype. A
+# control_request goes either way. The SDK's code sends more of them, which are internal.
+# The test beside this file fails when Claude Code publishes one that isn't here, or stops publishing one that is.
+
+used: starting a session, and what it offers: models, commands, skills
+    control_request/initialize
+    system/init
+    system/commands_changed
+
+used: a reply, from its message to its end
+    user
+    assistant
+    stream_event
+    result/success
+    result/error_during_execution
+    result/error_max_turns
+    result/error_max_budget_usd
+    result/error_max_structured_output_retries
+    control_request/interrupt
+    system/status
+    system/session_state_changed
+
+used: the output of a command such as /usage
+    system/local_command_output
+
+used: compaction
+    system/compact_boundary
+
+used: the session was replaced, by /clear for example
+    conversation_reset
+
+used: questions and permissions
+    control_request/can_use_tool
+    control_request/elicitation
+    system/elicitation_complete
+    control_cancel_request
+
+used: what Claude Code decided for the person, and why
+    system/permission_denied
+
+used: warnings and notices, as a line in the chat
+    system/api_retry
+    tool_progress
+    system/informational
+    system/model_refusal_fallback
+    system/model_refusal_no_fallback
+
+used: the model, its effort and the mode
+    control_request/set_model
+    control_request/set_permission_mode
+    control_request/apply_flag_settings
+
+used: the chat's name
+    control_request/rename_session
+
+used: a goal
+    active_goal
+
+used: subagents and background tasks, and stopping one
+    system/task_started
+    system/task_updated
+    system/task_progress
+    system/task_notification
+    system/background_tasks_changed
+    control_request/stop_task
+
+used: the context window and the plan's limits
+    control_request/get_context_usage
+    control_request/get_usage
+    rate_limit_event
+
+used: answers to the requests above
+    control_response
+
+skipped: after the beta, a suggested next message
+    prompt_suggestion
+
+skipped: after the beta, undoing the files that a reply changed
+    control_request/rewind_files
+
+skipped: after the beta, sending a running command to the background, and reading a background command's output
+    control_request/background_tasks
+    control_request/get_task_output
+
+skipped: taking back one message that Claude Code hasn't read; Stop takes back all of them
+    control_request/cancel_async_message
+
+skipped: which memories Claude Code looked up for a reply
+    system/memory_recall
+
+skipped: notices of Claude Code's own screen
+    system/notification
+
+skipped: roughly how much was thought so far
+    system/thinking_tokens
+
+skipped: a summary of tool calls, which the chat shows one by one
+    tool_use_summary
+
+skipped: dialogs for clients that say they can draw them; maiD says it draws none
+    control_request/request_user_dialog
+
+skipped: hooks run as set up in Claude Code; one that blocks says so in a notice
+    system/hook_started
+    system/hook_progress
+    system/hook_response
+    control_request/hook_callback
+    control_request/get_hooks_listing
+
+skipped: plugins, MCP servers and permission rules are set up in Claude Code, and work in maiD's chats
+    system/plugin_install
+    control_request/reload_plugins
+    control_request/reload_skills
+    control_request/reload_output_styles
+    control_request/mcp_status
+    control_request/mcp_set_servers
+    control_request/mcp_reconnect
+    control_request/mcp_toggle
+    control_request/list_permission_rules
+
+skipped: after the beta, pages of MCP servers in a chat, which call the server without the agent
+    control_request/mcp_call
+    control_request/mcp_read_resource
+
+skipped: MCP servers inside the client; maiD has none
+    control_request/mcp_message
+
+skipped: changing Claude Code's own configuration, which Claude Code does
+    control_request/get_settings
+    control_request/update_settings
+    control_request/set_color
+
+skipped: the models, asked for by a client of a session that runs elsewhere; initialize lists them here
+    control_request/list_models
+
+skipped: a thinking budget in tokens; maiD sets the effort
+    control_request/set_max_thinking_tokens
+
+skipped: the session's cost as a text to print; get_usage has it in numbers
+    control_request/get_session_cost
+
+skipped: Claude Code's version, which init says and maiD's status asks for without a session
+    control_request/get_binary_version
+
+skipped: files on the server; maiD has its own
+    control_request/file_suggestions
+    control_request/read_file
+    control_request/register_repo_root
+    control_request/seed_read_state
+
+skipped: signing in during a session; maiD signs in with claude auth login
+    auth_status
+
+skipped: Claude Code exits and couldn't save the end of its transcript, on a full disk; claude-agent-acp only logs it
+    system/session_writes_lost
+
+skipped: only for Anthropic's hosted sessions and clients that keep the transcript themselves
+    system/mirror_error
+    system/files_persisted
+    system/worker_shutting_down
+    control_request/set_has_subscribers
+
+skipped: how far a request got that maiD doesn't send (side_question)
+    system/control_request_progress
+
+skipped: has nothing to say
+    keep_alive
