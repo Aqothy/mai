@@ -103,13 +103,17 @@ type Supervisor struct {
 
 	mu      sync.Mutex
 	closed  bool
-	procs   map[int]*effects.Process
-	ends    map[*effects.Process]func()
+	procs   map[int]running // the last on each slot
 	running sync.WaitGroup
 }
 
+type running struct {
+	gen model.Gen
+	end func()
+}
+
 func (a *Agent) Run(d adapter.Driver) *Supervisor {
-	return &Supervisor{agent: a, driver: adapter.Contained(d), procs: map[int]*effects.Process{}, ends: map[*effects.Process]func(){}}
+	return &Supervisor{agent: a, driver: adapter.Contained(d), procs: map[int]running{}}
 }
 
 func (s *Supervisor) Start(in model.Instance, p *effects.Process) {
@@ -125,7 +129,7 @@ func (s *Supervisor) Start(in model.Instance, p *effects.Process) {
 		stdin.Close()
 		stdout.Close()
 	}
-	s.procs[p.Slot], s.ends[p] = p, end
+	s.procs[p.Slot] = running{p.Gen, end}
 	s.running.Go(func() {
 		defer p.Exited()
 		var program sync.WaitGroup
@@ -160,8 +164,8 @@ func (p pipe) Close() error {
 func (s *Supervisor) Kill(slot int, gen model.Gen) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p := s.procs[slot]; p.Gen == gen {
-		s.ends[p]()
+	if p := s.procs[slot]; p.gen == gen {
+		p.end()
 	}
 }
 
@@ -170,8 +174,8 @@ func (s *Supervisor) Stop(slot int, gen model.Gen) { s.Kill(slot, gen) }
 func (s *Supervisor) Close() {
 	s.mu.Lock()
 	s.closed = true
-	for _, end := range s.ends {
-		end()
+	for _, p := range s.procs {
+		p.end()
 	}
 	s.mu.Unlock()
 	s.running.Wait()

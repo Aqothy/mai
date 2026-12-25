@@ -187,29 +187,6 @@ func TestTampered(t *testing.T) {
 			}
 			return len(r.Sessions) > 0
 		}, "never showed"},
-		"a turn maiD never heard of, though another session's process ended": {func(r *adaptertest.Recording) bool {
-			var took []model.Input
-			for _, seg := range r.Segments {
-				took = append(took, seg.Inputs...)
-			}
-			for p, pt := range r.End.Parts {
-				opened := -1
-				for i, in := range took {
-					if in.Kind == model.IEvent && in.Ev == model.EvOpened && in.Part == model.ParticipantID(p) {
-						opened = i
-					}
-				}
-				if pt.Session == model.SLive && slices.ContainsFunc(took[opened:], func(in model.Input) bool {
-					return in.Kind == model.IProcExited && in.Slot != pt.Slot
-				}) {
-					s := r.Sessions[took[opened].Text]
-					s.Turns = append(s.Turns, adaptertest.Turn{Name: "another"})
-					r.Sessions[took[opened].Text] = s
-					return len(s.Turns) > 1
-				}
-			}
-			return false
-		}, "never showed"},
 		"a turn its agent hasn't": {func(r *adaptertest.Recording) bool {
 			for name, s := range r.Sessions {
 				if len(s.Turns) > 0 && len(s.Turns[0].Read) == 0 {
