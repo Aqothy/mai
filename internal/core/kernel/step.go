@@ -240,14 +240,15 @@ func (s *State) spawn(by model.ParticipantID, child model.ThreadID, inst model.I
 // Takes reports whether the kernel takes event in. What it doesn't changes nothing.
 func (s *State) Takes(in model.Input) bool {
 	p := s.Procs[in.Slot]
-	if in.Gen != p.Gen || p.State < model.PUp {
-		return false // fenced: an older process, or one the kernel already counts as gone
+	if in.Gen != p.Gen {
+		return false // fenced: an older process
 	}
 	if in.Ev == model.EvFailed && p.State == model.PKilling {
 		return false // the kill's doing, not the provider's word on the command, which the exit voids
 	}
-	// All that counts of a cut session is that it ended.
-	return s.Parts[in.Part].Session != model.SCut || s.hasInflight(func(e model.Effect) bool { return e.ID == in.Effect })
+	// All that counts of a session that is cut or gone, as with its process, is what maiD still waits for.
+	session := s.Parts[in.Part].Session
+	return session != model.SCut && session != model.SNone || s.hasInflight(func(e model.Effect) bool { return e.ID == in.Effect })
 }
 
 func (s *State) event(in model.Input) {
