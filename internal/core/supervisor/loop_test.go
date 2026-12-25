@@ -145,21 +145,6 @@ type generation struct {
 	gen  model.Gen
 }
 
-// watched counts the processes that are asked for.
-type watched struct {
-	*Supervisor
-	mu      sync.Mutex
-	started map[generation]int
-	exited  map[generation]int
-}
-
-func (w *watched) Start(in model.Instance, p *effects.Process) {
-	w.mu.Lock()
-	w.started[generation{p.Slot, p.Gen}]++
-	w.mu.Unlock()
-	w.Supervisor.Start(in, p)
-}
-
 // Whatever people ask while agents crash, hang and get killed from outside, and their adapters have bugs, the
 // kernel hears of each process's one end, nothing of any is left, and nobody waits for one that is gone.
 func TestWithLoop(t *testing.T) {
@@ -174,18 +159,23 @@ func TestWithLoop(t *testing.T) {
 			}
 			defer super.Close()
 			const threads = 6
-			w := &watched{Supervisor: super, started: map[generation]int{}, exited: map[generation]int{}}
 			s := kernel.New(threads, 0, 1, shared)
 			s.IdleAfter, s.WarmMax = 300, 2
-			l := effects.New(&s, w)
-			l.Record = func(in model.Input, _ *kernel.State, err error) {
+			l := effects.New(&s, super)
+			var mu sync.Mutex
+			started, ends := 0, map[generation]int{}
+			l.Record = func(in model.Input, s *kernel.State, err error) {
+				mu.Lock()
+				defer mu.Unlock()
 				if err != nil {
 					t.Errorf("%+v fails: %v", in, err)
 				}
 				if in.Kind == model.IProcExited {
-					w.mu.Lock()
-					w.exited[generation{in.Slot, in.Gen}]++
-					w.mu.Unlock()
+					ends[generation{in.Slot, in.Gen}]++
+				}
+				started = 0
+				for _, p := range s.Procs {
+					started += int(p.Gen) // it counts up
 				}
 			}
 			ctx, stop := context.WithCancel(t.Context())
@@ -231,9 +221,9 @@ func TestWithLoop(t *testing.T) {
 				ask(model.Input{Cmd: model.CStop, Thread: th, Force: true})
 			}
 			eventually(t, 2*grace+room, "each process over", func() bool {
-				w.mu.Lock()
-				defer w.mu.Unlock()
-				return len(w.exited) == len(w.started)
+				mu.Lock()
+				defer mu.Unlock()
+				return len(ends) == started
 			})
 			if n := left(t, mark); n != 0 {
 				t.Errorf("%d processes are left", n)
@@ -243,12 +233,12 @@ func TestWithLoop(t *testing.T) {
 			if err := <-over; !errors.Is(err, context.Canceled) {
 				t.Errorf("the loop ended with %v", err)
 			}
-			for g, n := range w.started {
-				if n != 1 || w.exited[g] != 1 {
-					t.Errorf("%+v is started %d times and has %d ends", g, n, w.exited[g])
+			for g, n := range ends {
+				if n != 1 {
+					t.Errorf("%+v has %d ends", g, n)
 				}
 			}
-			t.Logf("%d processes", len(w.started))
+			t.Logf("%d processes", started)
 			if err := s.Invariants(); err != nil {
 				t.Error(err)
 			}

@@ -25,7 +25,7 @@ import (
 // grace is how long an agent has to finish once its stdin is closed, and again after SIGTERM: Claude Code
 // writes its session file at the end of its stdin, and loses the last message if SIGTERM comes sooner. Both
 // waits are claude-agent-sdk-python's (close() in subprocess_cli.py, and its issue #625).
-const grace = 5 * time.Second
+var grace = 5 * time.Second // the tests wait less
 
 // Supervisor is effects.Agents with real processes.
 type Supervisor struct {

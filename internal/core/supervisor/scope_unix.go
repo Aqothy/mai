@@ -127,12 +127,7 @@ func (s *scope) empty() bool {
 
 // agentRuns reports whether the agent itself was among those last found.
 func (s *scope) agentRuns() bool {
-	for _, p := range s.found {
-		if p.id == s.agent {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.found, func(p proc) bool { return p.id == s.agent })
 }
 
 // poll is how often end looks whether a scope is gone.

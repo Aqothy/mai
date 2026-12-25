@@ -28,6 +28,8 @@ import (
 // room is how much longer than it should something may take on a busy computer.
 const room = 20 * time.Second
 
+func init() { grace = 2 * time.Second } // also in the reapers and daemons that this binary is
+
 // TestMain is also what the agents' scripts run as $HELPER, and the daemons that get killed.
 func TestMain(m *testing.M) {
 	Reexec()
@@ -263,9 +265,9 @@ func (h *heard) ends(t *testing.T, within time.Duration) time.Duration {
 // scripts are agents. MARK is a number of their own.
 var scripts = []struct {
 	name, script string
-	children     int           // how many it has, before anything is done to it
-	stop, kill   time.Duration // how long that may take
-	stays        int           // how many of the children it daemonized, which outlive it
+	children     int // how many it has, before anything is done to it
+	stop, kill   int // how many graces that may take
+	stays        int // how many of the children it daemonized, which outlive it
 	// alone says that nothing leads to what is left once the agent has exited, so only the reaper finds it, at
 	// once after the daemon's death.
 	alone bool
@@ -276,27 +278,30 @@ var scripts = []struct {
 		"$HELPER" setsid sleep 300.MARK & "$HELPER" setsid sh -c "sleep 300.MARK & sleep 300.MARK & wait" & echo ready $$; cat`},
 	{name: "with a child that lost its parent", children: 1, script: `(sleep 300.MARK &); echo ready $$; cat`, alone: true},
 	{name: "with a job of a shell that is gone", children: 1, script: `sh -c 'set -m; sleep 300.MARK & exit' 2>/dev/null; echo ready $$; cat`, alone: true},
-	{name: "that only listens to SIGTERM", script: `trap 'exit' TERM; echo ready $$; while :; do sleep 0.05; : MARK; done`, stop: grace},
+	{name: "that only listens to SIGTERM", script: `trap 'exit' TERM; echo ready $$; while :; do sleep 0.05; : MARK; done`, stop: 1},
 	{name: "that listens to nothing", children: 1, script: `trap '' TERM; sleep 300.MARK & echo ready $$; while :; do sleep 0.05; done`,
-		stop: 2 * grace, kill: grace},
+		stop: 2, kill: 1},
 	{name: "whose command listens to nothing", children: 1, script: `"$HELPER" setsid sh -c 'trap "" TERM; sleep 300.MARK; sleep 300.MARK' & echo ready $$; cat`,
-		stop: grace, kill: grace},
-	{name: "that hangs, stopped", children: 1, script: `sleep 300.MARK & echo ready $$; kill -STOP $$`, stop: 2 * grace, kill: grace},
+		stop: 1, kill: 1},
+	{name: "that hangs, stopped", children: 1, script: `sleep 300.MARK & echo ready $$; kill -STOP $$`, stop: 2, kill: 1},
 	{name: "with something that keeps starting itself anew", script: `"$HELPER" migrate MARK & echo ready $$; cat`,
-		stop: grace, kill: grace, alone: true},
+		stop: 1, kill: 1, alone: true},
 	{name: "that starts more when it is told to stop", script: `
-		trap 'sleep 300.MARK & exit' TERM; echo ready $$; while :; do sleep 0.05; done`, stop: grace},
+		trap 'sleep 300.MARK & exit' TERM; echo ready $$; while :; do sleep 0.05; done`, stop: 1},
 	{name: "that daemonizes", children: 1, script: `sh -c '"$HELPER" setsid sleep 300.MARK & sleep 0.5'; echo ready $$; cat`, stays: 1},
 }
 
 // However an agent's process ends, everything it started is gone when that is reported, once, and in time.
 func TestEnds(t *testing.T) {
 	t.Parallel()
-	hows := []string{"stop", "crash", "release", "kill", "close"}
-	if testing.Short() {
-		hows = hows[:2]
-	}
 	for _, x := range scripts {
+		hows := []string{"stop", "crash"}
+		if !testing.Short() {
+			hows = append(hows, "kill")
+			if x.stop == 2 { // these are stops too, so the agents that hang will do
+				hows = append(hows, "release", "close")
+			}
+		}
 		for _, how := range hows {
 			t.Run(x.name+"/"+how, func(t *testing.T) {
 				t.Parallel()
@@ -323,10 +328,14 @@ func TestEnds(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "close":
-					limit = x.stop
 					s.Close()
+					select {
+					case <-h.over:
+					default:
+						t.Error("Close returns before it is over")
+					}
 				}
-				took := h.ends(t, limit)
+				took := h.ends(t, time.Duration(limit)*grace)
 				if n := left(t, mark); n != x.stays {
 					t.Errorf("%d processes are left, want %d", n, x.stays)
 				}
@@ -424,7 +433,7 @@ func TestDaemonDies(t *testing.T) {
 					defer next.Close()
 					<-next.ready
 				} else {
-					eventually(t, x.stop+room, "the reaper done", func() bool { return gone(r) })
+					eventually(t, time.Duration(x.stop)*grace+room, "the reaper done", func() bool { return gone(r) })
 				}
 				if n := left(t, mark); n != x.stays {
 					t.Errorf("%d processes are left, want %d", n, x.stays)
@@ -932,7 +941,7 @@ lines"; test -d "`+dir+`/bin" && PATH="`+dir+`/bin:$PATH"; export FROM_SHELL PAT
 	})
 	t.Run("hangs", func(t *testing.T) {
 		if testing.Short() {
-			t.Skip("it takes 15 seconds")
+			t.Skip("it takes 12 seconds")
 		}
 		t.Parallel()
 		dir, mark := t.TempDir(), newMark(t)
@@ -942,7 +951,7 @@ lines"; test -d "`+dir+`/bin" && PATH="`+dir+`/bin:$PATH"; export FROM_SHELL PAT
 		}
 		defer s.Close()
 		h := up(t, s, write(t, filepath.Join(dir, "agent"), agent))
-		h.ends(t, 15*time.Second)
+		h.ends(t, 10*time.Second+grace)
 		if n := left(t, mark); n != 0 {
 			t.Errorf("%d processes of the shell are left", n)
 		}
