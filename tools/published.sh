@@ -33,7 +33,7 @@ missing() {
 if ! command -v codex >/dev/null; then
 	missing codex.json Codex
 else
-	version=$(codex --version) || fail "codex doesn't say its version"
+	version=$(codex --version)
 	if ! has codex.json "$version"; then
 		codex app-server generate-json-schema --experimental --out "$work/codex"
 		keep codex.json "$work/codex/codex_app_server_protocol.schemas.json" "$version"
@@ -44,7 +44,7 @@ fi
 if ! command -v claude >/dev/null; then
 	missing claude.d.ts "Claude Code"
 else
-	version=$(claude --version) || fail "claude doesn't say its version"
+	version=$(claude --version)
 	version=${version%% *}
 	if ! has claude.d.ts "$version"; then
 		sdk=0.3.${version##*.}
