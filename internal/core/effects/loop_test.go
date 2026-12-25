@@ -325,6 +325,30 @@ func TestProcess(t *testing.T) {
 	})
 }
 
+// A process starts in its project's folder, if it is one project's.
+func TestFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, a := running(t, 1, false, func(*Loop, *byHand) {})
+		opened(t, l, a, 0, 1)
+		applied(t, l.Command(model.Input{Seq: 2, Cmd: model.CProjectAdd, Text: "maiD", Path: "/src/maid"}, adapter.Message{}), model.ROK)
+		for i, scope := range []model.Scope{model.ScopeSession, model.ScopeInstanceFolder, model.ScopeInstance} {
+			seq := 3 + 2*i
+			in := model.Input{Seq: seq, Cmd: model.CInstanceAdd, Instance: model.InstanceID(1 + i), Scope: scope}
+			applied(t, l.Command(in, adapter.Message{}), model.ROK)
+			in = model.Input{Seq: seq + 1, Cmd: model.CCreate, Thread: model.ThreadID(1 + i), Instance: in.Instance, Delivery: model.DeliveryID(seq)}
+			applied(t, l.Command(in, adapter.Message{Text: "hello"}), model.ROK)
+		}
+		synctest.Wait()
+		var folders []string
+		for _, p := range a.procs {
+			folders = append(folders, p.Folder)
+		}
+		if want := []string{"", "/src/maid", "/src/maid", ""}; !slices.Equal(folders, want) {
+			t.Errorf("they start in %q, want %q", folders, want)
+		}
+	})
+}
+
 // Once the loop ends, nobody waits for it: a command gets no reply, and an agent can say what it likes.
 func TestEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

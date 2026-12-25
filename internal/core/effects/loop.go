@@ -52,8 +52,9 @@ type Agents interface {
 // Process is one agent process as the loop hears of it: Started unless it couldn't start, then what
 // it says, and Exited once its adapter is closed.
 type Process struct {
-	Slot int
-	Gen  model.Gen
+	Slot   int
+	Gen    model.Gen
+	Folder string // to start it in; "" is none in particular
 
 	loop  *Loop
 	said  []input
@@ -263,9 +264,12 @@ func (l *Loop) take(x input) error {
 func (l *Loop) release(e model.Effect) {
 	switch e.Kind {
 	case model.EStart:
-		p := &Process{Slot: e.Slot, Gen: e.Gen, loop: l}
+		p, row := &Process{Slot: e.Slot, Gen: e.Gen, loop: l}, l.state.Procs[e.Slot]
+		if row.Project != model.NoProject {
+			p.Folder = l.state.Projects[row.Project].Path
+		}
 		l.procs[e.Slot] = p
-		l.agents.Start(l.state.Instances[l.state.Procs[e.Slot].Instance], p)
+		l.agents.Start(l.state.Instances[row.Instance], p)
 	case model.EKill:
 		l.agents.Kill(e.Slot, e.Gen)
 	case model.EStop:
