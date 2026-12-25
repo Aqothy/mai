@@ -371,7 +371,7 @@ struct TranscriptControllerScrollTests {
         let (controller, host) = make()
         controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
         host.readerScroll(toTop: 300)
-        controller.jumpToEnd(animated: false)
+        controller.jumpToEnd()
         #expect(host.viewportTop == 800)
         #expect(controller.isFollowing)
         controller.setHeights(["row-9": 300])
@@ -427,20 +427,6 @@ struct TranscriptControllerScrollTests {
         again.resize(to: CGSize(width: 300, height: 200))
         #expect(again.viewportTop == 300)
         #expect(!controller.isFollowing)
-    }
-
-    /// Streaming growth during an animated jump keeps stepping smoothly instead
-    /// of snapping to the end and jumping back on the next tick.
-    @Test func animatedJumpDoesNotSnapDuringGeometryGrowth() {
-        let (controller, host) = make()
-        host.animatesJumps = true
-        controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
-        host.readerScroll(toTop: 100)
-        controller.jumpToEnd(animated: true)
-        #expect(controller.canvas.endJump != nil)
-        let before = host.viewportTop
-        controller.setHeights(["row-9": 150])
-        #expect(host.viewportTop < before + 200)
     }
 
     @Test func aSelectionStopsFollowing() {
@@ -544,7 +530,7 @@ struct TranscriptControllerScrollTests {
         host.controller = controller
         controller.restoreSavedPlace(saved)
         controller.attach(host)
-        controller.jumpToEnd(animated: false)
+        controller.jumpToEnd()
         controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
 
         #expect(host.viewportTop == 800)
@@ -593,7 +579,7 @@ struct TranscriptControllerScrollTests {
         #expect(abs(reopenedHost.viewportTop - 250) < 1)
 
         // Jumping back to the end and detaching clears the saved place.
-        reopened.jumpToEnd(animated: false)
+        reopened.jumpToEnd()
         reopened.detach(reopenedHost)
         #expect(store.savedTranscriptPlace(for: thread.id) == nil)
     }
@@ -648,13 +634,12 @@ struct TranscriptControllerScrollTests {
         #expect(secondHost.viewportTop == 800)
     }
 
-    @Test func animatedJumpDuringInitialAlignmentDoesNotYankViewportAfterReveal() {
+    @Test func jumpDuringInitialAlignmentDoesNotYankViewportAfterReveal() {
         let saved = TranscriptSavedPlace(
             anchorID: "row-1", offsetIntoRow: 20, source: "row-1", offsetIntoSource: 20,
             expandedTurnIDs: [])
         let controller = TranscriptController()
         let host = FakeTranscriptHost()
-        host.animatesJumps = true
         host.size = CGSize(width: 300, height: 200)
         host.controller = controller
         controller.restoreSavedPlace(saved)
@@ -662,8 +647,7 @@ struct TranscriptControllerScrollTests {
         controller.setRows(rows(tenRows), measuredHeights: uniform(tenRows, 100))
         #expect(controller.isAwaitingInitialEnd)
 
-        controller.jumpToEnd(animated: true)
-        #expect(controller.canvas.endJump == nil)
+        controller.jumpToEnd()
         #expect(controller.canvas.pendingRestorePlace == nil)
         #expect(host.viewportTop == 800)
     }

@@ -243,7 +243,7 @@ nonisolated struct TranscriptInvariantFuzzTests {
                 host.resize(to: CGSize(width: CGFloat(rng.int(in: 300..<1_400)), height: CGFloat(rng.int(in: 100..<1_000))))
             case 6:
                 isReaderMove = true
-                controller.jumpToEnd(animated: false)
+                controller.jumpToEnd()
             default:
                 guard let last = controller.rows.indices.last else { continue }
                 controller.updateRows([(last, controller.rows[last])], heights: [controller.rows[last].id: CGFloat(rng.int(in: 1..<2_000))])

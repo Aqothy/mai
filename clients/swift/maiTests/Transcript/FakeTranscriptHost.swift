@@ -20,8 +20,6 @@ final class FakeTranscriptHost: DisplayViewportHost {
     private(set) var selectedTextWillChangeCount = 0
     private(set) var selectedTextDidChangeCount = 0
 
-    var animatesJumps = false
-
     var viewport: DisplayViewport? {
         guard size.width > 0, size.height > 0 else { return nil }
         return DisplayViewport(size: size, topInset: topInset, bottomInset: bottomInset)
