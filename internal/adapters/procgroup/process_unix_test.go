@@ -33,10 +33,6 @@ func TestOutputWrittenBeforeExitIsRead(t *testing.T) {
 // Stop lets an agent that exits on stdin EOF finish on its own, sends one
 // that doesn't SIGTERM so it can clean up, and kills one that ignores that.
 func TestStopIsGracefulThenKills(t *testing.T) {
-	prev := StopGrace
-	StopGrace = 150 * time.Millisecond
-	t.Cleanup(func() { StopGrace = prev })
-
 	polite, err := Start(exec.Command("/bin/sh", "-c", "cat >/dev/null; echo bye"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +62,7 @@ func TestStopIsGracefulThenKills(t *testing.T) {
 	}
 	start := time.Now()
 	stubborn.Stop()
-	if elapsed := time.Since(start); elapsed > 2*StopGrace+time.Second {
+	if elapsed := time.Since(start); elapsed > 2*stopGrace+time.Second {
 		t.Fatalf("Stop took %v", elapsed)
 	}
 }
