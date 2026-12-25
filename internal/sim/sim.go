@@ -220,7 +220,8 @@ func (p *process) act() {
 	p.todo = slices.Delete(p.todo, n, n+1)
 	cut := c.Do == adapter.Release{Why: model.WhyCut}
 	if cut {
-		p.todo = slices.DeleteFunc(p.todo, func(x adapter.Command) bool { return x.Session == c.Session })
+		// Not what came after it: maiD may have cut the session again, and waits for that answer.
+		p.todo = append(slices.DeleteFunc(p.todo[:n], func(x adapter.Command) bool { return x.Session == c.Session }), p.todo[n:]...)
 	}
 	p.mu.Unlock()
 	if cut { // whatever the session does, and also if it isn't open yet
