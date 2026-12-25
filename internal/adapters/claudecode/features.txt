@@ -53,8 +53,9 @@ used: the model, its effort and the mode
 used: the chat's name
     control_request/rename_session
 
-used: a goal
+used: a goal, and that Claude Code ended a reply before it was met (a notification with the key stop-hook-block-cap)
     active_goal
+    system/notification
 
 used: subagents and background tasks, and stopping one
     system/task_started
@@ -87,9 +88,6 @@ skipped: taking back one message that Claude Code hasn't read; Stop takes back a
 
 skipped: which memories Claude Code looked up for a reply
     system/memory_recall
-
-skipped: notices of Claude Code's own screen
-    system/notification
 
 skipped: roughly how much was thought so far
     system/thinking_tokens
