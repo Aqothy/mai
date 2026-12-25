@@ -24,7 +24,9 @@ type Recording struct {
 	Crash    string            // what the loop panicked with
 	Replies  []model.Reply
 	Crossed  []Crossing
+	Panics   bool               // as Agent has it
 	Stuck    bool               // the chat never ended, so there is nothing else here but Crossed
+	Left     int                // how much of the adapter still ran after all was closed
 	Sessions map[string]Session // by the agent's name for each
 }
 
@@ -40,7 +42,7 @@ type Crossing struct {
 	Process
 	Command *adapter.Command
 	Event   *adapter.Event
-	Broke   bool
+	Broke   string        // the panic, with its stack
 	Took    time.Duration // Command: how long Submit blocked. For good is -1
 	Amid    bool          // Event: another Emit of the process was under way
 	Ahead   int           // Event: how many bytes the adapter read of its agent's output while Emit blocked
@@ -89,8 +91,8 @@ func (c Crossing) String() string {
 	case c.Event != nil:
 		return at + fmt.Sprintf("-> p%d #%d %s", c.Event.Session, c.Event.Command, do(c.Event.Says))
 	}
-	if c.Broke {
-		return at + "panics"
+	if c.Broke != "" {
+		return at + "panics: " + c.Broke
 	}
 	return at + "closed"
 }

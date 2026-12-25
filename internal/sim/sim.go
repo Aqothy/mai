@@ -240,6 +240,9 @@ func (p *process) say(s *session, id model.EffectID, x adapter.Says) {
 func (p *process) refuse(s *session, c adapter.Command, stale bool) {
 	s.Refused = append(s.Refused, adaptertest.Refused{Delivery: c.Do.(adapter.Prompt).Delivery, Stale: stale})
 	p.say(s, c.ID, adapter.InputRejected{Stale: stale})
+	if p.a.Dies && p.oneIn(20) {
+		p.end() // its last word
+	}
 }
 
 func (p *process) open(c adapter.Command, do adapter.Open) {

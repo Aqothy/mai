@@ -36,7 +36,9 @@ func madeUp(seed uint64) adaptertest.Agent {
 	if r.IntN(4) == 0 {
 		d.Buggy = func() bool { return rand.IntN(200) == 0 }
 	}
-	return through(d, a)
+	x := through(d, a)
+	x.Panics = d.Buggy != nil
+	return x
 }
 
 // through is a behind d.

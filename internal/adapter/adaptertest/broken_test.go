@@ -117,17 +117,43 @@ var breaks = map[string]struct {
 		}
 		b.emit(ev)
 	}}, "but its agent got it"},
-	"a refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.InputRejected); ok {
-			ev.Says = adapter.InputRejected{Stale: !x.Stale}
+	"R6, a message refused as stale is sent again, and nobody hears of it": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if x, ok := ev.Says.(adapter.InputRejected); ok && x.Stale {
+			c, _ := b.command(ev.Command)
+			b.Instance.Submit(c)
+			return
 		}
 		b.emit(ev)
-	}}, "is said to be refused"},
-	"what the agent said last is lost as it ends": {broken{output: func(r io.Reader) io.Reader {
-		h := &hasty{chunks: make(chan []byte, 1), over: make(chan struct{})}
-		go h.run(r)
-		return h
-	}}, "but its agent has"},
+	}}, "but its agent got it"},
+	"every refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if _, ok := ev.Says.(adapter.InputRejected); ok {
+			ev.Says = adapter.InputRejected{Stale: true}
+		}
+		b.emit(ev)
+	}}, "never said so"},
+	"no refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if _, ok := ev.Says.(adapter.InputRejected); ok {
+			ev.Says = adapter.InputRejected{}
+		}
+		b.emit(ev)
+	}}, "never said so"},
+	"what the agent said last is lost":    {late[adapter.Says](), "but its agent has"},
+	"the title it gave last is lost":      {late[adapter.Title](), "but maiD heard"},
+	"the setting it changed last is lost": {late[adapter.ConfigChanged](), "but maiD shows"},
+	"the message it refused last is lost": {late[adapter.InputRejected](), "never said so"},
+	"R7, a panic in Attach":               {broken{attach: func(adapter.Process) { trips() }}, "a bug"},
+	"R7, a panic in Submit": {broken{submit: func(b *brokenInstance, c adapter.Command) {
+		trips()
+		b.Instance.Submit(c)
+	}}, "a bug"},
+	"R7, a panic in Close": {broken{closes: func(b *brokenInstance) {
+		b.Instance.Close()
+		trips()
+	}}, "a bug"},
+	"R7, a panic in a goroutine of its own": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		trips()
+		b.emit(ev)
+	}}, "a bug"},
 	"R6, a message has a deadline": {broken{submit: func(b *brokenInstance, c adapter.Command) {
 		b.Instance.Submit(c)
 		if _, ok := c.Do.(adapter.Prompt); ok {
@@ -270,6 +296,12 @@ var breaks = map[string]struct {
 	}}, "but maiD shows"},
 }
 
+func trips() {
+	if rand.IntN(20) == 0 {
+		panic("a bug")
+	}
+}
+
 func TestBroken(t *testing.T) {
 	for name, x := range breaks {
 		t.Run(name, func(t *testing.T) {
@@ -287,7 +319,33 @@ func TestBroken(t *testing.T) {
 	}
 }
 
-// An adapter that hangs for good ends the test at once, with a recording that says where.
+// An adapter may refuse a steer without asking its agent, which knows of no refusal then.
+func TestRefusesByItself(t *testing.T) {
+	x := broken{submit: func(b *brokenInstance, c adapter.Command) {
+		if p, ok := c.Do.(adapter.Prompt); !ok || p.Join == "" || rand.IntN(2) == 0 {
+			b.Instance.Submit(c)
+			return
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !b.over { // or this crossed Close, after which it says nothing
+			b.late.Go(func() { b.say(c, adapter.InputRejected{}) })
+		}
+	}, closes: func(b *brokenInstance) {
+		b.mu.Lock()
+		b.over = true
+		b.mu.Unlock()
+		b.Instance.Close()
+	}}
+	for range 100 {
+		seed := rand.Uint64()
+		if err := failing(t, seed, x); err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+	}
+}
+
+// An adapter that hangs for good, or leaves something running, ends the test at once, with a recording that says so.
 func TestStuck(t *testing.T) {
 	var never chan bool
 	var mu sync.Mutex
@@ -295,9 +353,14 @@ func TestStuck(t *testing.T) {
 		broken
 		says string
 	}{
-		"Submit": {broken{submit: func(*brokenInstance, adapter.Command) { <-never }}, "has Submit block"},
-		"Close":  {broken{closes: func(*brokenInstance) { <-never }}, "never ends"},
-		"a lock": {broken{submit: func(*brokenInstance, adapter.Command) { mu.Lock() }}, "adaptertest_test.TestStuck"},
+		"Submit":      {broken{submit: func(*brokenInstance, adapter.Command) { <-never }}, "has Submit block"},
+		"Close":       {broken{closes: func(*brokenInstance) { <-never }}, "never ends"},
+		"a lock":      {broken{submit: func(*brokenInstance, adapter.Command) { mu.Lock() }}, "adaptertest_test.TestStuck"},
+		"a goroutine": {broken{attach: func(p adapter.Process) { p.Go(func() { <-never }) }}, "never end"},
+		"a bug that leaves one": {broken{attach: func(p adapter.Process) {
+			p.Go(func() { <-never })
+			panic("a bug")
+		}}, "panics: a bug"},
 	}
 	const variable = "ADAPTERTEST_HANGS"
 	if x, ok := hangs[os.Getenv(variable)]; ok {
@@ -359,6 +422,7 @@ func failing(t *testing.T, seed uint64, x broken) (judged error) {
 type broken struct {
 	adapter.Driver
 	shared *shared
+	attach func(adapter.Process)
 	emit   func(*brokenInstance, adapter.Event)
 	submit func(*brokenInstance, adapter.Command)
 	closes func(*brokenInstance)
@@ -386,10 +450,13 @@ type brokenInstance struct {
 
 func (x broken) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, model.Caps, error) {
 	b := &brokenInstance{broken: x, out: out, saying: make(chan bool, 1), open: map[model.EffectID]adapter.Command{}}
+	if x.attach != nil {
+		x.attach(p)
+	}
+	p.Output = ending{p.Output, b}
 	if x.output != nil {
 		p.Output = x.output(p.Output)
 	}
-	p.Output = ending{p.Output, b}
 	i, caps, err := x.Driver.Attach(p, b)
 	b.Instance = i
 	return b, caps, err
@@ -483,42 +550,23 @@ func (b *brokenInstance) isOver() bool {
 	return b.over
 }
 
-// hasty is an output that drops what is still on its way once the process is gone, as exec.Cmd's Wait does.
-type hasty struct {
-	chunks chan []byte
-	over   chan struct{}
-	left   []byte
-}
-
-func (h *hasty) run(r io.Reader) {
-	defer close(h.over)
-	for {
-		b := make([]byte, 4096)
-		n, err := r.Read(b)
-		if err != nil {
-			return
+// late has an adapter that drops each T if its process has ended by the time it gets to it.
+func late[T adapter.Says]() broken {
+	return broken{output: func(r io.Reader) io.Reader {
+		out, in := io.Pipe()
+		go func() {
+			_, _ = io.Copy(in, r) // reads ahead, so it knows of the end first
+			in.Close()
+		}()
+		return out
+	}, emit: func(b *brokenInstance, ev adapter.Event) {
+		if _, ok := ev.Says.(T); ok {
+			if time.Sleep(20 * time.Millisecond); b.isOver() {
+				return
+			}
 		}
-		h.chunks <- b[:n]
-	}
-}
-
-func (h *hasty) Read(b []byte) (int, error) {
-	if len(h.left) == 0 {
-		time.Sleep(50 * time.Millisecond)
-		select {
-		case <-h.over:
-			return 0, io.EOF
-		default:
-		}
-		select {
-		case <-h.over:
-			return 0, io.EOF
-		case h.left = <-h.chunks:
-		}
-	}
-	n := copy(b, h.left)
-	h.left = h.left[n:]
-	return n, nil
+		b.emit(ev)
+	}}
 }
 
 // flood keeps all that is written to it until it is read.

@@ -31,6 +31,7 @@ type Agent struct {
 	// Sessions are what the agent itself has, by its own names, once its processes are gone.
 	Sessions func() map[string]Session
 	Hangs    bool // some of its processes answer nothing from some moment on
+	Panics   bool // its adapter does so on purpose. Else that fails the chat, though the daemon would live on
 	// Patience is how long a chat may take by a real clock; 0 is 30 seconds.
 	Patience time.Duration
 }
@@ -54,11 +55,10 @@ func Chat(seed uint64, a Agent) *Recording {
 	s := kernel.New(2, 0, people, may())
 	s.IdleAfter, s.WarmMax = 200, r.IntN(3)
 
-	listens := &listener{Driver: a.Driver}
-	defer listens.over.Store(true)
-	watched <- func() {
-		time.AfterFunc(cmp.Or(a.Patience, 30*time.Second), listens.stuck)
-	}
+	listens := &listener{Driver: a.Driver, panics: a.Panics}
+	var watch *time.Timer
+	watched <- func() { watch = time.AfterFunc(cmp.Or(a.Patience, 30*time.Second), listens.stuck) }
+	defer func() { watched <- func() { watch.Stop() } }()
 	defer time.AfterFunc(100*time.Hour, listens.stuck).Stop() // at once in a bubble in which nothing moves
 	agents := a.Run(listens)
 	l := effects.New(&s, agents)
@@ -86,7 +86,7 @@ func Chat(seed uint64, a Agent) *Recording {
 		}
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	rec := &Recording{Caps: a.Caps}
+	rec := &Recording{Caps: a.Caps, Panics: a.Panics}
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
@@ -166,7 +166,7 @@ func Chat(seed uint64, a Agent) *Recording {
 	}
 	listens.mu.Lock()
 	defer listens.mu.Unlock()
-	rec.Crossed, listens.crossed = listens.crossed, nil
+	rec.Crossed, rec.Left = listens.crossed, listens.running
 	return rec
 }
 
@@ -226,27 +226,24 @@ func anything(r *rand.Rand, new string) model.Input {
 // listener is a driver that writes down what crosses to and from another.
 type listener struct {
 	adapter.Driver
-	over    atomic.Bool // the chat is
+	panics  bool
 	mu      sync.Mutex
 	crossed []Crossing
+	running int // calls into the adapter, and goroutines of it
 }
 
-// stuck ends the program if the chat isn't over: what hangs can't be ended, nor the rest be judged meanwhile.
+// stuck ends the program: what hangs can't be ended, nor the rest be judged meanwhile.
 func (l *listener) stuck() {
-	if l.over.Load() {
-		return
-	}
-	l.mu.Lock()
-	r := &Recording{Crossed: slices.Clone(l.crossed), Stuck: true}
-	l.mu.Unlock()
+	l.mu.Lock() // for good
+	r := &Recording{Panics: l.panics, Crossed: l.crossed, Stuck: true}
 	debug.SetTraceback("all") // to show what waits for what
 	panic(r.keep(r.Judge()))
 }
 
 // keep saves r, which err is wrong with, and says how to judge it again.
 func (r *Recording) keep(err error) error {
-	path, saving := r.Save()
-	return errors.Join(fmt.Errorf("%w\nTo judge it again: go test ./internal/adapter/adaptertest -run TestRecording -recording %s", err, path), saving)
+	path, _ := r.Save() // without one there is still err
+	return fmt.Errorf("%w\nTo judge it again: go test ./internal/adapter/adaptertest -run TestRecording -recording %s", err, path)
 }
 
 func (l *listener) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, model.Caps, error) {
@@ -254,17 +251,13 @@ func (l *listener) Attach(p adapter.Process, out adapter.Stream) (adapter.Instan
 	x := &listened{l: l, process: Process{to.Slot, to.Gen}, out: out, output: p.Output}
 	p.Output = x
 	run := p.Go
-	p.Go = func(do func()) {
-		run(func() {
-			defer x.breaks()
-			do()
-		})
-	}
-	i, caps, err := l.Driver.Attach(p, x)
+	p.Go = func(do func()) { run(func() { x.runs(do) }) }
+	var caps model.Caps
+	var err error
+	x.runs(func() { x.Instance, caps, err = l.Driver.Attach(p, x) })
 	if err != nil {
 		return nil, caps, err
 	}
-	x.Instance = i
 	return x, caps, nil
 }
 
@@ -297,16 +290,25 @@ func (x *listened) Submit(c adapter.Command) {
 		defer x.l.mu.Unlock()
 		x.l.crossed[at].Took = time.Since(start)
 	}()
-	defer x.breaks()
-	x.Instance.Submit(c)
+	x.runs(func() { x.Instance.Submit(c) })
 }
 
-// breaks writes down a panic, which goes on.
-func (x *listened) breaks() {
-	if bug := recover(); bug != nil {
-		x.crosses(Crossing{Broke: true})
-		panic(bug)
+// runs has do run as the adapter's, and writes down a panic of it, which goes on.
+func (x *listened) runs(do func()) {
+	count := func(n int) {
+		x.l.mu.Lock()
+		defer x.l.mu.Unlock()
+		x.l.running += n
 	}
+	count(1)
+	defer func() {
+		count(-1)
+		if bug := recover(); bug != nil {
+			x.crosses(Crossing{Broke: fmt.Sprintf("%v\n%s", bug, debug.Stack())})
+			panic(bug)
+		}
+	}()
+	do()
 }
 
 func (x *listened) Emit(ev adapter.Event) {
@@ -323,8 +325,7 @@ func (x *listened) Emit(ev adapter.Event) {
 }
 
 func (x *listened) Close() {
-	defer x.breaks()
-	x.Instance.Close()
+	x.runs(x.Instance.Close)
 	x.crosses(Crossing{})
 }
 

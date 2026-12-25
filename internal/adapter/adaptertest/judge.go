@@ -18,11 +18,19 @@ import (
 // Judge says what went wrong in the chat, if anything did: an adapter broke the contract, the kernel did what
 // the checker of its own runs forbids, or what maiD shows isn't what the agent has. It is the same each time.
 func (r *Recording) Judge() error {
+	for _, c := range r.Crossed {
+		if c.Broke != "" && !r.Panics {
+			return fmt.Errorf("the adapter of %v", c)
+		}
+	}
 	if err := r.contract(); err != nil {
 		return err
 	}
 	if r.Stuck {
 		return errors.New("the chat never ends, though no Submit blocks")
+	}
+	if r.Left > 0 {
+		return fmt.Errorf("%d calls or goroutines of the adapter never end", r.Left)
 	}
 	if r.Crash != "" {
 		return errors.New("the loop crashed: " + r.Crash)
@@ -66,10 +74,11 @@ type judge struct {
 
 	sent    map[model.DeliveryID][]adapter.Prompt // each time
 	opens   map[model.EffectID]adapter.Open
+	holds   map[string]model.ParticipantID  // who had each session last: a deleted chat's can be imported again
 	stops   map[model.EffectID]model.ItemID // the task each ends, if it's Done
 	ended   []model.ItemID
-	forks   map[string]adapter.Open           // by the session that came of it
-	refused map[model.DeliveryID]map[bool]int // how often its session is said to have refused it, by whether that was stale
+	forks   map[string]adapter.Open // by the session that came of it
+	refused map[Refused]int         // how often an adapter said so
 	broke   map[Process]bool
 	lossy   map[string]bool // sessions that maiD may lack the last of, through no fault of their adapter's
 }
@@ -85,8 +94,8 @@ func newJudge(r *Recording) *judge {
 		commands: map[Process][]adapter.Command{}, events: map[Process][]adapter.Event{}, replies: map[[2]int][]model.Reply{},
 		items: map[model.ItemID]*shown{}, read: map[model.TurnID][]model.DeliveryID{}, failed: map[model.TurnID]bool{},
 		requests: map[string][]model.RequestID{}, sent: map[model.DeliveryID][]adapter.Prompt{},
-		opens: map[model.EffectID]adapter.Open{}, stops: map[model.EffectID]model.ItemID{}, forks: map[string]adapter.Open{}, lossy: map[string]bool{},
-		refused: map[model.DeliveryID]map[bool]int{}, broke: map[Process]bool{},
+		opens: map[model.EffectID]adapter.Open{}, holds: map[string]model.ParticipantID{}, stops: map[model.EffectID]model.ItemID{},
+		forks: map[string]adapter.Open{}, refused: map[Refused]int{}, broke: map[Process]bool{}, lossy: map[string]bool{},
 	}
 	prompts := map[model.EffectID]model.DeliveryID{}
 	for _, c := range r.Crossed {
@@ -99,13 +108,9 @@ func newJudge(r *Recording) *judge {
 		case c.Event != nil:
 			j.events[c.Process] = append(j.events[c.Process], *c.Event)
 			if x, ok := c.Event.Says.(adapter.InputRejected); ok {
-				d := prompts[c.Event.Command]
-				if j.refused[d] == nil {
-					j.refused[d] = map[bool]int{}
-				}
-				j.refused[d][x.Stale]++
+				j.refused[Refused{prompts[c.Event.Command], x.Stale}]++
 			}
-		case c.Broke:
+		case c.Broke != "":
 			j.broke[c.Process] = true
 		}
 	}
@@ -164,6 +169,7 @@ func (j *judge) step(in model.Input, fault bool) error {
 		j.host.Took(in)
 		switch in.Ev {
 		case model.EvOpened:
+			j.holds[in.Text] = in.Part
 			if open := j.opens[in.Effect]; open.How == adapter.OpenFork {
 				j.forks[in.Text] = open
 			}
@@ -250,31 +256,34 @@ func (j *judge) said(in model.Input) error {
 
 // rest judges the end, when nothing moves anymore.
 func (j *judge) rest() error {
-	reached, refused := map[model.DeliveryID]int{}, map[model.DeliveryID]map[bool]int{}
-	for _, s := range j.Sessions {
+	reached, refused, told := map[model.DeliveryID]int{}, map[Refused]int{}, map[Refused]int{}
+	for name, s := range j.Sessions {
 		for _, t := range s.Turns {
 			for _, m := range t.Read {
 				reached[m.Delivery]++
 			}
 		}
 		for _, m := range s.Refused {
-			if refused[m.Delivery] == nil {
-				refused[m.Delivery] = map[bool]int{}
+			refused[m]++
+			if !j.lossy[name] {
+				told[m]++
 			}
-			refused[m.Delivery][m.Stale]++
 		}
 	}
 	if err := j.run.Rest(func(d model.DeliveryID) int { return reached[d] }); err != nil {
 		return err
 	}
 	for _, d := range slices.Sorted(maps.Keys(j.sent)) {
-		if got := reached[d] + refused[d][true] + refused[d][false]; got > len(j.sent[d]) {
-			return fmt.Errorf("message %d was sent %d times, but its agent got it %d times", d, len(j.sent[d]), got)
-		}
+		got := reached[d]
 		for _, stale := range []bool{true, false} {
-			if n, has := j.refused[d][stale], refused[d][stale]; n > has {
-				return fmt.Errorf("message %d is said to be refused %d times with stale %v, but its agent did so %d times", d, n, stale, has)
+			m := Refused{d, stale}
+			if j.refused[m] < told[m] {
+				return fmt.Errorf("the agent refused message %d (stale: %v), but its adapter never said so", d, stale)
 			}
+			got += refused[m]
+		}
+		if got > len(j.sent[d]) { // fewer is right: the adapter may refuse one by itself
+			return fmt.Errorf("message %d was sent %d times, but its agent got it %d times", d, len(j.sent[d]), got)
 		}
 	}
 	s := j.run.State()
@@ -284,13 +293,15 @@ func (j *judge) rest() error {
 		}
 	}
 	live := map[string]bool{}
-	for p, pt := range s.Parts {
-		if pt.Session != model.SLive {
+	for _, name := range slices.Sorted(maps.Keys(j.holds)) {
+		p := j.holds[name]
+		pt, title, has := s.Parts[p], j.run.Title(p), j.Sessions[name]
+		if j.host.Session(p) != name {
+			continue // it has another by now
+		}
+		if live[name] = pt.Session == model.SLive; !live[name] && j.lossy[name] {
 			continue
 		}
-		name, title := j.host.Session(model.ParticipantID(p)), j.run.Title(model.ParticipantID(p))
-		has := j.Sessions[name]
-		live[name] = true
 		if !slices.Equal(pt.Settings, has.Settings) {
 			return fmt.Errorf("session %q has %v, but maiD shows %v", name, has.Settings, pt.Settings)
 		}
