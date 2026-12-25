@@ -88,10 +88,9 @@ def print_summary(root: pathlib.Path):
             )
         elif "fixture" in sample:
             mode = sample.get("mode", "")
-            if mode == "one-shot parse":
+            if mode == "one-shot":
                 print(
                     f"  {sample['fixture']:24s} one-shot {med(reports, 'totalMilliseconds'):5.1f} ms"
-                    f" ({med(reports, 'mebibytesPerSecond'):5.1f} MiB/s)"
                 )
             else:
                 print(

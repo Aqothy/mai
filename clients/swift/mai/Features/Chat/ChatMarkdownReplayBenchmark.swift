@@ -14,8 +14,7 @@
     /// `-ChatAutoBenchmark markdown` (PLAN 6.12): replays long replies through
     /// the stream worker as streaming feeds it, a growing prefix per update,
     /// and times each update (parse, layout and, with `draws`, the changed
-    /// bands), plus the one-shot parse. One `CHAT_BENCHMARK_RESULT` line per
-    /// fixture, chunk size and mode.
+    /// bands). One `CHAT_BENCHMARK_RESULT` line per fixture, chunk size and mode.
     enum ChatMarkdownReplayBenchmark {
         static func run() async {
             if UserDefaults.standard.bool(forKey: "ChatMarkdownReplayEngine") {
@@ -44,11 +43,6 @@
             let style = TranscriptStyle.current()
             for fixture in fixtures {
                 let bytes = fixture.text.utf8.count
-                let started = ContinuousClock.now
-                _ = MarkdownParser.blocks(from: fixture.text)
-                let parse = milliseconds(started.duration(to: .now))
-                print(result(["fixture": fixture.name, "mode": "one-shot parse", "bytes": bytes, "totalMilliseconds": parse,
-                    "mebibytesPerSecond": Double(bytes) / 1_048_576 / max(parse / 1000, 1e-9)]))
                 for chunk in isExtreme ? [256] : [24, 256] {
                     let times = await replay(fixture.text, chunk: chunk, style: style)
                     let sorted = times.sorted()
@@ -127,10 +121,7 @@
                 colors: TranscriptPalette.resolve(isDark: true), theme: style, themeVersion: style.version)
 
             func emit(_ name: String, ms: Double, extra: [String: Any] = [:]) {
-                var fields: [String: Any] = [
-                    "fixture": name, "mode": "one-shot parse", "totalMilliseconds": ms,
-                    "mebibytesPerSecond": 0.0,
-                ]
+                var fields: [String: Any] = ["fixture": name, "mode": "one-shot", "totalMilliseconds": ms]
                 for (k, v) in extra { fields[k] = v }
                 print(result(fields))
             }

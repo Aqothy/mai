@@ -24,8 +24,7 @@ nonisolated enum TranscriptLinkPolicy {
         }
     }
 
-    /// CommonMark's destination normalization, as `@pierre/words` writes an
-    /// `href`: bytes outside ``A-Za-z0-9 !#$%&'()*+,-./:;=?@_~`` become `%XX`,
+    /// The destination as browsers get it in an `href`: bytes outside ``A-Za-z0-9 !#$%&'()*+,-./:;=?@_~`` become `%XX`,
     /// so a destination with spaces, quotes or non-ASCII text is still a URL.
     private static func percentEncoded(_ destination: String) -> String {
         guard destination.utf8.contains(where: { !isSafe($0) }) else { return destination }
