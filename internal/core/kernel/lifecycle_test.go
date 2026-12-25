@@ -443,6 +443,22 @@ func TestDeleteSparesStartForAnswer(t *testing.T) {
 	r.only(r.do(model.Input{Cmd: model.CDelete}), model.EKill) // now nobody waits for it
 }
 
+// However many starts only a deleted thread waited for, all of them end with it.
+func TestDeleteEndsManyStarts(t *testing.T) {
+	r := newRig(t, 1)
+	const agents = 40
+	for p := range model.ParticipantID(agents) {
+		if p > 0 {
+			r.do(model.Input{Cmd: model.CPartAdd})
+		}
+		r.do(model.Input{Cmd: model.CSend, Part: p, Delivery: model.DeliveryID(p) + 1})
+		r.do(model.Input{Cmd: model.CStop})
+	}
+	if b := r.do(model.Input{Cmd: model.CDelete}); len(b.Effects) != agents {
+		t.Fatalf("%d of %d starts end: %v", len(b.Effects), agents, b.Effects)
+	}
+}
+
 // A stopped import opens again only once its person sends: an agent that hangs as it opens
 // would otherwise start again at every Force stop.
 func TestForceStoppedImport(t *testing.T) {

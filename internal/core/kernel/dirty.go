@@ -114,11 +114,13 @@ func (s *State) reconcile(b *model.Batch) {
 		}
 		// These look across threads, so they wait until the rest have settled: a reply still to come makes
 		// its thread active, and may need the process that starts.
-		for ; len(d.starts) > 0 && !d.again; d.starts = d.starts[1:] {
-			// A start that hangs has no session yet to end it by (abandoned).
-			if slot := d.starts[0]; s.Procs[slot].State == model.PStarting && !slices.ContainsFunc(s.Procs[slot].Parts, s.wants) {
-				s.kill(slot)
-				d.procs, d.again = insert(d.procs, slot), true
+		if !d.again {
+			for _, slot := range d.starts {
+				// A start that hangs has no session yet to end it by (abandoned).
+				if s.Procs[slot].State == model.PStarting && !slices.ContainsFunc(s.Procs[slot].Parts, s.wants) {
+					s.kill(slot)
+					d.procs, d.again = insert(d.procs, slot), true
+				}
 			}
 		}
 		if (d.all || d.warm) && !d.again {
