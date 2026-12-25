@@ -34,6 +34,9 @@ type Process struct {
 	Input io.WriteCloser
 	// Output is its stdout. It ends once the agent and what it started have, with all they wrote.
 	Output io.Reader
+	// Go runs what the adapter does at its own pace, in a goroutine of its own. A bare one would take the
+	// daemon down with its bug (Contained).
+	Go func(func())
 }
 
 // Instance is one provider process, or a connection to its service.

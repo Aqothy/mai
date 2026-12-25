@@ -48,13 +48,17 @@ func (a echo) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, m
 	if _, err := lines.ReadString('\n'); err != nil {
 		return nil, model.Caps{}, err
 	}
+	bug(20)
 	e := &echoing{process: p, shared: a.shared, out: out, todo: map[model.EffectID]adapter.Command{}, asked: make(chan model.EffectID, 1000)}
-	e.running.Go(func() {
+	e.running.Add(2)
+	p.Go(func() {
+		defer e.running.Done()
 		for id := range e.asked {
 			_, _ = fmt.Fprintln(p.Input, id) // it may be gone
 		}
 	})
-	e.running.Go(func() {
+	p.Go(func() {
+		defer e.running.Done()
 		for {
 			var id model.EffectID
 			if _, err := fmt.Fscanln(lines, &id); err != nil {
@@ -63,10 +67,18 @@ func (a echo) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, m
 			e.mu.Lock()
 			c := e.todo[id]
 			e.mu.Unlock()
+			bug(40)
 			e.does(c)
 		}
 	})
 	return e, model.Caps{Steer: true, Resumable: true}, nil
+}
+
+// bug is one in the adapter that shows once in n times.
+func bug(n int) {
+	if rand.IntN(n) == 0 {
+		panic("a bug in the test's adapter")
+	}
 }
 
 type echoing struct {
@@ -84,6 +96,7 @@ type echoing struct {
 func (e *echoing) Submit(c adapter.Command) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	bug(40)
 	if !e.closed {
 		e.todo[c.ID] = c
 		e.asked <- c.ID
@@ -95,6 +108,7 @@ func (e *echoing) Close() {
 	e.closed = true
 	close(e.asked)
 	e.mu.Unlock()
+	bug(20)
 	e.running.Wait()
 }
 
@@ -146,8 +160,8 @@ func (w *watched) Start(in model.Instance, p *effects.Process) {
 	w.Supervisor.Start(in, p)
 }
 
-// Whatever people ask while agents crash, hang and get killed from outside, the kernel hears of each process's
-// one end, nothing of any is left, and nobody waits for one that is gone.
+// Whatever people ask while agents crash, hang and get killed from outside, and their adapters have bugs, the
+// kernel hears of each process's one end, nothing of any is left, and nobody waits for one that is gone.
 func TestWithLoop(t *testing.T) {
 	t.Parallel()
 	for _, shared := range []bool{false, true} {

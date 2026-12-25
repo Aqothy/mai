@@ -86,8 +86,12 @@ func newSupervisor(dir, shell string, drivers map[string]adapter.Driver) (*Super
 	if err != nil {
 		return nil, err
 	}
+	contained := map[string]adapter.Driver{}
+	for provider, d := range drivers {
+		contained[provider] = adapter.Contained(d)
+	}
 	ctx, quit := context.WithCancel(context.Background())
-	s := &Supervisor{drivers: drivers, host: h, quit: quit, ready: make(chan struct{}), env: os.Environ(), procs: map[int]process{}}
+	s := &Supervisor{drivers: contained, host: h, quit: quit, ready: make(chan struct{}), env: os.Environ(), procs: map[int]process{}}
 	s.running.Go(func() {
 		defer close(s.ready)
 		var both sync.WaitGroup
