@@ -304,10 +304,7 @@ func (s *State) delete(root model.ThreadID) {
 			s.cancel(t, d)
 		}
 		for _, p := range th.Parts {
-			// A start that hangs has no session yet to end it by (abandoned).
-			if slot := s.Parts[p].Slot; s.Procs[slot].State == model.PStarting && !slices.ContainsFunc(s.Procs[slot].Parts, s.wants) {
-				s.kill(slot)
-			}
+			s.dirty.starts = insert(s.dirty.starts, s.Parts[p].Slot)
 		}
 	}
 }

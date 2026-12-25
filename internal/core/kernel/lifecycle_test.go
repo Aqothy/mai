@@ -425,6 +425,24 @@ func TestForceStopSparesStart(t *testing.T) {
 	}
 }
 
+// A start that only a deleted thread waited for goes on if the answers its deletion sets off need it: each stopped
+// parent answers the next.
+func TestDeleteSparesStartForAnswer(t *testing.T) {
+	r := newRig(t, 0)
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstance})
+	r.do(model.Input{Cmd: model.CCreate, Instance: 1, Project: model.NoProject})
+	for p := range model.ParticipantID(3) {
+		r.do(model.Input{Cmd: model.CSpawn, Part: p, Thread: model.ThreadID(p) + 1, Instance: 1})
+	}
+	r.do(model.Input{Cmd: model.CStop, Thread: 1})
+	r.do(model.Input{Cmd: model.CStop, Thread: 2})
+	slot := r.s.Parts[0].Slot
+	if b := r.do(model.Input{Cmd: model.CDelete, Thread: 3}); len(b.Effects) != 0 || r.s.Procs[slot].State != model.PStarting || len(r.s.Threads[0].Queue) != 1 {
+		t.Fatalf("effects %v, %+v, t0 is told %v", b.Effects, r.s.Procs[slot], r.s.Threads[0].Queue)
+	}
+	r.only(r.do(model.Input{Cmd: model.CDelete}), model.EKill) // now nobody waits for it
+}
+
 // A stopped import opens again only once its person sends: an agent that hangs as it opens
 // would otherwise start again at every Force stop.
 func TestForceStoppedImport(t *testing.T) {

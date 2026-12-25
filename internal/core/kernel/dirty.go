@@ -21,11 +21,12 @@ type dirty struct {
 	threads     []int // this round's, ascending
 	procs       []int
 	nextThreads []int
+	starts      []int // slots whose start a deleted thread may have been the last to wait for
 }
 
 func (d *dirty) reset(all bool) {
 	d.all, d.warm, d.cur = all, false, -1
-	d.changed, d.threads, d.procs, d.nextThreads = d.changed[:0], d.threads[:0], d.procs[:0], d.nextThreads[:0]
+	d.changed, d.threads, d.procs, d.nextThreads, d.starts = d.changed[:0], d.threads[:0], d.procs[:0], d.nextThreads[:0], d.starts[:0]
 }
 
 func insert[T cmp.Ordered](s []T, x T) []T {
@@ -111,8 +112,15 @@ func (s *State) reconcile(b *model.Batch) {
 			slot, d.procs = d.procs[0], d.procs[1:]
 			s.reconcileProc(slot, b)
 		}
-		// The warm set looks across threads, so it waits until the rest have settled: a reply still
-		// to come makes its thread active.
+		// These look across threads, so they wait until the rest have settled: a reply still to come makes
+		// its thread active, and may need the process that starts.
+		for ; len(d.starts) > 0 && !d.again; d.starts = d.starts[1:] {
+			// A start that hangs has no session yet to end it by (abandoned).
+			if slot := d.starts[0]; s.Procs[slot].State == model.PStarting && !slices.ContainsFunc(s.Procs[slot].Parts, s.wants) {
+				s.kill(slot)
+				d.procs, d.again = insert(d.procs, slot), true
+			}
+		}
 		if (d.all || d.warm) && !d.again {
 			d.warm = false
 			s.trimWarm(b)
