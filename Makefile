@@ -67,11 +67,11 @@ export GOMAXPROCS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )
 CHECKED := build/checked
 
 check: fff
-	nice golangci-lint run ./...
+	nice golangci-lint run -j $(GOMAXPROCS) ./...
 	nice go test -short ./...
 
 verify: fff
-	nice golangci-lint run ./...
+	nice golangci-lint run -j $(GOMAXPROCS) ./...
 	nice go test ./...
 	nice go test -race ./internal/core/effects ./internal/sim
 	$(MAKE) $(CHECKED)/mutate
@@ -81,6 +81,6 @@ verify-long: verify
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check.
-$(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model internal/core/effects internal/adapter -type f)
+$(CHECKED)/mutate: $(shell find internal/core/kernel -type f ! -name asserts.go) $(shell find internal/core/model internal/core/effects internal/adapter -type f -name '*.go' ! -name '*_test.go')
 	nice go run ./internal/core/kernel/mutate
 	@mkdir -p $(@D) && touch $@
