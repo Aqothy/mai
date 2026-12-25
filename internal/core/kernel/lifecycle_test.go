@@ -211,6 +211,18 @@ func TestForceStopReach(t *testing.T) {
 		}
 		r.only(r.do(model.Input{Cmd: model.CStop, Force: true}), model.EKill)
 	}
+
+	// Nor has it anything on one that still owes the answer to an interrupt, which crossed its session's close.
+	r = shared(t, resumable)
+	r.end(0)
+	release := r.only(r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}), model.ERelease)
+	r.do(model.Input{Cmd: model.CStop})
+	r.only(r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 9}), model.EInterrupt)
+	r.end(0)
+	r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID})
+	if b := r.do(model.Input{Cmd: model.CStop, Force: true}); !r.s.busy(0) || len(b.Effects) > 0 {
+		t.Fatalf("an answer is owed: %v, effects %v", r.s.busy(0), b.Effects)
+	}
 }
 
 // A stopped turn's agent starts no work, whatever its person has sent since, nor does one of a

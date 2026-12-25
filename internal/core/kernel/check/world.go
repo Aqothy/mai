@@ -782,9 +782,9 @@ func (n *Node) endTurn(p model.ParticipantID, interrupted, failed bool) {
 	}
 }
 
-// interrupted ends p's turn if an interrupt waited only for its requests.
+// interrupted ends p's turn if an interrupt waited only for its requests, and it doesn't ignore that.
 func (n *Node) interrupted(p model.ParticipantID) {
-	if w := &n.Parts[p]; w.Interrupted && !w.asks() {
+	if w := &n.Parts[p]; w.Interrupted && !w.Hung && !w.asks() {
 		n.stopTurn(p)
 	}
 }

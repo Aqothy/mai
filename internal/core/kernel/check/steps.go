@@ -121,13 +121,14 @@ func (n *Node) unsent(s *k.State, th model.Thread) model.DeliveryID {
 
 // taken reports whether in is from the process that runs now and a session maiD follows, so the
 // kernel takes what it says, but for a command that fails as its process is killed: that says nothing
-// about the provider. All that counts of a cut session is that it ended.
+// about the provider. All that counts of a session that is cut or gone is the answers still awaited.
 func taken(old *k.State, in model.Input) bool {
 	p := old.Procs[in.Slot]
 	if in.Gen != p.Gen || p.State < model.PUp || in.Kind == model.IEvent && in.Ev == model.EvFailed && p.State == model.PKilling {
 		return false
 	}
-	return old.Parts[in.Part].Session != model.SCut || slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.ID == in.Effect })
+	session := old.Parts[in.Part].Session
+	return session != model.SCut && session != model.SNone || slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.ID == in.Effect })
 }
 
 // inflightOK checks that an effect leaves Inflight only by its answer, its process's end or its
@@ -190,8 +191,7 @@ func (n *Node) killsOK(old *kstate, in model.Input, cut []model.ThreadID, b mode
 			// A start is t's if it waits for it, or if nobody does anymore.
 			starting := pr.State == model.PStarting && (awaits(&old.State, p) ||
 				!slices.ContainsFunc(pr.Parts, func(q model.ParticipantID) bool { return awaits(&old.State, q) }))
-			uses := old.Parts[p].Session != model.SNone || starting ||
-				slices.ContainsFunc(old.Inflight, func(e model.Effect) bool { return e.Part == p })
+			uses := old.Parts[p].Session != model.SNone || starting
 			want = want || (force && uses || alone) && pr.State != model.PDown
 		}
 		now := n.K.Procs[slot]
