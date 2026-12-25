@@ -73,7 +73,7 @@ func Run(c Config) Result {
 			return fail(n, next.Label, "%v", next.Err)
 		}
 		if n.commitsNext(&c) {
-			next = n.edgeMask(&c, cloneSlots|cloneDeliveries|cloneRest, label{next.Label.format + ", and commits", next.Label.args}, commit)
+			next = n.edge(&c, label{next.Label.format + ", and commits", next.Label.args}, commit)
 			if n = next.Next; next.Err != nil {
 				return fail(n, next.Label, "%v", next.Err)
 			}

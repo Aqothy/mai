@@ -15,8 +15,9 @@ import (
 
 // Task is one thing to run: a scope, or a block of random walks.
 type Task struct {
-	Scope     int // in Scopes
-	Walks     int // how many, if it is walks
+	Scope     int    // in Scopes
+	First     string // Config's
+	Walks     int    // how many, if it is walks
 	Seed      uint64
 	MaxStates int
 	Mutant    int // kernel/mutate's
@@ -31,7 +32,7 @@ type Answer struct {
 func (t Task) Do() (a Answer) {
 	if t.Walks == 0 {
 		c := Scopes()[t.Scope]
-		c.MaxStates = t.MaxStates
+		c.First, c.MaxStates = t.First, t.MaxStates
 		a.Result = Run(c)
 		return a
 	}
@@ -84,19 +85,9 @@ type worker struct {
 	out *json.Decoder
 }
 
-// Workers returns the worker process count for a pool: GOMAXPROCS when set explicitly,
-// otherwise half the machine's cores so raw `go test` runs leave headroom for other work.
-func Workers() int {
-	n := runtime.GOMAXPROCS(0)
-	if os.Getenv("GOMAXPROCS") != "" {
-		return n
-	}
-	return min(n, max(1, (runtime.NumCPU()+1)/2))
-}
-
 // NewPool makes a pool whose processes are command's, which call Work. They end with this one.
 func NewPool(command func() *exec.Cmd) *Pool {
-	p := &Pool{command, make(chan *worker, Workers())}
+	p := &Pool{command, make(chan *worker, runtime.GOMAXPROCS(0))}
 	for range cap(p.idle) {
 		p.idle <- nil
 	}
@@ -131,17 +122,6 @@ func (p *Pool) Do(t Task) (a Answer, err error) {
 		w = nil
 	}
 	return a, err
-}
-
-// Close ends every started worker process and waits for it, so child CPU time is accounted
-// cleanly on exit.
-func (p *Pool) Close() {
-	for range cap(p.idle) {
-		if w := <-p.idle; w != nil {
-			_ = w.in.Close()
-			_ = w.cmd.Wait()
-		}
-	}
 }
 
 // Work does the tasks a Pool sends this process.

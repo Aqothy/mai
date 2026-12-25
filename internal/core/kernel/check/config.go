@@ -74,7 +74,10 @@ type Config struct {
 	// ActBeforeCommit releases effects as soon as the kernel steps, before the commit.
 	// It exists to show that commit-then-act is necessary.
 	ActBeforeCommit bool
-	MaxStates       int
+	// First, if set, leaves out the paths whose first command from Free is of another kind. Every path
+	// is in the run of some kind.
+	First     string
+	MaxStates int
 	// Journal records every kernel input along each path, as the daemon's repro journal does,
 	// so a violation comes with what is needed to replay it (internal/core/journal). Off by
 	// default: it makes every node carry its history.
