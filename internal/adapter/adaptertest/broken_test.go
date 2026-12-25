@@ -1,7 +1,6 @@
 package adaptertest_test
 
 import (
-	"bytes"
 	"cmp"
 	"io"
 	"maps"
@@ -45,25 +44,9 @@ var breaks = map[string]struct {
 			b.emit(ev)
 		}
 	}}, "reached its agent 0 times"},
-	"R2, a turn's first event comes before its acceptance": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if _, ok := ev.Says.(adapter.InputAccepted); ok && b.held == nil {
-			b.held = &ev
-			return
-		}
-		b.emit(ev)
-		if b.held != nil {
-			b.emit(*b.held)
-			b.held = nil
-		}
-	}}, "which can't be"},
+	"R2, a turn's first event comes before its acceptance": {swaps(func(adapter.InputAccepted, adapter.Says) bool { return true }), "which can't be"},
 	"R3, an outcome is lost": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
 		if _, opened := ev.Says.(adapter.SessionOpened); opened || ev.Command == 0 || rand.IntN(10) > 0 {
-			b.emit(ev)
-		}
-	}}, "never answered"},
-	"R3, no word of a task's stop": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		c, _ := b.command(ev.Command)
-		if _, ok := c.Do.(adapter.StopTask); !ok {
 			b.emit(ev)
 		}
 	}}, "never answered"},
@@ -110,33 +93,15 @@ var breaks = map[string]struct {
 		}
 	}}, "reached its agent"},
 	"R6, a refused message is sent again, and nobody hears of it": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.InputRejected); ok && !x.Stale {
+		if _, ok := ev.Says.(adapter.InputRejected); ok {
 			c, _ := b.command(ev.Command)
 			b.Instance.Submit(c)
 			return
 		}
 		b.emit(ev)
 	}}, "but its agent got it"},
-	"R6, a message refused as stale is sent again, and nobody hears of it": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.InputRejected); ok && x.Stale {
-			c, _ := b.command(ev.Command)
-			b.Instance.Submit(c)
-			return
-		}
-		b.emit(ev)
-	}}, "but its agent got it"},
-	"every refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if _, ok := ev.Says.(adapter.InputRejected); ok {
-			ev.Says = adapter.InputRejected{Stale: true}
-		}
-		b.emit(ev)
-	}}, "never said so"},
-	"no refusal is said to be stale": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if _, ok := ev.Says.(adapter.InputRejected); ok {
-			ev.Says = adapter.InputRejected{}
-		}
-		b.emit(ev)
-	}}, "never said so"},
+	"every refusal is said to be stale":   {tells(func(adapter.InputRejected) adapter.Says { return adapter.InputRejected{Stale: true} }), "never said so"},
+	"no refusal is said to be stale":      {tells(func(adapter.InputRejected) adapter.Says { return adapter.InputRejected{} }), "never said so"},
 	"what the agent said last is lost":    {late[adapter.Says](), "but its agent has"},
 	"the title it gave last is lost":      {late[adapter.Title](), "but maiD heard"},
 	"the setting it changed last is lost": {late[adapter.ConfigChanged](), "but maiD shows"},
@@ -177,12 +142,26 @@ var breaks = map[string]struct {
 		}
 	}}, "never answered"},
 	"R8, a flood is kept": {broken{output: func(r io.Reader) io.Reader {
-		kept := &flood{more: make(chan struct{}, 1)}
+		out, in := io.Pipe()
+		kept := make(chan []byte, 1<<16)
 		go func() {
-			_, _ = io.Copy(kept, r)
-			kept.end()
+			defer close(kept)
+			for {
+				b := make([]byte, 1<<10)
+				n, err := r.Read(b)
+				if err != nil {
+					return
+				}
+				kept <- b[:n]
+			}
 		}()
-		return kept
+		go func() {
+			defer in.Close()
+			for b := range kept {
+				_, _ = in.Write(b)
+			}
+		}()
+		return out
 	}}, "bytes ahead"},
 	"half a character": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
 		if x, ok := ev.Says.(adapter.ItemAppend); ok {
@@ -192,11 +171,21 @@ var breaks = map[string]struct {
 		}
 		b.emit(ev)
 	}}, "cuts a character"},
-	"text is lost": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if _, ok := ev.Says.(adapter.ItemAppend); !ok || rand.IntN(20) > 0 {
-			b.emit(ev)
+	"text is lost": {tells(func(adapter.ItemAppend) adapter.Says { return nil }), "maiD shows item"},
+	"two pieces of text are swapped": {swaps(func(x adapter.ItemAppend, next adapter.Says) bool {
+		y, ok := next.(adapter.ItemAppend)
+		return ok && x.Item == y.Item
+	}), "maiD shows item"},
+	"an item is something else": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		x.Fields = "something else"
+		return x
+	}), "maiD shows item"},
+	"an item's end is lost": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		if x.Status != model.ItemRunning {
+			return nil
 		}
-	}}, "maiD shows item"},
+		return x
+	}), "though its agent ended it"},
 	"an item is lost": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
 		x, item := ev.Says.(adapter.ItemUpsert)
 		text, append := ev.Says.(adapter.ItemAppend)
@@ -205,95 +194,46 @@ var breaks = map[string]struct {
 		}
 		b.emit(ev)
 	}}, "with items"},
-	"an item is something else": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.ItemUpsert); ok && x.Kind == model.ItemTool {
-			x.Fields = "something else"
-			ev.Says = x
-		}
-		b.emit(ev)
-	}}, "maiD shows item"},
-	"an item is of another kind": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.ItemUpsert); ok && x.Kind == model.ItemTool {
-			x.Kind = model.ItemExt
-			ev.Says = x
-		}
-		b.emit(ev)
-	}}, "maiD shows item"},
-	"a message says something else": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if p, ok := c.Do.(adapter.Prompt); ok {
-			p.Message.Text += "!"
-			c.Do = p
-		}
-		b.Instance.Submit(c)
-	}}, "but maiD sent"},
-	"a session isn't told what it missed": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if p, ok := c.Do.(adapter.Prompt); ok {
-			p.Missed = nil
-			c.Do = p
-		}
-		b.Instance.Submit(c)
-	}}, "but maiD sent"},
-	"an answer is another": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if x, ok := c.Do.(adapter.Respond); ok {
-			x.Answer += "!"
-			c.Do = x
-		}
-		b.Instance.Submit(c)
-	}}, "maiD shows request"},
-	"a Stop never arrives": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if _, ok := c.Do.(adapter.Interrupt); ok {
-			b.late.Go(func() { b.say(c, adapter.Done{}) })
-			return
-		}
-		b.Instance.Submit(c)
-	}}, "still runs in a stopped thread"},
-	"a task's stop never arrives": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if _, ok := c.Do.(adapter.StopTask); ok {
-			b.late.Go(func() { b.say(c, adapter.Done{}) })
-			return
-		}
-		b.Instance.Submit(c)
-	}}, "still runs, though"},
-	"an answer never arrives": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if _, ok := c.Do.(adapter.Respond); ok {
-			b.late.Go(func() { b.say(c, adapter.Done{}) })
-			return
-		}
-		b.Instance.Submit(c)
-	}}, "maiD shows request"},
-	"a question is of another kind": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.RequestOpened); ok {
-			x.Kind = 1 - x.Kind
-			ev.Says = x
-		}
-		b.emit(ev)
-	}}, "maiD shows request"},
-	"a fork has all": {broken{submit: func(b *brokenInstance, c adapter.Command) {
-		if x, ok := c.Do.(adapter.Open); ok {
-			x.Through = ""
-			c.Do = x
-		}
-		b.Instance.Submit(c)
-	}}, "is forked with"},
-	"a turn that failed didn't": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.TurnEnded); ok {
-			x.Failed = false
-			ev.Says = x
-		}
-		b.emit(ev)
-	}}, "failed: true, but"},
-	"a title is lost": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if _, ok := ev.Says.(adapter.Title); !ok {
-			b.emit(ev)
-		}
-	}}, "but maiD heard"},
-	"a setting it doesn't have": {broken{emit: func(b *brokenInstance, ev adapter.Event) {
-		if x, ok := ev.Says.(adapter.ConfigChanged); ok {
-			x.Settings = []model.Setting{{ID: "model", Value: x.Settings[0].Value + "?"}}
-			ev.Says = x
-		}
-		b.emit(ev)
-	}}, "but maiD shows"},
+	"an item is of another kind": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		x.Kind = model.ItemExt
+		return x
+	}), "maiD shows item"},
+	"an item that failed is done": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		x.Status = min(x.Status, model.ItemDone)
+		return x
+	}), "maiD shows item"},
+	"a message says something else": {sends(func(x adapter.Prompt) adapter.Do {
+		x.Message.Text += "!"
+		return x
+	}), "but maiD sent"},
+	"a session isn't told what it missed": {sends(func(x adapter.Prompt) adapter.Do {
+		x.Missed = nil
+		return x
+	}), "but maiD sent"},
+	"an answer is another": {sends(func(x adapter.Respond) adapter.Do {
+		x.Answer += "!"
+		return x
+	}), "maiD shows request"},
+	"a Stop never arrives":        {keeps[adapter.Interrupt](), "still runs in a stopped thread"},
+	"a task's stop never arrives": {keeps[adapter.StopTask](), "still runs, though"},
+	"an answer never arrives":     {keeps[adapter.Respond](), "maiD shows request"},
+	"a question is of another kind": {tells(func(x adapter.RequestOpened) adapter.Says {
+		x.Kind = 1 - x.Kind
+		return x
+	}), "maiD shows request"},
+	"a fork has all": {sends(func(x adapter.Open) adapter.Do {
+		x.Through = ""
+		return x
+	}), "is forked with"},
+	"a turn that failed didn't": {tells(func(x adapter.TurnEnded) adapter.Says {
+		x.Failed = false
+		return x
+	}), "failed: true, but"},
+	"a title is lost": {tells(func(adapter.Title) adapter.Says { return nil }), "but maiD heard"},
+	"a setting it doesn't have": {tells(func(x adapter.ConfigChanged) adapter.Says {
+		x.Settings = []model.Setting{{ID: "model", Value: x.Settings[0].Value + "?"}}
+		return x
+	}), "but maiD shows"},
 }
 
 func trips() {
@@ -550,6 +490,60 @@ func (b *brokenInstance) isOver() bool {
 	return b.over
 }
 
+// tells has an adapter say change of each T, or nothing if that is nil.
+func tells[T adapter.Says](change func(T) adapter.Says) broken {
+	return broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		if x, ok := ev.Says.(T); ok {
+			ev.Says = change(x)
+		}
+		if ev.Says != nil {
+			b.emit(ev)
+		}
+	}}
+}
+
+// swaps has an adapter say a T only after what comes next, where that is so by with.
+func swaps[T adapter.Says](with func(x T, next adapter.Says) bool) broken {
+	return broken{emit: func(b *brokenInstance, ev adapter.Event) {
+		held := b.held
+		b.held = nil
+		if held == nil {
+			if _, ok := ev.Says.(T); ok {
+				b.held = &ev
+				return
+			}
+			b.emit(ev)
+			return
+		}
+		if with(held.Says.(T), ev.Says) {
+			ev, *held = *held, ev
+		}
+		b.emit(*held)
+		b.emit(ev)
+	}}
+}
+
+// sends has an adapter do change of each T.
+func sends[T adapter.Do](change func(T) adapter.Do) broken {
+	return broken{submit: func(b *brokenInstance, c adapter.Command) {
+		if x, ok := c.Do.(T); ok {
+			c.Do = change(x)
+		}
+		b.Instance.Submit(c)
+	}}
+}
+
+// keeps has an adapter say that each T is done, though its agent never hears of it.
+func keeps[T adapter.Do]() broken {
+	return broken{submit: func(b *brokenInstance, c adapter.Command) {
+		if _, ok := c.Do.(T); ok {
+			b.late.Go(func() { b.say(c, adapter.Done{}) })
+			return
+		}
+		b.Instance.Submit(c)
+	}}
+}
+
 // late has an adapter that drops each T if its process has ended by the time it gets to it.
 func late[T adapter.Says]() broken {
 	return broken{output: func(r io.Reader) io.Reader {
@@ -567,49 +561,4 @@ func late[T adapter.Says]() broken {
 		}
 		b.emit(ev)
 	}}
-}
-
-// flood keeps all that is written to it until it is read.
-type flood struct {
-	mu    sync.Mutex
-	kept  bytes.Buffer
-	ended bool
-	more  chan struct{}
-}
-
-func (f *flood) Write(b []byte) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.wake()
-	return f.kept.Write(b)
-}
-
-func (f *flood) end() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.ended = true
-	f.wake()
-}
-
-func (f *flood) wake() {
-	select {
-	case f.more <- struct{}{}:
-	default:
-	}
-}
-
-func (f *flood) Read(b []byte) (int, error) {
-	for {
-		f.mu.Lock()
-		n, _ := f.kept.Read(b)
-		ended := f.ended
-		f.mu.Unlock()
-		if n > 0 {
-			return n, nil
-		}
-		if ended {
-			return 0, io.EOF
-		}
-		<-f.more
-	}
 }

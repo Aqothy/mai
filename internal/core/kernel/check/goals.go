@@ -2,6 +2,7 @@ package check
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
@@ -79,8 +80,8 @@ func sessionGoals(c *Config, n *Node, p model.ParticipantID) error {
 		return fmt.Errorf("p%d: maiD says session %d, turn %d, %d tasks; its provider says open %v, turn %d, tasks %v",
 			p, pt.Session, pt.Running, pt.Tasks, w.Open, w.Turn, w.Tasks)
 	}
-	for i, it := range s.Items {
-		if it.Part == p && it.Status == model.ItemRunning && !w.runs(i) {
+	for _, i := range slices.Sorted(maps.Keys(s.Items)) { // so that a run is judged the same each time
+		if it := s.Items[i]; it.Part == p && it.Status == model.ItemRunning && !w.runs(i) {
 			return fmt.Errorf("p%d's item %d runs, though its agent ended it", p, i)
 		}
 	}

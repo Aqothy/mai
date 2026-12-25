@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -437,7 +436,7 @@ func (p *process) acts() (acts []func()) {
 			continue
 		}
 		whim(func() {
-			it := adapter.ItemUpsert{Item: p.name(s, "item"), Turn: s.turn, Kind: model.ItemKind(p.r.IntN(int(model.ItemExt) + 1)), Fields: "began"}
+			it := adapter.ItemUpsert{Item: p.name(s, "item"), Turn: s.turn, Kind: model.ItemKind(p.r.IntN(int(model.ItemExt) + 1)), Fields: p.name(s, "began")}
 			s.items = append(s.items, item{it, it.Kind == model.ItemTask && p.oneIn(2)})
 			t := &s.Turns[len(s.Turns)-1]
 			t.Items = append(t.Items, adaptertest.Item{ItemUpsert: it})
@@ -489,7 +488,7 @@ func (p *process) write(s *session, item string) {
 	}
 	kept := s.kept(item)
 	for ; n > 0 && !p.over(); n-- {
-		text := strings.Repeat("é", 1+p.r.IntN(3))
+		text := fmt.Sprint("é", p.r.IntN(1000)) // differing, so that their order shows
 		kept.Text += text
 		p.say(s, 0, adapter.ItemAppend{Item: item, Text: text})
 	}
@@ -498,7 +497,7 @@ func (p *process) write(s *session, item string) {
 func (p *process) endItem(s *session, i int) {
 	it := s.items[i].ItemUpsert
 	s.items = slices.Delete(s.items, i, i+1)
-	it.Status, it.Fields = model.ItemDone+model.ItemStatus(p.r.IntN(2)), "ended"
+	it.Status, it.Fields = model.ItemDone+model.ItemStatus(p.r.IntN(2)), p.name(s, "ended")
 	s.kept(it.Item).ItemUpsert = it
 	p.say(s, 0, it)
 }
