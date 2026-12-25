@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Aqothy/maiD/api/wire"
-	"github.com/Aqothy/maiD/internal/adapters/procgroup"
 	"github.com/Aqothy/maiD/internal/orchestration"
 	"github.com/Aqothy/maiD/internal/provider"
 	"github.com/coder/websocket"
@@ -145,7 +144,7 @@ func TestEngineFailureClosesServerAndSurfacesFromRunWebSocket(t *testing.T) {
 // a suspended phone: the daemon's writes to it block, and only the pings
 // would have given up on it.
 func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
-	t.Parallel()
+	// Not parallel: a probe that waits for a core closes the connection it probes.
 	s := newTestServer(t)
 	s.pingInterval = time.Hour
 	attachment, err := s.engine.StoreAttachment(strings.Repeat("a", 4<<20))
@@ -189,7 +188,7 @@ func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
 
 // Closing the daemon stops a lingering agent within its grace periods.
 func TestCloseStopsLingeringAgent(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it times Close.
 	dir := t.TempDir()
 	s := newTestServer(t)
 	// An agent that ignores stdin closing and SIGTERM takes both of its
@@ -208,8 +207,8 @@ func TestCloseStopsLingeringAgent(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("Close did not return")
 	}
-	if elapsed := time.Since(started); elapsed < 2*procgroup.StopGrace || elapsed > 2*procgroup.StopGrace+time.Second {
-		t.Fatalf("Close took %v, want the agent's two %v graces", elapsed, procgroup.StopGrace)
+	if elapsed := time.Since(started); elapsed < 2*time.Second || elapsed > 3*time.Second {
+		t.Fatalf("Close took %v, want the agent's two 1 s graces (2 s)", elapsed)
 	}
 	if syscall.Kill(agent, 0) == nil {
 		t.Fatalf("the agent (pid %d) outlived Close", agent)

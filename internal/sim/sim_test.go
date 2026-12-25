@@ -7,7 +7,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,23 +20,19 @@ import (
 
 // Whatever people ask and agents do, all at once: every command gets one reply, every agent hears what
 // was sent, and once nothing moves, nothing is left undone. Also if the kernel has bugs: some steps fail.
-func TestLoop(t *testing.T) {
+func TestLoop(all *testing.T) {
 	runs := 400
 	if testing.Short() {
 		runs = 40
 	}
-	var failed atomic.Bool
 	for range runs {
 		seed := rand.Uint64()
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+		all.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
-			if failed.Load() {
-				return
+			if all.Failed() {
+				return // one seed is enough to replay
 			}
 			synctest.Test(t, func(t *testing.T) { chat(t, seed) })
-			if t.Failed() {
-				failed.Store(true)
-			}
 		})
 	}
 }

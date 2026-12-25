@@ -457,7 +457,7 @@ func TestForkOfAnAgentThatCantForkSendsThePreviewedSummary(t *testing.T) {
 // A client that stops reading is closed once its queue overflows, without
 // holding up a client that keeps up; it recovers from one snapshot.
 func TestSlowClientIsClosedAndRecoversFromASnapshot(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its observer has to keep up with a flood.
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	url := newWSTestServer(t, s)
@@ -552,7 +552,7 @@ func TestSlowClientIsClosedAndRecoversFromASnapshot(t *testing.T) {
 func TestClientThatStopsAnsweringPingsIsDropped(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	s.pingInterval = 50 * time.Millisecond
+	s.pingInterval = time.Second // also how long a live client may wait for a core
 	url := newWSTestServer(t, s)
 	connected := func() int {
 		s.rpcMu.Lock()
