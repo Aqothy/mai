@@ -1,9 +1,11 @@
-// Package sim has agents that are made up: they do whatever the adapter contract allows, at random
-// from a seed, slowly and in any order.
+// Package sim has an agent that is made up, with its adapter: it does whatever the adapter contract allows, at
+// random from a seed, slowly and in any order.
 package sim
 
 import (
+	"encoding/gob"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -12,83 +14,98 @@ import (
 	"time"
 
 	"github.com/Aqothy/maiD/internal/adapter"
-	"github.com/Aqothy/maiD/internal/core/effects"
+	"github.com/Aqothy/maiD/internal/adapter/adaptertest"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
-// Agents starts made-up agent processes. Each ends by itself what it began, unless it hangs.
-type Agents struct {
+// Agent is the program, and what it keeps on disk. Each of its processes ends by itself what it began, but for
+// endless turns, unless it hangs.
+type Agent struct {
 	Caps  model.Caps
-	Dies  bool // some don't start, or die at any moment
+	Dies  bool // some processes don't start, or die at any moment
 	Hangs bool // some answer nothing from some moment on
-	// Heard, if set, is told of every command as its process gets it.
-	Heard func(adapter.Command)
 
 	mu       sync.Mutex
 	r        *rand.Rand
-	procs    map[int]*process   // the last of each slot
-	sessions map[string]*record // what the provider keeps on disk
+	sessions map[string]*record
 }
 
-func New(seed uint64) *Agents {
-	return &Agents{r: rand.New(rand.NewPCG(seed, 0)), procs: map[int]*process{}, sessions: map[string]*record{}}
+func New(seed uint64) *Agent {
+	return &Agent{r: rand.New(rand.NewPCG(seed, 0)), sessions: map[string]*record{}}
 }
 
-// record is a session as its provider keeps it, whatever process runs it.
+// record is a session as its agent keeps it, whatever process runs it.
 type record struct {
+	adaptertest.Session
 	name  string
-	named int // how many of its turns and items have a name
+	named int // how many things in it have a name
 	read  map[model.DeliveryID]bool
+	gone  bool // the provider has it no more
+}
+
+// Sessions is what the agent has, by name.
+func (a *Agent) Sessions() map[string]adaptertest.Session {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	all := map[string]adaptertest.Session{}
+	for name, s := range a.sessions {
+		all[name] = s.Session
+	}
+	return all
 }
 
 // session is a record that a process has open.
 type session struct {
 	*record
 	id          model.ParticipantID
-	settings    map[string]string
 	turn        string // the one that runs
+	endless     bool   // it ends only by an interrupt, and reads nothing
 	interrupted bool   // it is about to end
 	unread      []adapter.Command
 	items       []item // those that run
 	asks        []ask
 }
 
-// settings are what every session has, by ID.
-var settings = []string{"effort", "model"}
-
 // has is what the session has for the settings named, which are sorted.
 func (s *session) has(ids []string) (out []model.Setting) {
-	for _, id := range ids {
-		if v, ok := s.settings[id]; ok {
-			out = append(out, model.Setting{ID: id, Value: v})
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(s.Settings), func(x model.Setting) bool { return !slices.Contains(ids, x.ID) })
 }
 
 func (s *session) set(settings []model.Setting) {
+	s.Settings = slices.Clone(s.Settings)
 	for _, x := range settings {
-		s.settings[x.ID] = x.Value
+		s.Settings[slices.IndexFunc(s.Settings, func(has model.Setting) bool { return has.ID == x.ID })] = x
 	}
 }
 
 type item struct {
-	name, turn string
-	kind       model.ItemKind
+	adapter.ItemUpsert
+	serves bool // it ends only by a StopTask, as a dev server does
 }
 
-type ask struct{ name, turn string }
+type ask struct {
+	name, turn string
+	at         int  // in Session.Requests
+	waits      bool // for an answer, or its turn's end
+}
 
-// process is an agent process and its adapter. Its goroutine has all but what mu guards.
+// closes takes the i-th request from those that are open.
+func (s *session) closes(i int) ask {
+	q := s.asks[i]
+	s.asks = slices.Delete(s.asks, i, i+1)
+	s.Requests[q.at].Open = false
+	return q
+}
+
+// process is one agent process. Its goroutine has all but what mu guards.
 type process struct {
-	a        *Agents
-	out      *effects.Process
+	a        *Agent
+	out      *gob.Encoder
 	in       model.Instance
 	r        *rand.Rand
 	sessions map[model.ParticipantID]*session
 	asked    int // requests are counted from 0 in each process, as Codex does
 	whims    int // how many more things it does that nobody asked for
-	gone     chan struct{}
 
 	mu    sync.Mutex
 	more  sync.Cond
@@ -96,72 +113,30 @@ type process struct {
 	ended bool
 }
 
-func (a *Agents) Start(in model.Instance, out *effects.Process) {
+// run is a process's life: it reads commands from in and writes events to out. It ends with in, or by itself.
+func (a *Agent) run(as model.Instance, in io.Reader, out io.Writer) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	p := &process{a: a, out: out, in: in, r: rand.New(rand.NewPCG(a.r.Uint64(), 0)), sessions: map[model.ParticipantID]*session{},
-		whims: a.r.IntN(30), gone: make(chan struct{})}
-	p.more.L = &p.mu
-	a.procs[out.Slot] = p
-	go p.run()
-}
-
-func (a *Agents) Kill(slot int, gen model.Gen) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if p := a.procs[slot]; p.out.Gen == gen {
-		p.end()
-	}
-}
-
-func (a *Agents) Stop(slot int, gen model.Gen) { a.Kill(slot, gen) }
-
-// Close ends every process and waits until they are gone.
-func (a *Agents) Close() {
-	a.mu.Lock()
-	procs := slices.Collect(maps.Values(a.procs))
+	p := &process{a: a, out: gob.NewEncoder(out), in: as, r: rand.New(rand.NewPCG(a.r.Uint64(), 0)), sessions: map[model.ParticipantID]*session{},
+		whims: a.r.IntN(30)}
 	a.mu.Unlock()
-	for _, p := range procs {
-		p.Close()
-	}
-}
-
-func (p *process) Submit(c adapter.Command) {
-	if p.a.Heard != nil {
-		p.a.Heard(c)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.todo = append(p.todo, c)
-	p.more.Signal()
-}
-
-func (p *process) Close() {
-	p.end()
-	<-p.gone
-}
-
-func (p *process) end() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.ended = true
-	p.more.Signal()
-}
-
-func (p *process) over() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ended
-}
-
-func (p *process) run() {
-	defer p.out.Exited()
-	defer close(p.gone)
+	p.more.L = &p.mu
+	go func() {
+		defer p.end()
+		for in := gob.NewDecoder(in); ; {
+			var c adapter.Command
+			if in.Decode(&c) != nil {
+				return
+			}
+			p.mu.Lock()
+			p.todo = append(p.todo, c)
+			p.more.Signal()
+			p.mu.Unlock()
+		}
+	}()
 	p.dawdle()
-	if p.over() || p.a.Dies && p.oneIn(10) {
+	if p.a.Dies && p.oneIn(10) || p.out.Encode(a.Caps) != nil {
 		return
 	}
-	p.out.Started(p, p.a.Caps)
 	for p.wait() {
 		switch {
 		case p.a.Dies && p.oneIn(200):
@@ -177,6 +152,19 @@ func (p *process) run() {
 			p.dawdle()
 		}
 	}
+}
+
+func (p *process) end() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended = true
+	p.more.Signal()
+}
+
+func (p *process) over() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ended
 }
 
 // wait waits until there is something to do, or the process ends.
@@ -234,26 +222,24 @@ func (p *process) act() {
 	}
 	s := p.sessions[c.Session]
 	if s == nil {
-		switch c.Do.(type) {
-		case adapter.Interrupt, adapter.Respond, adapter.StopTask:
-			s = &session{id: c.Session} // sent before maiD heard that the session closed
-		default:
-			panic(fmt.Sprintf("p%d has no session for %#v", c.Session, c.Do))
+		if _, ok := c.Do.(adapter.Prompt); ok {
+			p.say(&session{id: c.Session}, c.ID, adapter.InputRejected{})
+		} else {
+			p.say(&session{id: c.Session}, c.ID, adapter.Failed{})
 		}
+		return
 	}
 	p.do(s, c)
 }
 
 func (p *process) say(s *session, id model.EffectID, x adapter.Says) {
-	p.out.Emit(adapter.Event{Session: s.id, Command: id, Says: x})
+	if p.out.Encode(adapter.Event{Session: s.id, Command: id, Says: x}) != nil {
+		p.end()
+	}
 }
 
 func (p *process) open(c adapter.Command, do adapter.Open) {
-	s := &session{id: c.Session, settings: map[string]string{}}
-	for _, id := range settings {
-		s.settings[id] = "default"
-	}
-	s.set(do.Settings)
+	s := &session{id: c.Session}
 	if p.oneIn(10) {
 		p.say(s, c.ID, adapter.Failed{})
 		return
@@ -261,14 +247,31 @@ func (p *process) open(c adapter.Command, do adapter.Open) {
 	a := p.a
 	a.mu.Lock()
 	from := a.sessions[do.Session]
-	anew := do.How == adapter.OpenNew || do.How == adapter.OpenResume && (from == nil || !a.Caps.Resumable || p.oneIn(10))
+	if do.How == adapter.OpenFork && (from == nil || from.gone) {
+		a.mu.Unlock()
+		p.say(s, c.ID, adapter.Failed{})
+		return
+	}
+	anew := do.How == adapter.OpenNew || do.How == adapter.OpenResume && (from == nil || from.gone || !a.Caps.Resumable || p.oneIn(10))
+	if anew && from != nil {
+		from.gone = true
+	}
 	if s.record = from; anew || do.How == adapter.OpenFork || from == nil {
 		s.record = &record{name: fmt.Sprint("session-", len(a.sessions)), read: map[model.DeliveryID]bool{}}
+		for _, id := range adaptertest.Settings {
+			s.Settings = append(s.Settings, model.Setting{ID: id, Value: "default"})
+		}
 		if do.How == adapter.OpenImport {
 			s.name = do.Session
 		}
 		if do.How == adapter.OpenFork {
-			s.named, s.read = from.named, maps.Clone(from.read)
+			s.named, s.read, s.Title = from.named, maps.Clone(from.read), from.Title
+			s.Copied = slices.Clone(from.Copied)
+			for _, t := range from.Turns {
+				if s.Copied = append(s.Copied, t.Name); t.Name == do.Through {
+					break
+				}
+			}
 		}
 		a.sessions[s.name] = s.record
 	}
@@ -285,8 +288,15 @@ func (p *process) open(c adapter.Command, do adapter.Open) {
 		}
 	}
 	a.mu.Unlock()
+	s.set(do.Settings)
+	for i := range s.Requests {
+		s.Requests[i].Open = false // it was the last process that waited
+	}
 	p.sessions[s.id] = s
-	p.say(s, c.ID, adapter.SessionOpened{Session: s.name, New: anew, Has: has, Settings: s.has(settings)})
+	p.say(s, c.ID, adapter.SessionOpened{Session: s.name, New: anew, Has: has, Settings: s.Settings})
+	if s.Title != "" {
+		p.say(s, 0, adapter.Title{Text: s.Title})
+	}
 }
 
 // closes ends the session, which release id asked for.
@@ -325,14 +335,14 @@ func (p *process) do(s *session, c adapter.Command) {
 			done()
 		}
 	case adapter.Release:
-		task := func(i item) bool { return i.kind == model.ItemTask }
+		task := func(i item) bool { return i.Kind == model.ItemTask }
 		if s.turn != "" || do.Why != model.WhyPerson && slices.ContainsFunc(s.items, task) {
 			failed()
 			return
 		}
 		p.closes(s, c.ID)
 	case adapter.StopTask:
-		i := slices.IndexFunc(s.items, func(i item) bool { return i.name == do.Item })
+		i := slices.IndexFunc(s.items, func(i item) bool { return i.Item == do.Item })
 		after := p.oneIn(2)
 		if after {
 			done()
@@ -349,7 +359,7 @@ func (p *process) do(s *session, c adapter.Command) {
 			failed()
 			return
 		}
-		s.asks = slices.Delete(s.asks, i, i+1)
+		s.Requests[s.closes(i).at].Answer = do.Answer
 		done()
 	case adapter.Configure:
 		var ids []string
@@ -367,6 +377,7 @@ func (p *process) do(s *session, c adapter.Command) {
 			failed()
 			return
 		}
+		s.Title = do.Title
 		done()
 	}
 }
@@ -385,42 +396,52 @@ func (p *process) acts() (acts []func()) {
 			}
 		}
 		for i, it := range s.items {
-			acts = append(acts, func() { p.endItem(s, i) })
-			whim(func() { p.write(s, it.name) })
+			if !it.serves {
+				acts = append(acts, func() { p.endItem(s, i) })
+			}
+			whim(func() { p.write(s, it.Item) })
 		}
 		for i, q := range s.asks {
-			acts = append(acts, func() {
-				s.asks = slices.Delete(s.asks, i, i+1)
-				p.say(s, 0, adapter.RequestClosed{Request: q.name})
-			})
+			if !q.waits {
+				acts = append(acts, func() { p.say(s, 0, adapter.RequestClosed{Request: s.closes(i).name}) })
+			}
 		}
-		whim(func() { p.say(s, 0, adapter.Title{Text: fmt.Sprint("title-", p.whims)}) })
 		whim(func() {
-			changed := []model.Setting{{ID: "model", Value: fmt.Sprint(p.whims)}}
+			s.Title = p.name(s, "title")
+			p.say(s, 0, adapter.Title{Text: s.Title})
+		})
+		whim(func() {
+			changed := []model.Setting{{ID: "model", Value: s.name + p.name(s, "-choice")}}
 			s.set(changed)
 			p.say(s, 0, adapter.ConfigChanged{Settings: changed})
 		})
 		whim(func() {
-			s.asks = append(s.asks, ask{fmt.Sprint(p.asked), s.turn})
-			p.say(s, 0, adapter.RequestOpened{Request: fmt.Sprint(p.asked), Turn: s.turn, Kind: model.ReqKind(p.r.IntN(2))})
+			q, kind := ask{fmt.Sprint(p.asked), s.turn, len(s.Requests), p.oneIn(2)}, model.ReqKind(p.r.IntN(2))
 			p.asked++
+			s.asks = append(s.asks, q)
+			s.Requests = append(s.Requests, adaptertest.Request{Kind: kind, Open: true})
+			p.say(s, 0, adapter.RequestOpened{Request: q.name, Turn: q.turn, Kind: kind})
 		})
 		if s.turn == "" {
 			whim(func() {
-				s.turn = p.name(s, "turn")
+				p.start(s)
 				p.say(s, 0, adapter.TurnStarted{Turn: s.turn})
 			})
 			continue
 		}
 		whim(func() {
-			it := item{p.name(s, "item"), s.turn, model.ItemKind(p.r.IntN(int(model.ItemExt) + 1))}
-			s.items = append(s.items, it)
-			p.say(s, 0, adapter.ItemUpsert{Item: it.name, Turn: it.turn, Kind: it.kind, Fields: "fields"})
+			it := adapter.ItemUpsert{Item: p.name(s, "item"), Turn: s.turn, Kind: model.ItemKind(p.r.IntN(int(model.ItemExt) + 1)), Fields: "began"}
+			s.items = append(s.items, item{it, it.Kind == model.ItemTask && p.oneIn(2)})
+			t := &s.Turns[len(s.Turns)-1]
+			t.Items = append(t.Items, adaptertest.Item{ItemUpsert: it})
+			p.say(s, 0, it)
 		})
-		if len(s.unread) > 0 && !s.interrupted {
+		if len(s.unread) > 0 && !s.interrupted && !s.endless {
 			acts = append(acts, func() { p.readNext(s) })
 		}
-		acts = append(acts, func() { p.endTurn(s, s.interrupted, p.oneIn(6)) })
+		if !s.endless || s.interrupted {
+			acts = append(acts, func() { p.endTurn(s, s.interrupted, p.oneIn(6)) })
+		}
 	}
 	return acts
 }
@@ -433,38 +454,64 @@ func (p *process) name(s *session, of string) string {
 	return fmt.Sprint(of, "-", s.named)
 }
 
+// start starts a turn.
+func (p *process) start(s *session) {
+	s.turn, s.endless = p.name(s, "turn"), p.oneIn(10)
+	p.a.mu.Lock()
+	defer p.a.mu.Unlock() // another process may fork it now
+	s.Turns = append(s.Turns, adaptertest.Turn{Name: s.turn})
+}
+
+// kept is what the session's record has of an item.
+func (s *session) kept(item string) *adaptertest.Item {
+	for t := range s.Turns {
+		for i := range s.Turns[t].Items {
+			if it := &s.Turns[t].Items[i]; it.Item == item {
+				return it
+			}
+		}
+	}
+	panic("no item " + item)
+}
+
 // write streams some text, and sometimes floods.
 func (p *process) write(s *session, item string) {
 	n := 1 + p.r.IntN(5)
-	if p.oneIn(4) {
+	if p.oneIn(15) {
 		n = 1000 + p.r.IntN(2000)
 	}
+	kept := s.kept(item)
 	for ; n > 0 && !p.over(); n-- {
-		p.say(s, 0, adapter.ItemAppend{Item: item, Text: strings.Repeat("é", 1+p.r.IntN(3))})
+		text := strings.Repeat("é", 1+p.r.IntN(3))
+		kept.Text += text
+		p.say(s, 0, adapter.ItemAppend{Item: item, Text: text})
 	}
 }
 
 func (p *process) endItem(s *session, i int) {
-	it := s.items[i]
+	it := s.items[i].ItemUpsert
 	s.items = slices.Delete(s.items, i, i+1)
-	p.say(s, 0, adapter.ItemUpsert{Item: it.name, Turn: it.turn, Kind: it.kind,
-		Status: model.ItemDone + model.ItemStatus(p.r.IntN(2)), Fields: "fields"})
+	it.Status, it.Fields = model.ItemDone+model.ItemStatus(p.r.IntN(2)), "ended"
+	s.kept(it.Item).ItemUpsert = it
+	p.say(s, 0, it)
 }
 
 // read has the agent read a message, in the turn that runs or a new one.
 func (p *process) read(s *session, c adapter.Command) {
-	d := c.Do.(adapter.Prompt).Delivery
+	do := c.Do.(adapter.Prompt)
+	if s.turn == "" {
+		p.start(s)
+	}
+	t := &s.Turns[len(s.Turns)-1]
+	t.Read = append(t.Read, do)
 	p.a.mu.Lock()
-	s.read[d] = true
+	s.read[do.Delivery] = true
 	p.a.mu.Unlock()
 	if p.a.Dies && p.oneIn(20) {
 		p.end() // and maiD never learns that it was read
 		return
 	}
-	if s.turn == "" {
-		s.turn = p.name(s, "turn")
-	}
-	p.say(s, c.ID, adapter.InputAccepted{Delivery: d, Turn: s.turn})
+	p.say(s, c.ID, adapter.InputAccepted{Delivery: do.Delivery, Turn: s.turn})
 }
 
 func (p *process) readNext(s *session) {
@@ -474,13 +521,12 @@ func (p *process) readNext(s *session) {
 }
 
 func (p *process) endTurn(s *session, interrupted, failed bool) {
-	s.asks = slices.DeleteFunc(s.asks, func(q ask) bool {
-		if q.turn != s.turn {
-			return false
+	for i := len(s.asks) - 1; i >= 0; i-- {
+		if s.asks[i].turn == s.turn {
+			p.say(s, 0, adapter.RequestClosed{Request: s.closes(i).name})
 		}
-		p.say(s, 0, adapter.RequestClosed{Request: q.name})
-		return true
-	})
+	}
+	s.Turns[len(s.Turns)-1].Failed = failed
 	p.say(s, 0, adapter.TurnEnded{Turn: s.turn, Failed: failed})
 	s.turn, s.interrupted = "", false
 	if len(s.unread) > 0 && !interrupted && p.oneIn(2) {

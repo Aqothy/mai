@@ -90,14 +90,15 @@ test-rest: fff
 	@set -o pipefail; nice go test ./... -skip '^TestScopes$$' | $(call slow,30)
 
 race: fff
-	nice go test -race ./internal/core/effects ./internal/sim
+	nice go test -race ./internal/core/effects
+	nice go test -race -short ./internal/adapter/adaptertest -run '^TestMadeUp$$'
 
 verify-long: verify
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check. The tests of what it uses notice none.
-$(CHECKED)/mutate: $(shell find internal/core/kernel -type f) $(shell find internal/core/model internal/core/effects internal/adapter -name '*.go' ! -name '*_test.go')
+$(CHECKED)/mutate: $(shell find internal/core/kernel -type f) $(shell find internal/core/model internal/core/effects internal/adapter -name '*.go' ! -name '*_test.go' ! -path '*/adaptertest/*')
 	@mkdir -p $(@D)
 	nice go run ./internal/core/kernel/mutate
 	@touch $@
