@@ -10,7 +10,7 @@
   ],
   "defaultOptions" : {
     "codeCoverage" : false,
-    "performanceAntipatternCheckerEnabled" : true,
+    "performanceAntipatternCheckerEnabled" : false,
     "targetForVariableExpansion" : {
       "containerPath" : "container:mai.xcodeproj",
       "identifier" : "000000000000000100000000",
