@@ -24,6 +24,7 @@ import (
 )
 
 func TestProviderStartAndList(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	if err := s.providerService.RegisterInstance(acpInstanceSpec("codex", "codex", fakeACPAgentCommand())); err != nil {
@@ -53,6 +54,7 @@ func TestProviderStartAndList(t *testing.T) {
 // A client names an instance the daemon defines and can't define one: a
 // spec sent along is not read, so nothing runs and nothing is listed.
 func TestProviderStartRunsOnlyWhatTheDaemonDefines(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	pidPath := filepath.Join(t.TempDir(), "agent.pid")
@@ -76,6 +78,7 @@ func TestProviderStartRunsOnlyWhatTheDaemonDefines(t *testing.T) {
 }
 
 func TestProviderAuthenticateAndLogout(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	started, err := startInstance(s, acpInstanceSpec("codex", "codex", fakeACPAgentCommand()))
@@ -104,6 +107,7 @@ func TestProviderAuthenticateAndLogout(t *testing.T) {
 // (an ACP request-scoped elicitation). It goes to the client whose sign-in
 // runs, and the answer reaches the agent before authenticate returns.
 func TestProviderSignInQuestionReachesSigningInClient(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	startFakeACPAgent(t, s, "codex", "-ask-to-sign-in")
@@ -137,6 +141,7 @@ func TestProviderSignInQuestionReachesSigningInClient(t *testing.T) {
 // A message sent while a provider restarts waits for it: a turn started then
 // would be cut off.
 func TestAMessageSentDuringAProviderRestartWaitsForIt(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	startFakeACPAgent(t, s, "agent")
@@ -159,6 +164,7 @@ func TestAMessageSentDuringAProviderRestartWaitsForIt(t *testing.T) {
 }
 
 func TestProviderSessionManagement(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -188,6 +194,7 @@ func TestProviderSessionManagement(t *testing.T) {
 // Deleting the session a chat has open deletes the chat with it, so nothing
 // is left on a session that is gone.
 func TestDeletingASessionDeletesTheChatOnIt(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent", "-delete")
 	client := newRecordingClient(t, s)
@@ -213,6 +220,7 @@ func TestDeletingASessionDeletesTheChatOnIt(t *testing.T) {
 // call to it after a restart starts it and asks, as for a session no chat is
 // on.
 func TestDeletingAChatsSessionBeforeItsAgentRanSinceTheRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestServerAt(t, dir)
 	startFakeACPAgent(t, s, "agent", "-delete")
@@ -236,6 +244,7 @@ func TestDeletingAChatsSessionBeforeItsAgentRanSinceTheRestart(t *testing.T) {
 }
 
 func TestDeletingASessionNoChatIsOn(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent", "-delete")
 	client := newRecordingClient(t, s)
@@ -255,6 +264,7 @@ func TestDeletingASessionNoChatIsOn(t *testing.T) {
 // An ACP agent's exit closes its sessions before the process is said gone,
 // so each ends with its own reason.
 func TestACPAgentExitIsReportedAfterItsSessionsClose(t *testing.T) {
+	t.Parallel()
 	events := providertest.NewRecorder()
 	spec := acpInstanceSpec("agent", "Agent", fakeACPAgentCommand())
 	instance, err := drivers[spec.Driver].Open(context.Background(), spec, provider.Host{Emit: events.Emit, Exited: events.Exited})
@@ -284,6 +294,7 @@ func TestACPAgentExitIsReportedAfterItsSessionsClose(t *testing.T) {
 }
 
 func TestRPCErrorPreservesAgentRequestError(t *testing.T) {
+	t.Parallel()
 	err := rpcError(&provider.RequestError{Code: -32000, Message: "Authentication required", Data: json.RawMessage(`{"method":"login"}`)})
 	var wireErr *jsonrpc2.WireError
 	if !errors.As(err, &wireErr) || wireErr.Code != -32000 || wireErr.Message != "Authentication required" || string(wireErr.Data) != `{"method":"login"}` {
@@ -407,6 +418,7 @@ func startTestInstances(t *testing.T, s *Server, set *testInstances) {
 // same, is replaced (without waiting on the old one's close) when it moves,
 // routes the agent's own changes to the client, and closes with the client.
 func TestProviderOptionsSessionsStayWarmAndReplaceByCwd(t *testing.T) {
+	t.Parallel()
 	set := newTestInstances("a", "b")
 	s := newTestServerWith(t, t.TempDir(), set.driver())
 	startTestInstances(t, s, set)
@@ -502,6 +514,7 @@ func TestProviderOptionsSessionsStayWarmAndReplaceByCwd(t *testing.T) {
 // provider.completeCommand asks the chat's agent, in the chat's workspace,
 // and always answers an array.
 func TestCompleteCommandAsksTheChatsAgent(t *testing.T) {
+	t.Parallel()
 	set := newTestInstances("agent")
 	s := newTestServerWith(t, t.TempDir(), set.driver())
 	startTestInstances(t, s, set)

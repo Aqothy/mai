@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,14 +26,19 @@ func TestLoop(t *testing.T) {
 	if testing.Short() {
 		runs = 40
 	}
+	var failed atomic.Bool
 	for range runs {
 		seed := rand.Uint64()
-		ok := t.Run(fmt.Sprint(seed), func(t *testing.T) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			if failed.Load() {
+				return
+			}
 			synctest.Test(t, func(t *testing.T) { chat(t, seed) })
+			if t.Failed() {
+				failed.Store(true)
+			}
 		})
-		if !ok {
-			return
-		}
 	}
 }
 

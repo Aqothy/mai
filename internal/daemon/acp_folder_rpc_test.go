@@ -52,6 +52,7 @@ func stopIdleNow(t *testing.T, s *Server) {
 // A chat's agent runs in the chat's folder, whatever the spec lets it assume:
 // each folder has its own process, and chats in one folder share it.
 func TestAnAgentRunsOneProcessPerFolder(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	log := filepath.Join(t.TempDir(), "sessions")
 	startFakeACPAgent(t, s, "agent", "-sessions", log, "-history", t.TempDir())
@@ -94,6 +95,7 @@ func TestAnAgentRunsOneProcessPerFolder(t *testing.T) {
 // One folder's crash is that folder's: another's turn runs on, and the crashed
 // folder's next message starts a new process there.
 func TestACrashEndsOnlyItsFoldersProcess(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	work := t.TempDir()
 	log := filepath.Join(work, "sessions")
@@ -141,6 +143,7 @@ func TestACrashEndsOnlyItsFoldersProcess(t *testing.T) {
 // no failure and its next message goes on in the same session. A process stays
 // while a turn runs on it or a draft holds its settings.
 func TestIdleProcessesStopWithoutAChatNoticing(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	work := t.TempDir()
 	log := filepath.Join(work, "sessions")
@@ -213,6 +216,7 @@ func TestIdleProcessesStopWithoutAChatNoticing(t *testing.T) {
 // An agent that breaks ACP's unique session IDs costs the chat that got a used
 // one its message. The daemon runs on and the other chat keeps its conversation.
 func TestAReusedSessionIDCostsOnlyThatMessage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -238,6 +242,7 @@ func TestAReusedSessionIDCostsOnlyThatMessage(t *testing.T) {
 
 // A sign-in outlives the process it ran on.
 func TestAStoppedAgentStaysSignedIn(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -268,6 +273,7 @@ func TestARelativeDataDirIsMadeAbsolute(t *testing.T) {
 // its install directory, and a folder outside every project is refused before
 // anything runs in it.
 func TestRegistryStartRunsWhereItIsAsked(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -324,6 +330,7 @@ func TestRegistryStartRunsWhereItIsAsked(t *testing.T) {
 // An account change reaches an agent's process in every folder, and a listing
 // shows the sessions of every process.
 func TestEveryFoldersProcessFollowsTheAccountAndListsItsSessions(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	log := filepath.Join(t.TempDir(), "sessions")
 	startFakeACPAgent(t, s, "agent", "-sessions", log, "-history", t.TempDir())
@@ -359,6 +366,7 @@ func TestEveryFoldersProcessFollowsTheAccountAndListsItsSessions(t *testing.T) {
 // the new version while the old version's turn runs: only once no process runs
 // from the old version do its files go.
 func TestUpdateReachesEveryFolder(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)

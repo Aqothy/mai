@@ -10,6 +10,7 @@ import (
 )
 
 func TestBrowseWorkspaceDirectoriesRPCAndValidation(t *testing.T) {
+	t.Parallel()
 	server := newTestServer(t)
 	client := newRecordingClient(t, server)
 	root := t.TempDir()

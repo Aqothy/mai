@@ -252,6 +252,7 @@ func trashEntries(t *testing.T, dataDir string) []fs.DirEntry {
 // Install is a job: the row says Installed only once it has finished, a second
 // client joins it, and neither client needs the call to stay open.
 func TestInstallIsOneJobThatEveryClientSees(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -327,6 +328,7 @@ func TestInstallIsOneJobThatEveryClientSees(t *testing.T) {
 }
 
 func TestWrongChecksumIsRefusedAndRetryWorks(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -362,6 +364,7 @@ func TestWrongChecksumIsRefusedAndRetryWorks(t *testing.T) {
 // A github.com download without a hash in the index is checked against the
 // digest GitHub recorded for it.
 func TestGitHubDigestIsCheckedWhenTheIndexHasNoHash(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	hosts := serveFakeACPHosts(t, s)
 	body := fakeAgentArchive(t, "1.0.0", filepath.Join(t.TempDir(), "launches"))
@@ -389,6 +392,7 @@ func TestGitHubDigestIsCheckedWhenTheIndexHasNoHash(t *testing.T) {
 // Every format the registry's schema allows ends up runnable, and an archive
 // can't write outside the agent's directory.
 func TestArchiveFormats(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	script := fakeAgentScript("1.0.0", filepath.Join(work, "launches"))
 	zipped := func(t *testing.T) []byte {
@@ -527,6 +531,7 @@ func TestArchiveFormats(t *testing.T) {
 // An update builds beside the old version and doesn't touch a running turn.
 // The agent then moves over, and the old version's files go.
 func TestUpdateWaitsForTheTurnThenReplacesTheOldVersion(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -590,6 +595,7 @@ func TestUpdateWaitsForTheTurnThenReplacesTheOldVersion(t *testing.T) {
 }
 
 func TestFailedUpdateKeepsTheOldVersionWorking(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -622,6 +628,7 @@ func TestFailedUpdateKeepsTheOldVersionWorking(t *testing.T) {
 // Remove deletes every version, ends an install in progress, and frees the
 // agent to be installed again. It leaves another agent's files alone.
 func TestRemoveDeletesEveryVersionAndEndsAnInstall(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := newTestServerAt(t, dataDir)
 	hosts := serveFakeACPHosts(t, s)
@@ -709,6 +716,7 @@ func TestRemoveDeletesEveryVersionAndEndsAnInstall(t *testing.T) {
 // to. The next start deletes them, keeps what the manifest lists, and shows
 // nothing as installed that wasn't committed.
 func TestStartupDeletesWhatNothingRefersTo(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "agents", "registry")
 	leftovers := []string{
@@ -992,6 +1000,7 @@ func TestReleaseDatesOfAvailableUpdates(t *testing.T) {
 // A chat outlives its agent's removal. While the agent is installing again its
 // messages are refused, and once installed the chat goes on.
 func TestAChatOnAnAgentInstallingAgainStaysRefusedUntilInstalled(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	hosts := serveFakeACPHosts(t, s)
 	work := t.TempDir()

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Aqothy/maiD/api/wire"
+	"github.com/Aqothy/maiD/internal/adapters/procgroup"
 	"github.com/Aqothy/maiD/internal/orchestration"
 	"github.com/Aqothy/maiD/internal/provider"
 	"github.com/coder/websocket"
@@ -21,6 +22,7 @@ import (
 
 // An instance whose definition can't run says why when it is started.
 func TestStartingABrokenInstanceDefinitionSaysWhy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		spec provider.InstanceSpec
@@ -43,6 +45,7 @@ func TestStartingABrokenInstanceDefinitionSaysWhy(t *testing.T) {
 // Restarting a provider ends the turns its old process ran, and cancels
 // their open requests: the old process can no longer settle or answer them.
 func TestProviderRestartEndsTheOldProcessesTurnsAndRequests(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -84,6 +87,7 @@ func TestProviderRestartEndsTheOldProcessesTurnsAndRequests(t *testing.T) {
 // killing only the direct child would leak the agent it spawned. The fake
 // agent runs behind a shell that doesn't exec it, as a grandchild.
 func TestProviderCloseKillsWrappedAgentProcessTree(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	pidPath := t.TempDir() + "/agent.pid"
 	inner := fmt.Sprintf("MAID_DAEMON_ACP_HELPER=1 '%s' -test.run=TestHelperProcess -- -linger -pidfile '%s'; exit $?", os.Args[0], pidPath)
@@ -104,6 +108,7 @@ func TestProviderCloseKillsWrappedAgentProcessTree(t *testing.T) {
 // An engine that can't commit stops, and the daemon shuts down and returns
 // the error from RunWebSocket, so main owns the exit.
 func TestEngineFailureClosesServerAndSurfacesFromRunWebSocket(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	runErr := make(chan error, 1)
@@ -140,6 +145,7 @@ func TestEngineFailureClosesServerAndSurfacesFromRunWebSocket(t *testing.T) {
 // a suspended phone: the daemon's writes to it block, and only the pings
 // would have given up on it.
 func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.pingInterval = time.Hour
 	attachment, err := s.engine.StoreAttachment(strings.Repeat("a", 4<<20))
@@ -183,6 +189,7 @@ func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
 
 // Closing the daemon stops a lingering agent within its grace periods.
 func TestCloseStopsLingeringAgent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestServer(t)
 	// An agent that ignores stdin closing and SIGTERM takes both of its
@@ -201,8 +208,8 @@ func TestCloseStopsLingeringAgent(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("Close did not return")
 	}
-	if elapsed := time.Since(started); elapsed < 2*time.Second || elapsed > 3*time.Second {
-		t.Fatalf("Close took %v, want the agent's two 1 s graces (2 s)", elapsed)
+	if elapsed := time.Since(started); elapsed < 2*procgroup.StopGrace || elapsed > 2*procgroup.StopGrace+time.Second {
+		t.Fatalf("Close took %v, want the agent's two %v graces", elapsed, procgroup.StopGrace)
 	}
 	if syscall.Kill(agent, 0) == nil {
 		t.Fatalf("the agent (pid %d) outlived Close", agent)

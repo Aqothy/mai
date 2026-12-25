@@ -92,12 +92,12 @@ func (p *Process) Kill() {
 	}
 }
 
-// stopGrace is how long Stop waits for each step to end the process. An
+// StopGrace is how long Stop waits for each step to end the process. An
 // idle agent exits within a quarter second of stdin closing (Claude Code
 // after flushing its transcript, measured 0.24 s; app-server 0.04 s), and
 // Claude Code in a turn ignores the close and exits within 0.2 s of
 // SIGTERM, so a longer grace would only delay shutdown.
-const stopGrace = time.Second
+var StopGrace = time.Second
 
 // Stop closes stdin, which agents take as the signal to finish up and exit.
 // One still running, such as Claude Code in a turn, is sent SIGTERM, then the
@@ -126,7 +126,7 @@ func (p *Process) exitsWithinGrace() bool {
 	select {
 	case <-p.exited:
 		return true
-	case <-time.After(stopGrace):
+	case <-time.After(StopGrace):
 		return false
 	}
 }

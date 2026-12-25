@@ -19,6 +19,7 @@ import (
 
 	"github.com/Aqothy/jsonrpc2"
 	"github.com/Aqothy/maiD/api/wire"
+	"github.com/Aqothy/maiD/internal/adapters/procgroup"
 	"github.com/Aqothy/maiD/internal/orchestration"
 	"github.com/Aqothy/maiD/internal/provider"
 	"github.com/coder/websocket"
@@ -40,6 +41,8 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(dataDir)
 		panic(err)
 	}
+	// Shorten process stop grace in tests; production keeps 1s for real CLIs.
+	procgroup.StopGrace = 150 * time.Millisecond
 	code := m.Run()
 	_ = os.RemoveAll(dataDir)
 	os.Exit(code)
