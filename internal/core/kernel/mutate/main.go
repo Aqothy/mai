@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,11 +216,11 @@ func (d *driver) build() error {
 	return nil
 }
 
-// each calls do on 0 to n-1, as many at once as there are cores.
+// each calls do on 0 to n-1 across the pool's worker count.
 func each(n int, do func(i int)) {
 	next := make(chan int)
 	var wg sync.WaitGroup
-	for range runtime.GOMAXPROCS(0) {
+	for range check.Workers() {
 		wg.Go(func() {
 			for i := range next {
 				do(i)

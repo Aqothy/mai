@@ -84,9 +84,19 @@ type worker struct {
 	out *json.Decoder
 }
 
+// Workers returns the worker process count for a pool: GOMAXPROCS when set explicitly,
+// otherwise half the machine's cores so raw `go test` runs leave headroom for other work.
+func Workers() int {
+	n := runtime.GOMAXPROCS(0)
+	if os.Getenv("GOMAXPROCS") != "" {
+		return n
+	}
+	return min(n, max(1, (runtime.NumCPU()+1)/2))
+}
+
 // NewPool makes a pool whose processes are command's, which call Work. They end with this one.
 func NewPool(command func() *exec.Cmd) *Pool {
-	p := &Pool{command, make(chan *worker, runtime.GOMAXPROCS(0))}
+	p := &Pool{command, make(chan *worker, Workers())}
 	for range cap(p.idle) {
 		p.idle <- nil
 	}
