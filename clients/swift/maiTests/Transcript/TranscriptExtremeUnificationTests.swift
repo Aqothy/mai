@@ -13,8 +13,8 @@ import Testing
 
 @testable import mai
 
-/// Tests and fuzzers for the unified one-row-per-block virtual text body
-/// (`REDESIGN.md §7 R2`): giant prose, lists, quotes, user messages, thoughts,
+/// Tests and fuzzers for the unified one-row-per-block virtual text body:
+/// giant prose, lists, quotes, user messages, thoughts,
 /// and code blocks render as one row per block with no slicing seams, whole-
 /// block triple-click, exact copy, arithmetic resize, and O(viewport) drawing.
 nonisolated struct TranscriptExtremeUnificationTests {
@@ -253,7 +253,7 @@ nonisolated struct TranscriptExtremeUnificationTests {
                 window.isHidden = true
             }
             scrollView.layoutIfNeeded()
-            #expect(scrollView.textInputView.inputView?.frame == .zero)
+            #expect(scrollView.contentView.inputView?.frame == .zero)
 
             let code = (0..<12).map { "line \($0) " + String(repeating: "x", count: 400) }.joined(separator: "\n")
             let blocks = MarkdownParser.blocks(from: "Intro paragraph.\n\n```\n\(code)\n```")
@@ -275,18 +275,18 @@ nonisolated struct TranscriptExtremeUnificationTests {
             controller.canvas.alignInitialIfPossible()
             scrollView.layoutIfNeeded()
 
-            let scroller = try #require(scrollView.scrollableRegionViews["m#1"])
+            let scroller = try #require(scrollView.scrollableRegions["m#1"])
             #expect(scroller.contentSize.width > scroller.bounds.width)
-            #expect(scroller.panGestureRecognizer.view === scrollView.textInputView)
-            let inBlock = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.midY), from: scrollView.textInputView)
-            #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.textInputView)
-            let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.textInputView)
+            #expect(scroller.panGestureRecognizer.view === scrollView.contentView)
+            let inBlock = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.midY), from: scrollView.contentView)
+            #expect(scrollView.hitTest(inBlock, with: nil) === scrollView.contentView)
+            let onBar = scrollView.convert(CGPoint(x: scroller.frame.midX, y: scroller.frame.maxY - 4), from: scrollView.contentView)
             #expect(scrollView.hitTest(onBar, with: nil) === scroller)
             let intro = controller.canvas.layout.frame(forItemAt: 0)
             #expect(intro.minY + intro.height <= scroller.frame.minY)
             let inIntro = scrollView.convert(
-                CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.textInputView)
-            #expect(scrollView.hitTest(inIntro, with: nil) === scrollView.textInputView)
+                CGPoint(x: scroller.frame.midX, y: intro.minY + intro.height / 2), from: scrollView.contentView)
+            #expect(scrollView.hitTest(inIntro, with: nil) === scrollView.contentView)
         }
     #endif
 

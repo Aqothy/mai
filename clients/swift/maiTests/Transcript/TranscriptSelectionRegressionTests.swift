@@ -43,14 +43,14 @@ struct TranscriptSelectionRegressionTests {
         let pending = msg.pendingRow(source: source)
         controller.setRows([pending])
         controller.selectAll()
-        #expect(controller.canvas.hasValidSelection)
+        #expect(controller.canvas.orderedSelection() != nil)
 
         let copiedBeforeParse = controller.selectedText()
         #expect(copiedBeforeParse == "Hello there and code!")
 
         let parsedRows = msg.rows(from: MarkdownParser.blocks(from: source))
         controller.replaceRows(0..<1, with: parsedRows, heights: [:])
-        #expect(controller.canvas.hasValidSelection)
+        #expect(controller.canvas.orderedSelection() != nil)
         #expect(controller.selectedText() == copiedBeforeParse)
     }
 

@@ -231,7 +231,7 @@ struct TranscriptControllerScrollTests {
         #expect(host.viewportTop == 300)
     }
 
-    /// R3 zero-blanks guarantee (`REDESIGN.md §7 R3`): `ensureVisibleRowsReady`
+    /// Zero-blanks guarantee: `ensureVisibleRowsReady`
     /// prepares every visible row — small, giant, or large table — synchronously
     /// in the frame with no byte or cell caps, including rows under `topInset`.
     @Test func ensureVisibleRowsReadyPreparesAllVisibleRowsIncludingGiantsAndTables() {
@@ -256,7 +256,7 @@ struct TranscriptControllerScrollTests {
             RowLayoutBuilder.entry(
                 rowID: tail.id, kind: tail.kind, key: controller.canvas.currentKey(forItemAt: 2),
                 style: controller.style))
-        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(-5))
+        controller.canvas.reveal?.clockStart = ContinuousClock.now.advanced(by: .seconds(-5))
         controller.canvas.alignInitialIfPossible()
         #expect(!controller.isAwaitingInitialEnd)
         host.readerScroll(toTop: 0)
@@ -649,7 +649,7 @@ struct TranscriptControllerScrollTests {
         #expect(controller.isAwaitingInitialEnd)
 
         controller.jumpToEnd()
-        #expect(controller.canvas.pendingRestorePlace == nil)
+        #expect(controller.canvas.reveal?.pendingRestore == nil)
         #expect(host.viewportTop == 800)
     }
 
@@ -699,7 +699,7 @@ struct TranscriptControllerScrollTests {
         controller.start(store: store, threadID: detail.id)
         // A loaded test run can take longer than the 1 s readiness timeout,
         // which lands on the end; push it out so only the stream decides.
-        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.reveal?.clockStart = ContinuousClock.now.advanced(by: .seconds(60))
 
         for (index, row) in controller.rows.enumerated() where row.sourceID != messageID {
             controller.canvas.storePreparedItem(
@@ -818,24 +818,24 @@ struct TranscriptControllerScrollTests {
 
             let standardEdit = UIMenu(identifier: .standardEdit, children: [])
             let lookup = UIMenu(identifier: .lookup, children: [])
-            let textRange = try #require(scrollView.textInputView.selectedTextRange)
+            let textRange = try #require(scrollView.contentView.selectedTextRange)
             let menu = try #require(
-                scrollView.textInputView.editMenu?(for: textRange, suggestedActions: [standardEdit, lookup]))
+                scrollView.contentView.editMenu(for: textRange, suggestedActions: [standardEdit, lookup]))
             #expect(menu.children.count == 3)
             #expect((menu.children[0] as? UIMenu)?.identifier == .standardEdit)
             #expect((menu.children[1] as? UIAction)?.title == "Comment…")
             #expect((menu.children[2] as? UIMenu)?.identifier == .lookup)
 
-            scrollView.textInputView.willMove(toWindow: nil)
+            scrollView.contentView.willMove(toWindow: nil)
             #expect(controller.selection == nil)
 
             let r1 = TranscriptRow(
                 id: "r1", sourceID: "m2",
                 kind: .markdownBlock(.paragraph([MarkdownInline(text: "Second row")]), .single))
             controller.setRows([row, r1], measuredHeights: ["r0": 40, "r1": 40])
-            let startOfR0 = scrollView.textInputView.beginningOfDocument
-            let endOfR0 = try #require(scrollView.textInputView.position(from: startOfR0, offset: 11))
-            let tokenizer = scrollView.textInputView.tokenizer
+            let startOfR0 = scrollView.contentView.beginningOfDocument
+            let endOfR0 = try #require(scrollView.contentView.position(from: startOfR0, offset: 11))
+            let tokenizer = scrollView.contentView.tokenizer
             #expect(tokenizer.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.backward)))
             #expect(!tokenizer.isPosition(startOfR0, atBoundary: .word, inDirection: .storage(.forward)))
             #expect(tokenizer.position(from: startOfR0, toBoundary: .word, inDirection: .storage(.backward)) == nil)

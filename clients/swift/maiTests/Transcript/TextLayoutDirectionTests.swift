@@ -54,8 +54,8 @@ nonisolated struct TextLayoutDirectionTests {
     /// RTL lines in quotes or lists right-align inside `[indent, availableWidth]`
     /// so full wrapped lines never draw over left-side quote bars or markers.
     @Test func rtlIndentedLinesStayPastQuoteAndListIndent() async {
-        #expect(TextLayoutEngine.lineOriginX(indent: 20, lineWidth: 380, availableWidth: 400, isRTL: true) == 20)
-        #expect(TextLayoutEngine.lineOriginX(indent: 20, lineWidth: 100, availableWidth: 400, isRTL: true) == 300)
+        #expect(TextLayoutEngine.lineOriginX(indent: 20, lineWidth: 380, availableWidth: 400, isRTL: true, wraps: true, alignment: .natural) == 20)
+        #expect(TextLayoutEngine.lineOriginX(indent: 20, lineWidth: 100, availableWidth: 400, isRTL: true, wraps: true, alignment: .natural) == 300)
         let style = await TranscriptStyle.current()
         let quoted = AttributedTextBuilder.build(
             [.quote([.paragraph([MarkdownInline(text: String(repeating: "مرحبا بالعالم ", count: 20))])])],

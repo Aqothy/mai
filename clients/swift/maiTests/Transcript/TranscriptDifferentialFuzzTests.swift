@@ -122,7 +122,7 @@ nonisolated struct TranscriptDifferentialFuzzTests {
     /// `PreparedText` breaks, measures, and carets realistic multi-script,
     /// multi-style text identically to Core Text (`CTTypesetterSuggestLineBreak`
     /// + drawn `CTLine`), and `resized(toWidth:)` equals a fresh layout from
-    /// scratch (`REDESIGN.md §7 R1–R2`).
+    /// scratch.
     @Test(arguments: 0..<2)
     func preparedTextMatchesCoreTextExactly(seed: Int) async {
         let style = await TranscriptStyle.current()
@@ -385,10 +385,11 @@ nonisolated struct TranscriptDifferentialFuzzTests {
             else {
                 return "line \(index) height \(line.height) vs \(expectedHeight) (ts \(tsHeight), runs \(runHeight))"
             }
-            let isRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: styled.paragraphs.first?.start ?? 0)
-            let lineX = TextLayoutEngine.lineOriginX(indent: indent, lineWidth: line.width, availableWidth: width, isRTL: isRTL)
+            let isRTL = TextLayoutEngine.paragraphIsRTL(
+                ns, startingAt: ns.paragraphRange(for: NSRange(location: start, length: 0)).location)
+            let lineX = TextLayoutEngine.lineOriginX(indent: indent, lineWidth: line.width, availableWidth: width, isRTL: isRTL, wraps: true, alignment: .natural)
             let lineNS = lineAttr.string as NSString
-            let carets = TextLayoutEngine.caretOffsets(of: ctLine, range: 0..<line.range.count, string: lineNS, indent: lineX, width: line.width)
+            let carets = TextLayoutEngine.caretOffsets(of: ctLine, range: 0..<line.range.count, string: lineNS, indent: lineX, width: line.width, isRTL: isRTL)
             let actualCarets = layout.caretOffsets(forLineAt: index)
             guard actualCarets.count == carets.count,
                 zip(actualCarets, carets).allSatisfy({ abs($0 - $1) < 1.5 })

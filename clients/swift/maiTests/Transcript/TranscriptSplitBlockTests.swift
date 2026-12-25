@@ -52,7 +52,7 @@ nonisolated struct TranscriptSplitBlockTests {
             document.needsLayout = true
             document.layoutSubtreeIfNeeded()
 
-            guard let scroller = document.scrollableRegionViews[row.id] else {
+            guard let scroller = document.scrollableRegions[row.id] else {
                 Issue.record("expected wide block scroller")
                 return
             }
@@ -68,16 +68,16 @@ nonisolated struct TranscriptSplitBlockTests {
             scroll.reflectScrolledClipView(scroll.contentView)
             document.needsLayout = true
             document.layoutSubtreeIfNeeded()
-            #expect(document.scrollableRegionViews[row.id] == nil)
+            #expect(document.scrollableRegions[row.id] == nil)
             #expect(controller.canvas.scrollableRegionOffsets[narrow.id] == nil)
-            #expect((document.scrollableRegionViews[narrow.id]?.contentView.bounds.origin.x ?? 0) == 0)
+            #expect((document.scrollableRegions[narrow.id]?.contentView.bounds.origin.x ?? 0) == 0)
 
             // Scroll back to top: row remounts with its saved sideways offset intact.
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
             document.needsLayout = true
             document.layoutSubtreeIfNeeded()
-            #expect(document.scrollableRegionViews[row.id]?.contentView.bounds.origin.x == 700)
+            #expect(document.scrollableRegions[row.id]?.contentView.bounds.origin.x == 700)
         }
     #endif
 }

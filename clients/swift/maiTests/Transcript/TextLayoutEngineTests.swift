@@ -90,7 +90,7 @@ struct TextLayoutEngineTests {
             let range = 0..<attributed.length
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let glyphs = TextLayoutEngine.caretOffsets(
-                of: line, range: range, string: attributed.string as NSString, indent: 4, width: width)
+                of: line, range: range, string: attributed.string as NSString, indent: 4, width: width, isRTL: false)
             #expect(glyphs.count == range.count + 1)
             #expect(zip(glyphs, glyphs.dropFirst()).allSatisfy { $0 <= $1 })
             var boundary = 0
@@ -207,7 +207,7 @@ struct TextLayoutEngineTests {
             let range = 0..<attributed.length
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let string = attributed.string as NSString
-            let carets = TextLayoutEngine.caretOffsets(of: line, range: range, string: string, indent: 0, width: width)
+            let carets = TextLayoutEngine.caretOffsets(of: line, range: range, string: string, indent: 0, width: width, isRTL: false)
             let emoji = string.range(of: "👋")
             if emoji.location != NSNotFound { #expect(carets[emoji.location + 1] == carets[emoji.location]) }
         }
@@ -418,7 +418,6 @@ struct TextLayoutEngineTests {
                 .paragraph([MarkdownInline(text: "שלום")]),
             ],
             width: 400)
-        #expect(laid.hasComplexBiDi)
         #expect(!laid.shapedLine(at: 0).hasComplexBiDi)
         #expect(laid.shapedLine(at: 1).hasComplexBiDi)
 

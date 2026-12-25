@@ -53,7 +53,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         #expect(longBiDi.utf16.count > 4_096)
         let biDiLayout = RowLayoutBuilder.prose(
             [.paragraph([MarkdownInline(text: longBiDi)])], width: 420, style: style)
-        #expect(biDiLayout.hasComplexBiDi)
+        #expect(biDiLayout.lines.indices.contains { biDiLayout.shapedLine(at: $0).hasComplexBiDi })
         #expect(biDiLayout.lines.first?.range.lowerBound == 0)
         #expect(biDiLayout.lines.last?.range.upperBound == longBiDi.utf16.count)
         verifyTextLayoutInvariants(biDiLayout, maxWidth: 420, checkMonotonicCarets: false)
@@ -225,7 +225,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
         host.size = CGSize(width: 600, height: 400)
         host.controller = controller
         controller.attach(host)
-        controller.canvas.revealClockStart = ContinuousClock.now.advanced(by: .seconds(60))
+        controller.canvas.reveal?.clockStart = ContinuousClock.now.advanced(by: .seconds(60))
 
         let pending = TranscriptMessage(kind: .assistant, turnID: "t1", ref: "big").pendingRow(source: source)
         controller.setRows([pending])
@@ -328,7 +328,7 @@ nonisolated struct TranscriptExtremeAndFuzzTests {
                 #expect(prev.range.upperBound == line.range.lowerBound)
                 #expect(line.top >= prev.bottom)
             }
-            if checkMonotonicCarets && !layout.hasComplexBiDi {
+            if checkMonotonicCarets && !layout.shapedLine(at: index).hasComplexBiDi {
                 for c in 1..<carets.count {
                     #expect(carets[c] >= carets[c - 1] - 0.01)
                 }
