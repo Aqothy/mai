@@ -1,4 +1,5 @@
 .DEFAULT_GOAL := build
+SHELL := /bin/bash
 
 CLIENT_GEN_STAMP := tools/client-gen/node_modules/.package-lock.json
 
@@ -18,7 +19,7 @@ FFF_HEADER_SHA256 := a74f5051edf60b4209aad2ded20e67bba85c72e0c1d3bc8e1ad0818e8e8
 FFF_DIR := build/fff/$(FFF_TAG)
 FFF_STAMP := $(FFF_DIR)/.$(FFF_TAG)
 
-.PHONY: client-gen-setup generate build run fff test fff-verify check verify verify-long
+.PHONY: client-gen-setup generate build run fff test fff-verify check verify verify-long lint test-short scopes test-rest race
 
 client-gen-setup: $(CLIENT_GEN_STAMP)
 
@@ -60,27 +61,43 @@ fff-verify: fff
 
 # The checks. `check` is for every edit, `verify` for a finished change, `verify-long` for a
 # milestone. Each result is kept until a file it read changes: Go
-# keeps its tests', and build/checked the rest. GOMAXPROCS bounds the cores they use, and nice
-# leaves those to whatever else the machine does.
+# keeps its tests', and build/checked the rest. Two run at once: GOMAXPROCS bounds the cores each
+# uses, and nice leaves those to whatever else the machine does.
 export GOMAXPROCS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 
 CHECKED := build/checked
 
 check: fff
-	nice golangci-lint run ./...
-	nice go test -short ./...
+	@$(MAKE) --no-print-directory -j2 lint test-short
 
+# The scopes take as long as all the rest.
 verify: fff
+	@$(MAKE) --no-print-directory -j2 scopes lint test-rest race $(CHECKED)/mutate
+
+# Names the packages whose tests took over $(1) seconds. It fails nothing: a busy machine is slow too.
+slow = awk '{ print } $$1 == "ok" && $$3 + 0 > $(1) { print "SLOW: " $$2 " took " $$3 ", over $(1)s" }'
+
+lint: fff
 	nice golangci-lint run ./...
-	nice go test ./...
+
+test-short: fff
+	@set -o pipefail; nice go test -short ./... | $(call slow,15)
+
+scopes: fff
+	nice go test ./internal/core/kernel/check -run '^TestScopes$$'
+
+test-rest: fff
+	@set -o pipefail; nice go test ./... -skip '^TestScopes$$' | $(call slow,30)
+
+race: fff
 	nice go test -race ./internal/core/effects ./internal/sim
-	$(MAKE) $(CHECKED)/mutate
 
 verify-long: verify
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
-# Every small change to the kernel must be noticed by a check.
-$(CHECKED)/mutate: $(shell find internal/core/kernel internal/core/model internal/core/effects internal/adapter -type f)
+# Every small change to the kernel must be noticed by a check. The tests of what it uses notice none.
+$(CHECKED)/mutate: $(shell find internal/core/kernel -type f) $(shell find internal/core/model internal/core/effects internal/adapter -name '*.go' ! -name '*_test.go')
+	@mkdir -p $(@D)
 	nice go run ./internal/core/kernel/mutate
-	@mkdir -p $(@D) && touch $@
+	@touch $@
