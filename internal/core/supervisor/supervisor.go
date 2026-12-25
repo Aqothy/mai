@@ -1,0 +1,288 @@
+// Package supervisor runs the agents' processes. It decides nothing: it starts and ends what the kernel
+// asks for, and reports each process's start and its one end.
+//
+// An agent and everything that comes of it are its scope, which ends as a whole: when the agent is asked to
+// stop, when it exits or crashes by itself, and when the daemon dies, however that happens. Left alone is
+// only what an agent daemonized: a process in a session of its own whose parent exited while the agent ran,
+// as a terminal leaves it too.
+package supervisor
+
+import (
+	"cmp"
+	"context"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/Aqothy/maiD/internal/adapter"
+	"github.com/Aqothy/maiD/internal/core/effects"
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// grace is how long an agent has to finish once its stdin is closed, and again after SIGTERM: Claude Code
+// writes its session file at the end of its stdin, and loses the last message if SIGTERM comes sooner. Both
+// waits are claude-agent-sdk-python's (close() in subprocess_cli.py, and its issue #625).
+const grace = 5 * time.Second
+
+// Supervisor is effects.Agents with real processes.
+type Supervisor struct {
+	drivers map[string]adapter.Driver
+	host    *host
+	quit    context.CancelFunc
+	ready   chan struct{} // closed once agents can start
+	running sync.WaitGroup
+
+	mu     sync.Mutex
+	env    []string // the person's shell's
+	procs  map[int]process
+	closed bool
+}
+
+// process is the last one started on its slot.
+type process struct {
+	gen        model.Gen
+	stop, kill context.CancelFunc
+}
+
+// agent is a process that runs, with its scope.
+type agent struct {
+	*scope
+	input  io.WriteCloser
+	output *output
+	exited chan struct{} // closed after err is set
+	err    error
+}
+
+// input is an agent's stdin as its adapter has it. Closing it is a stop, which does close it: a session that is
+// alone on its process is released so, and the agent may hang instead of exiting.
+type input struct {
+	io.WriteCloser
+	stop func()
+}
+
+func (i input) Close() error {
+	i.stop()
+	return nil
+}
+
+// reports is what *effects.Process hears.
+type reports interface {
+	adapter.Stream
+	Started(adapter.Instance, model.Caps)
+	Exited()
+}
+
+// New makes a supervisor of the agents that drivers has, by their provider. It keeps in dir what the next
+// one needs if this daemon is killed, and first ends what such a daemon left running.
+func New(dir string, drivers map[string]adapter.Driver) (*Supervisor, error) {
+	return newSupervisor(dir, cmp.Or(os.Getenv("SHELL"), "/bin/sh"), drivers)
+}
+
+func newSupervisor(dir, shell string, drivers map[string]adapter.Driver) (*Supervisor, error) {
+	h, err := newHost(dir, shell)
+	if err != nil {
+		return nil, err
+	}
+	ctx, quit := context.WithCancel(context.Background())
+	s := &Supervisor{drivers: drivers, host: h, quit: quit, ready: make(chan struct{}), env: os.Environ(), procs: map[int]process{}}
+	s.running.Go(func() {
+		defer close(s.ready)
+		var both sync.WaitGroup
+		// Before any agent starts: an old one may still write the session that a new one is to resume.
+		both.Go(h.sweep)
+		both.Go(func() { s.readEnvironment(ctx) })
+		both.Wait()
+	})
+	return s, nil
+}
+
+// Start implements effects.Agents.
+func (s *Supervisor) Start(in model.Instance, p *effects.Process) {
+	s.start(p.Slot, p.Gen, s.drivers[in.Provider], in.Settings, p.Folder, p)
+}
+
+func (s *Supervisor) start(slot int, gen model.Gen, d adapter.Driver, settings, folder string, out reports) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		out.Exited()
+		return
+	}
+	killed, kill := context.WithCancel(context.Background())
+	stopped, stop := context.WithCancel(killed)
+	s.procs[slot] = process{gen, stop, kill}
+	s.running.Go(func() {
+		defer kill()
+		defer out.Exited()
+		if d == nil {
+			log.Print("an agent can't start: there is no adapter for its provider")
+			return
+		}
+		s.run(d, d.Describe(settings), folder, stopped, killed, stop, out)
+	})
+}
+
+// Stop implements effects.Agents.
+func (s *Supervisor) Stop(slot int, gen model.Gen) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.procs[slot]; ok && p.gen == gen {
+		p.stop()
+	}
+}
+
+// Kill implements effects.Agents.
+func (s *Supervisor) Kill(slot int, gen model.Gen) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.procs[slot]; ok && p.gen == gen {
+		p.kill()
+	}
+}
+
+// Close stops every process and returns once they are gone. None starts afterwards.
+func (s *Supervisor) Close() {
+	s.mu.Lock()
+	s.closed = true
+	for _, p := range s.procs {
+		p.stop()
+	}
+	s.mu.Unlock()
+	s.quit()
+	s.running.Wait()
+	s.host.close()
+}
+
+// run is a process's life. stop ends stopped, as the end of killed does.
+func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string, stopped, killed context.Context, stop func(), out reports) {
+	select {
+	case <-s.ready:
+	case <-stopped.Done():
+		return
+	}
+	a, err := s.launch(stopped, how, folder)
+	if err != nil {
+		log.Printf("%s can't start: %v", how.Command, err)
+		return
+	}
+
+	type attached struct {
+		instance adapter.Instance
+		caps     model.Caps
+		err      error
+	}
+	attach := make(chan attached, 1)
+	go func() {
+		i, caps, err := d.Attach(adapter.Process{Input: input{a.input, stop}, Output: a.output}, out)
+		attach <- attached{i, caps, err}
+	}()
+	var instance adapter.Instance
+	for up := true; up; {
+		select {
+		case x := <-attach:
+			attach = nil
+			if x.err != nil {
+				log.Printf("%s is ended: %v", how.Command, x.err)
+				up = false
+				break
+			}
+			// An agent may run under others, as Codex does under npm's node script. All of them do by now, and
+			// what one started is still known by it when it has crashed.
+			a.look()
+			instance = x.instance
+			out.Started(instance, x.caps)
+		case <-a.exited:
+			if a.err != nil {
+				log.Printf("%s ended by itself: %v", how.Command, a.err)
+			}
+			up = false
+		case <-stopped.Done():
+			up = false
+		}
+	}
+	s.host.end(a, killed.Done())
+	if attach != nil {
+		instance = (<-attach).instance
+	}
+	if instance != nil {
+		instance.Close()
+	}
+	a.output.Close()
+}
+
+// launch starts an agent in folder, or in the person's home.
+func (s *Supervisor) launch(ctx context.Context, how adapter.Descriptor, folder string) (*agent, error) {
+	path, env, err := s.find(ctx, how)
+	if err != nil {
+		return nil, err
+	}
+	if folder == "" {
+		folder, err = os.UserHomeDir()
+	} else {
+		_, err = os.Stat(folder) // else it is the program that is said to be missing
+	}
+	if err = cmp.Or(err, ctx.Err()); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(path, how.Args...)
+	cmd.Dir, cmd.Env, cmd.Stderr = folder, append(env, "PWD="+folder), os.Stderr
+	return s.host.launch(cmd)
+}
+
+// launch starts cmd as a scope of its own, with pipes to talk to it.
+func (h *host) launch(cmd *exec.Cmd) (*agent, error) {
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	// Not cmd.StdoutPipe: Wait closes that one, with what the agent wrote last.
+	ours, theirs, err := os.Pipe()
+	if err != nil {
+		input.Close()
+		return nil, err
+	}
+	cmd.Stdout = theirs
+	sc, err := h.start(cmd)
+	theirs.Close()
+	if err != nil {
+		input.Close()
+		ours.Close()
+		return nil, err
+	}
+	a := &agent{scope: sc, input: input, output: &output{file: ours}, exited: make(chan struct{})}
+	go func() {
+		a.err = cmd.Wait()
+		close(a.exited)
+	}()
+	return a, nil
+}
+
+// find returns the path of the command d names, and the environment it runs in. One that isn't there may
+// have been installed since the environment was read.
+func (s *Supervisor) find(ctx context.Context, d adapter.Descriptor) (path string, env []string, err error) {
+	for again := false; ; again = true {
+		s.mu.Lock()
+		env = append(s.env[:len(s.env):len(s.env)], d.Env...)
+		s.mu.Unlock()
+		if path, err = lookPath(d.Command, env); err == nil || again {
+			return path, env, err
+		}
+		s.readEnvironment(ctx)
+	}
+}
+
+// readEnvironment reads the environment that the person's shell sets up. launchd, which starts apps, has
+// only a minimal PATH.
+func (s *Supervisor) readEnvironment(ctx context.Context) {
+	env, err := s.host.environment(ctx)
+	if err != nil {
+		log.Printf("the login shell's environment can't be read: %v", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.env = env
+}

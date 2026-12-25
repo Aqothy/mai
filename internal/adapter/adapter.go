@@ -7,15 +7,43 @@
 // makes one up that is. A request's is unique while the request is open. "" is none.
 package adapter
 
-import "github.com/Aqothy/maiD/internal/core/model"
+import (
+	"io"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// Driver is what speaks one provider's protocol.
+type Driver interface {
+	// Describe says how to run the agent of an instance with these settings.
+	Describe(settings string) Descriptor
+	// Attach makes an instance of a process that has just started. It returns once the agent has answered,
+	// and says what it can do. If the process ends first, so does its Output, and Attach fails.
+	Attach(p Process, out Stream) (Instance, model.Caps, error)
+}
+
+type Descriptor struct {
+	Command string   // a name to find in PATH, or an absolute path
+	Args    []string // what follows it
+	Env     []string // "NAME=value", on top of the environment the person's shell has
+}
+
+// Process is a running agent, as its Instance has it.
+type Process struct {
+	// Input is its stdin. Closing it has the agent finish and exit, and one that doesn't is ended all the same.
+	Input io.WriteCloser
+	// Output is its stdout. It ends once the agent and what it started have, with all they wrote.
+	Output io.Reader
+}
 
 // Instance is one provider process, or a connection to its service.
 type Instance interface {
 	// Submit never blocks. Nothing waits behind a command: an Interrupt reaches the provider while
-	// an Open or a Prompt of its session is unanswered.
+	// an Open or a Prompt of its session is unanswered. After Close it does nothing: the host may not
+	// know yet that the process is gone.
 	Submit(Command)
-	// Close says the process is gone, or the host is done with it. Once it returns, the instance
-	// emits nothing more.
+	// Close says the process is gone, or the host is done with it. The instance still emits what the
+	// process's Output has left. Once Close returns, it emits nothing more.
 	Close()
 }
 
