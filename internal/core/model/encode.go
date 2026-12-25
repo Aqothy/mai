@@ -16,8 +16,29 @@ func (e *Enc) Rev(r Rev) {
 	}
 }
 
-func (e *Enc) I(v int)     { e.B = binary.AppendVarint(e.B, int64(v)) }
-func (e *Enc) I64(v int64) { e.B = binary.AppendVarint(e.B, v) }
+func (e *Enc) I(v int) {
+	ux := uint64(v) << 1
+	if v < 0 {
+		ux = ^ux
+	}
+	if ux < 0x80 {
+		e.B = append(e.B, byte(ux))
+		return
+	}
+	e.B = binary.AppendUvarint(e.B, ux)
+}
+
+func (e *Enc) I64(v int64) {
+	ux := uint64(v) << 1
+	if v < 0 {
+		ux = ^ux
+	}
+	if ux < 0x80 {
+		e.B = append(e.B, byte(ux))
+		return
+	}
+	e.B = binary.AppendUvarint(e.B, ux)
+}
 func (e *Enc) U(v uint8)   { e.B = append(e.B, v) }
 func (e *Enc) S(v string) {
 	e.I(len(v))

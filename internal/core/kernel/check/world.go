@@ -3,8 +3,8 @@ package check
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Aqothy/maiD/internal/core/effects"
@@ -34,16 +34,20 @@ type moves struct {
 
 // add offers a move: do carries it out on a copy of the node.
 func (ms *moves) add(l label, do func(m *Node) error) {
+	ms.addMask(cloneAll, l, do)
+}
+
+func (ms *moves) addMask(mask uint8, l label, do func(m *Node) error) {
 	if !ms.join {
 		ms.out = append(ms.out, nil)
 	}
 	g := &ms.out[len(ms.out)-1]
-	*g = append(*g, func() Edge { return ms.n.edge(ms.c, l, do) })
+	*g = append(*g, func() Edge { return ms.n.edgeMask(ms.c, mask, l, do) })
 }
 
-// edge carries out do on a copy of n.
-func (n *Node) edge(c *Config, l label, do func(m *Node) error) Edge {
-	m := n.clone()
+// edgeMask carries out do on a copy of n, cloning only the slices in mask.
+func (n *Node) edgeMask(c *Config, mask uint8, l label, do func(m *Node) error) Edge {
+	m := n.clone(mask)
 	err := do(m)
 	if err == nil {
 		err = invariants(c, m)
@@ -58,10 +62,18 @@ func (ms *moves) ends(l label, do func(m *Node) error) {
 	}
 }
 
+// canSpend reports whether budget b can be spent in this enumeration; guarding spend calls
+// avoids allocating labels and closures for budgets that are already zero.
+func (ms *moves) canSpend(b int) bool { return ms.all && ms.n.Left[b] > 0 }
+
 // spend is add, for a move that uses up one of budget b, if any is left.
 func (ms *moves) spend(b int, l label, do func(m *Node) error) {
+	ms.spendMask(cloneAll, b, l, do)
+}
+
+func (ms *moves) spendMask(mask uint8, b int, l label, do func(m *Node) error) {
 	if ms.all && ms.n.Left[b] > 0 {
-		ms.add(l, func(m *Node) error {
+		ms.addMask(mask, l, func(m *Node) error {
 			m.Left[b]--
 			return do(m)
 		})
@@ -77,7 +89,7 @@ func Successors(c *Config, n *Node, all bool) []Group {
 		ms.kernelTakes()
 	}
 	if len(n.Pending) > 0 { // the disk catches up, then the batches leave the process
-		ms.add(labelf("commit"), commit)
+		ms.addMask(cloneSlots|cloneDeliveries|cloneRest, labelf("commit"), commit)
 	}
 	for s, w := range n.Slots {
 		if len(w.ToWorld) > 0 {
@@ -89,33 +101,39 @@ func Successors(c *Config, n *Node, all bool) []Group {
 			ms.sessionActs(p, w)
 		}
 	}
-	for s, w := range n.Slots {
-		if !w.Alive {
-			continue
+	if ms.canSpend(ProcHangs) || ms.canSpend(ProcDeaths) {
+		for s, w := range n.Slots {
+			if !w.Alive {
+				continue
+			}
+			if !w.Hung && ms.canSpend(ProcHangs) {
+				ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs: it answers nothing", s, w.Gen), func(m *Node) error {
+					m.Slots[s].Hung = true
+					return nil
+				})
+			}
+			if ms.canSpend(ProcDeaths) {
+				ms.spend(ProcDeaths, labelf("slot %d's process (gen %d) dies", s, w.Gen), func(m *Node) error {
+					m.exit(c, s)
+					return nil
+				})
+			}
 		}
-		if !w.Hung {
-			ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs: it answers nothing", s, w.Gen), func(m *Node) error {
-				m.Slots[s].Hung = true
-				return nil
+	}
+	if ms.canSpend(Crashes) {
+		restart := func(fault bool) func(m *Node) error {
+			return func(m *Node) error {
+				m.crash(c)
+				return m.step(c, model.Input{Kind: model.IRecovered}, fault)
+			}
+		}
+		ms.spend(Crashes, labelf("the daemon crashes and restarts"), restart(false))
+		if n.Left[Faults] > 0 {
+			ms.spend(Crashes, labelf("the daemon crashes and restarts, which fails its self-checks"), func(m *Node) error {
+				m.Left[Faults]--
+				return restart(true)(m)
 			})
 		}
-		ms.spend(ProcDeaths, labelf("slot %d's process (gen %d) dies", s, w.Gen), func(m *Node) error {
-			m.exit(c, s)
-			return nil
-		})
-	}
-	restart := func(fault bool) func(m *Node) error {
-		return func(m *Node) error {
-			m.crash(c)
-			return m.step(c, model.Input{Kind: model.IRecovered}, fault)
-		}
-	}
-	ms.spend(Crashes, labelf("the daemon crashes and restarts"), restart(false))
-	if n.Left[Faults] > 0 {
-		ms.spend(Crashes, labelf("the daemon crashes and restarts, which fails its self-checks"), func(m *Node) error {
-			m.Left[Faults]--
-			return restart(true)(m)
-		})
 	}
 	if all && len(ms.out) == 0 && n.K.wake > 0 {
 		ms.steps(labelf("the clock reaches the time the kernel asked to be woken at"), model.Input{Kind: model.ITick, At: n.K.wake})
@@ -124,7 +142,14 @@ func Successors(c *Config, n *Node, all bool) []Group {
 }
 
 func (ms *moves) steps(l label, in model.Input) {
-	ms.add(l, func(m *Node) error { return m.step(ms.c, in, false) })
+	mask := uint8(0)
+	if len(ms.n.Segs) > 0 {
+		mask |= cloneRest
+	}
+	if ms.c.ActBeforeCommit {
+		mask |= cloneSlots
+	}
+	ms.addMask(mask, l, func(m *Node) error { return m.step(ms.c, in, false) })
 }
 
 // clients act: the script's next command, a resend, what the person decides, and agents' calls.
@@ -136,43 +161,51 @@ func (ms *moves) clients() {
 		push(&m.FromClient, in)
 	}
 	if n.Sent < len(n.Script) {
-		ms.add(labelf("client sends %v", &n.Script[n.Sent]), func(m *Node) error {
+		ms.addMask(0, labelf("client sends %v", &n.Script[n.Sent]), func(m *Node) error {
 			m.Sent++
 			send(m, m.Sent)
 			return nil
 		})
 	}
-	for seq := 1; seq <= n.Sent; seq++ {
-		ms.spend(Retries, labelf("client resends command %d", seq), func(m *Node) error {
-			send(m, seq)
-			return nil
-		})
-	}
-	// A client sends its commands in order, so another decision waits until the last one left.
-	for _, budget := range decisions {
-		if !ms.all || n.Sent < len(n.Script) || n.Left[budget] == 0 {
-			continue
-		}
-		all := n.offers(c, budget)
-		// By command, so that each is one group.
-		slices.SortStableFunc(all, func(a, b *model.Input) int { return int(a.Cmd) - int(b.Cmd) })
-		for i, in := range all {
-			ms.join = i > 0 && all[i-1].Cmd == in.Cmd
-			ms.spend(budget, labelf("person decides: %v", in), func(m *Node) error {
-				if len(in.Settings) > 0 || in.Cmd == model.CUpdate {
-					m.NextValue++
-				}
-				push(&m.Script, *in)
-				m.Sent++
-				send(m, m.Sent)
+	if ms.canSpend(Retries) {
+		for seq := 1; seq <= n.Sent; seq++ {
+			ms.spendMask(0, Retries, labelf("client resends command %d", seq), func(m *Node) error {
+				send(m, seq)
 				return nil
 			})
 		}
-		ms.join = false
+	}
+	// A client sends its commands in order, so another decision waits until the last one left.
+	if ms.all && n.Sent >= len(n.Script) {
+		for _, budget := range decisions {
+			if n.Left[budget] == 0 {
+				continue
+			}
+			all := n.offers(c, budget)
+			// By command, so that each is one group.
+			slices.SortStableFunc(all, func(a, b model.Input) int { return int(a.Cmd) - int(b.Cmd) })
+			for i := range all {
+				in := all[i]
+				ms.join = i > 0 && all[i-1].Cmd == in.Cmd
+				ms.spendMask(0, budget, labelf("person decides: %v", &in), func(m *Node) error {
+					if len(in.Settings) > 0 || in.Cmd == model.CUpdate {
+						m.NextValue++
+					}
+					push(&m.Script, in)
+					m.Sent++
+					send(m, m.Sent)
+					return nil
+				})
+			}
+			ms.join = false
+		}
 	}
 	// Agents call spawn in a turn or from a background task; a retry repeats the call's key.
 	for i, sc := range c.Spawns {
 		if int(sc.Caller) >= len(n.Parts) || !n.Parts[sc.Caller].Open { // a child not spawned yet, or no session
+			continue
+		}
+		if n.SpawnLeft[i] <= 0 && !ms.canSpend(Retries) {
 			continue
 		}
 		slot := n.K.Parts[sc.Caller].Slot
@@ -199,30 +232,48 @@ var decisions = [...]int{Persons, Free, Configs, Titles}
 
 // offers returns what a person may decide on one budget, from what the client shows: the
 // committed state.
-func (n *Node) offers(c *Config, budget int) []*model.Input {
-	var ins []*model.Input
+func (n *Node) offers(c *Config, budget int) []model.Input {
+	var ins []model.Input
 	switch budget {
 	case Persons:
 		return answers(n)
 	case Free:
 		return choices(c, n)
 	case Configs:
+		nextVal := strconv.Itoa(n.NextValue + 1)
+		valC, valR := "c"+nextVal, "r"+nextVal
 		for p := range n.D.Parts {
 			for _, id := range settingIDs {
-				for _, v := range []string{"c", "r"} {
-					ins = append(ins, &model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p),
-						Settings: []model.Setting{{ID: id, Value: fmt.Sprintf("%s%d", v, n.NextValue+1)}}})
-				}
+				ins = append(ins,
+					model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p), Settings: []model.Setting{{ID: id, Value: valC}}},
+					model.Input{Cmd: model.CConfig, Part: model.ParticipantID(p), Settings: []model.Setting{{ID: id, Value: valR}}},
+				)
 			}
 		}
 	case Titles:
+		valN := "n" + strconv.Itoa(n.NextValue+1)
 		for t, th := range n.D.Threads {
 			if th.Exists && !th.Deleted {
-				ins = append(ins, &model.Input{Cmd: model.CUpdate, Thread: model.ThreadID(t), Fields: model.FieldTitle, Text: fmt.Sprintf("n%d", n.NextValue+1)})
+				ins = append(ins, model.Input{Cmd: model.CUpdate, Thread: model.ThreadID(t), Fields: model.FieldTitle, Text: valN})
 			}
 		}
 	}
 	return ins
+}
+
+// inputEqual compares two inputs without reflection.
+func inputEqual(a, b model.Input) bool {
+	return a.Kind == b.Kind && a.At == b.At && a.Client == b.Client && a.Seq == b.Seq &&
+		a.Cmd == b.Cmd && a.Thread == b.Thread && a.Part == b.Part && a.Delivery == b.Delivery &&
+		a.Slot == b.Slot && a.Gen == b.Gen && a.Ev == b.Ev && a.Effect == b.Effect &&
+		a.Turn == b.Turn && a.New == b.New && a.Stale == b.Stale && a.Failed == b.Failed &&
+		a.Key == b.Key && a.Open == b.Open && a.Steer == b.Steer && a.Tree == b.Tree &&
+		a.Force == b.Force && a.Archive == b.Archive && a.Pin == b.Pin && a.Fields == b.Fields &&
+		a.Text == b.Text && a.TextLen == b.TextLen && a.Path == b.Path && a.Index == b.Index &&
+		a.Instance == b.Instance && a.Project == b.Project && a.Scope == b.Scope &&
+		a.Provider == b.Provider && a.Caps == b.Caps && a.Item == b.Item &&
+		a.ItemKind == b.ItemKind && a.Status == b.Status && a.Request == b.Request &&
+		a.ReqKind == b.ReqKind && slices.Equal(a.Settings, b.Settings) && slices.Equal(a.Has, b.Has)
 }
 
 // commitsNext reports whether n's other moves can wait for the disk to catch up: the kernel
@@ -235,65 +286,104 @@ func (n *Node) commitsNext(c *Config) bool {
 	}
 	after := *n
 	after.D = n.K
-	return !slices.ContainsFunc(decisions[:], func(b int) bool {
+	for _, b := range decisions {
 		if n.Left[b] == 0 {
-			return false
+			continue
+		}
+		now := n.offers(c, b)
+		if len(now) == 0 {
+			continue
 		}
 		then := after.offers(c, b)
-		return slices.ContainsFunc(n.offers(c, b), func(in *model.Input) bool {
-			return !slices.ContainsFunc(then, func(x *model.Input) bool { return reflect.DeepEqual(x, in) })
-		})
-	})
+		for i := range now {
+			found := false
+			for j := range then {
+				if inputEqual(now[i], then[j]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // kernelTakes steps the kernel on what waits for it, from any source.
 func (ms *moves) kernelTakes() {
 	c, n := ms.c, ms.n
-	take := func(q func(m *Node) *[]model.Input) {
-		if len(*q(n)) == 0 {
-			return
-		}
-		in := (*q(n))[0]
+	canTicks, canFaults := ms.canSpend(Ticks), ms.canSpend(Faults)
+	baseMask := uint8(0)
+	if len(n.Segs) > 0 {
+		baseMask |= cloneRest
+	}
+	if c.ActBeforeCommit {
+		baseMask |= cloneSlots
+	}
+	take := func(mask uint8, in model.Input, popQ func(m *Node) model.Input) {
 		if in.Delivery == newDelivery {
 			in.Delivery = model.DeliveryID(max(1, len(n.K.Deliveries)))
 		}
-		do := func(fault bool) func(m *Node) error {
-			return func(m *Node) error {
-				pop(q(m))
-				return m.step(c, in, fault)
-			}
-		}
-		ms.add(labelf("kernel takes %v", &in), do(false))
-		// Any input may be the first to tell of time gone by: the machine slept.
-		ms.spend(Ticks, labelf("the clock moves, and kernel takes %v", &in), func(m *Node) error {
-			late := pop(q(m))
-			late.Delivery, late.At = in.Delivery, m.K.Now+c.IdleAfter
-			return m.step(c, late, false)
+		mask |= baseMask
+		ms.addMask(mask, labelf("kernel takes %v", &in), func(m *Node) error {
+			popQ(m)
+			return m.step(c, in, false)
 		})
-		ms.spend(Faults, labelf("kernel takes %v, which fails its self-checks", &in), do(true))
-	}
-	for s := range n.Slots {
-		take(func(m *Node) *[]model.Input { return &m.Slots[s].FromMCP })
-		take(func(m *Node) *[]model.Input { return &m.Slots[s].ToKernel })
-		take(func(m *Node) *[]model.Input { return &m.Slots[s].FromSup })
-	}
-	take(func(m *Node) *[]model.Input { return &m.FromClient })
-	for p, w := range n.Parts {
-		if w.Made && !w.Open && !w.Lost {
-			ms.spend(Gone, labelf("the provider deletes p%d's session", p), func(m *Node) error {
-				m.Parts[p].Lost = true
-				return nil
+		// Any input may be the first to tell of time gone by: the machine slept.
+		if canTicks {
+			ms.spendMask(mask, Ticks, labelf("the clock moves, and kernel takes %v", &in), func(m *Node) error {
+				late := popQ(m)
+				late.Delivery, late.At = in.Delivery, m.K.Now+c.IdleAfter
+				return m.step(c, late, false)
+			})
+		}
+		if canFaults {
+			ms.spendMask(mask, Faults, labelf("kernel takes %v, which fails its self-checks", &in), func(m *Node) error {
+				popQ(m)
+				return m.step(c, in, true)
 			})
 		}
 	}
-	step := func(in model.Input) func(m *Node) error {
-		return func(m *Node) error { return m.step(c, in, false) }
+	for s := range n.Slots {
+		w := &n.Slots[s]
+		if len(w.FromMCP) > 0 {
+			take(cloneSlots, w.FromMCP[0], func(m *Node) model.Input { return pop(&m.Slots[s].FromMCP) })
+		}
+		if len(w.ToKernel) > 0 {
+			take(cloneSlots, w.ToKernel[0], func(m *Node) model.Input { return pop(&m.Slots[s].ToKernel) })
+		}
+		if len(w.FromSup) > 0 {
+			take(cloneSlots, w.FromSup[0], func(m *Node) model.Input { return pop(&m.Slots[s].FromSup) })
+		}
 	}
-	ms.spend(Ticks, labelf("the clock ticks"), step(model.Input{Kind: model.ITick, At: n.K.Now + 1}))
-	for t, th := range n.D.Threads {
-		if th.Exists {
-			ms.spend(Views, labelf("a client shows t%d: %v", t, !th.Open),
-				step(model.Input{Kind: model.IView, Thread: model.ThreadID(t), Open: !th.Open}))
+	if len(n.FromClient) > 0 {
+		take(0, n.FromClient[0], func(m *Node) model.Input { return pop(&m.FromClient) })
+	}
+	if ms.canSpend(Gone) {
+		for p, w := range n.Parts {
+			if w.Made && !w.Open && !w.Lost {
+				ms.spendMask(cloneParts, Gone, labelf("the provider deletes p%d's session", p), func(m *Node) error {
+					m.Parts[p].Lost = true
+					return nil
+				})
+			}
+		}
+	}
+	if canTicks {
+		ms.spendMask(baseMask, Ticks, labelf("the clock ticks"), func(m *Node) error {
+			return m.step(c, model.Input{Kind: model.ITick, At: n.K.Now + 1}, false)
+		})
+	}
+	if ms.canSpend(Views) {
+		for t, th := range n.D.Threads {
+			if th.Exists {
+				in := model.Input{Kind: model.IView, Thread: model.ThreadID(t), Open: !th.Open}
+				ms.spendMask(baseMask, Views, labelf("a client shows t%d: %v", t, !th.Open), func(m *Node) error {
+					return m.step(c, in, false)
+				})
+			}
 		}
 	}
 }
@@ -313,17 +403,17 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 		}
 	}
 	ms.add(labelf("provider handles %v", &e), take(func(m *Node, x heard) { worldHandle(c, m, x) }))
-	if canRefuse(n, e) {
+	if ms.canSpend(Fails) && canRefuse(n, e) {
 		ms.spend(Fails, labelf("provider refuses %v", &e), take(func(m *Node, x heard) { worldRefuses(m, x) }))
 	}
-	if e.Kind == model.EStart {
+	if e.Kind == model.EStart && ms.canSpend(ProcHangs) {
 		ms.spend(ProcHangs, labelf("slot %d's process (gen %d) hangs as it starts", s, e.Gen), take(func(m *Node, x heard) {
 			worldHandle(c, m, x)
 			pop(&m.Slots[s].FromSup)
 			m.Slots[s].Hung = true
 		}))
 	}
-	if e.Kind == model.EPrompt && promptTakeable(n, e) {
+	if e.Kind == model.EPrompt && ms.canSpend(ProcDeaths) && promptTakeable(n, e) {
 		ms.spend(ProcDeaths, labelf("provider takes %v and dies before acknowledging", &e), take(func(m *Node, x heard) {
 			for _, u := range append(slices.Clip(m.Parts[e.Part].Unread), x) {
 				takePrompt(m, u)
@@ -335,66 +425,80 @@ func (ms *moves) providerTakes(s int, e model.Effect) {
 
 // sessionActs is what p's open session w does by itself.
 func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
-	for _, t := range w.Tasks {
-		if !t.Serves {
-			ms.ends(labelf("p%d's background task %d ends", p, t.Item), func(m *Node) error {
-				m.endTask(p, t.Item)
+	if ms.all {
+		for _, t := range w.Tasks {
+			if !t.Serves {
+				ms.ends(labelf("p%d's background task %d ends", p, t.Item), func(m *Node) error {
+					m.endTask(p, t.Item)
+					return nil
+				})
+			}
+		}
+	}
+	// The agent changes one of its own settings, as Claude Code leaving plan mode does.
+	if ms.canSpend(Configs) {
+		for _, id := range settingIDs {
+			ms.spend(Configs, labelf("p%d's agent sets its %s", p, id), func(m *Node) error {
+				m.NextValue++
+				st := model.Setting{ID: id, Value: "a" + strconv.Itoa(m.NextValue)}
+				m.Parts[p].Settings = setSetting(w.Settings, st)
+				m.emit(p, model.Input{Ev: model.EvConfig, Settings: []model.Setting{st}})
 				return nil
 			})
 		}
 	}
-	// The agent changes one of its own settings, as Claude Code leaving plan mode does.
-	for _, id := range settingIDs {
-		ms.spend(Configs, labelf("p%d's agent sets its %s", p, id), func(m *Node) error {
+	if ms.canSpend(Titles) {
+		ms.spend(Titles, labelf("p%d's agent names its session", p), func(m *Node) error {
 			m.NextValue++
-			st := model.Setting{ID: id, Value: fmt.Sprintf("a%d", m.NextValue)}
-			m.Parts[p].Settings = setSetting(w.Settings, st)
-			m.emit(p, model.Input{Ev: model.EvConfig, Settings: []model.Setting{st}})
+			m.Parts[p].Rec.Title = "a" + strconv.Itoa(m.NextValue)
+			m.emit(p, model.Input{Ev: model.EvTitle, Text: m.Parts[p].Rec.Title})
 			return nil
 		})
 	}
-	ms.spend(Titles, labelf("p%d's agent names its session", p), func(m *Node) error {
-		m.NextValue++
-		m.Parts[p].Rec.Title = fmt.Sprintf("a%d", m.NextValue)
-		m.emit(p, model.Input{Ev: model.EvTitle, Text: m.Parts[p].Rec.Title})
-		return nil
-	})
 	if w.Item != 0 {
 		// It may outlive its turn, as a command Codex runs on does.
-		ms.spend(Items, labelf("p%d's item %d streams its text", p, w.Item), func(m *Node) error {
-			m.emit(p, model.Input{Ev: model.EvAppend, Item: w.Item, Text: "x"})
-			return nil
-		})
-		ms.ends(labelf("p%d's item %d ends", p, w.Item), func(m *Node) error {
-			m.Parts[p].Item = 0
-			m.emit(p, model.Input{Ev: model.EvItem, Item: w.Item, Turn: w.ItemTurn, Status: model.ItemDone})
-			return nil
-		})
+		if ms.canSpend(Items) {
+			ms.spend(Items, labelf("p%d's item %d streams its text", p, w.Item), func(m *Node) error {
+				m.emit(p, model.Input{Ev: model.EvAppend, Item: w.Item, Text: "x"})
+				return nil
+			})
+		}
+		if ms.all {
+			ms.ends(labelf("p%d's item %d ends", p, w.Item), func(m *Node) error {
+				m.Parts[p].Item = 0
+				m.emit(p, model.Input{Ev: model.EvItem, Item: w.Item, Turn: w.ItemTurn, Status: model.ItemDone})
+				return nil
+			})
+		}
 	}
-	ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
-		m.NextReq++
-		push(&m.Parts[p].Reqs, reqW{m.NextReq, w.Turn})
-		m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
-		return nil
-	})
-	for _, r := range w.Reqs {
-		ms.spend(Requests, labelf("p%d's agent withdraws request %d", p, r.ID), func(m *Node) error {
-			m.Parts[p].closes(r.ID)
-			m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: r.ID})
-			m.interrupted(p)
+	if ms.canSpend(Requests) {
+		ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
+			m.NextReq++
+			push(&m.Parts[p].Reqs, reqW{m.NextReq, w.Turn})
+			m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
 			return nil
 		})
+		for _, r := range w.Reqs {
+			ms.spend(Requests, labelf("p%d's agent withdraws request %d", p, r.ID), func(m *Node) error {
+				m.Parts[p].closes(r.ID)
+				m.emit(p, model.Input{Ev: model.EvRequestClosed, Request: r.ID})
+				m.interrupted(p)
+				return nil
+			})
+		}
 	}
 	if w.Turn == 0 {
-		ms.spend(SelfTurns, labelf("p%d's provider starts a turn by itself", p), func(m *Node) error {
-			m.NextTurn++
-			m.Parts[p].Turn = m.NextTurn
-			m.Parts[p].Rec = recW{Turn: m.NextTurn, Self: true, Title: w.Rec.Title}
-			*at(&m.Had, m.NextTurn) = int8(len(w.Ctx))
-			m.emit(p, model.Input{Ev: model.EvTurnStarted, Turn: m.NextTurn})
-			return nil
-		})
-		if !w.Stale {
+		if ms.canSpend(SelfTurns) {
+			ms.spend(SelfTurns, labelf("p%d's provider starts a turn by itself", p), func(m *Node) error {
+				m.NextTurn++
+				m.Parts[p].Turn = m.NextTurn
+				m.Parts[p].Rec = recW{Turn: m.NextTurn, Self: true, Title: w.Rec.Title}
+				*at(&m.Had, m.NextTurn) = int8(len(w.Ctx))
+				m.emit(p, model.Input{Ev: model.EvTurnStarted, Turn: m.NextTurn})
+				return nil
+			})
+		}
+		if !w.Stale && ms.canSpend(Outside) {
 			// It finishes, and maiD learns of it only when it next sends (the adapter's stale
 			// check) or opens the session.
 			ms.spend(Outside, labelf("a turn runs on p%d's session outside maiD", p), func(m *Node) error {
@@ -406,7 +510,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		}
 		return
 	}
-	if !ms.c.NoResume { // ACP reports none
+	if !ms.c.NoResume && ms.canSpend(Tasks) { // ACP reports none
 		for _, serves := range []bool{false, true} {
 			ms.join = serves
 			ms.spend(Tasks, labelf("turn %d starts a background task, which ends only when stopped: %v", w.Turn, serves), func(m *Node) error {
@@ -418,7 +522,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		}
 		ms.join = false
 	}
-	if w.Item == 0 {
+	if w.Item == 0 && ms.canSpend(Items) {
 		ms.spend(Items, labelf("turn %d starts an item", w.Turn), func(m *Node) error {
 			m.NextItem++
 			m.Parts[p].Item, m.Parts[p].ItemTurn = m.NextItem, w.Turn
@@ -428,25 +532,31 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 	}
 	if !w.Hung {
 		if !w.asks() {
-			ms.spend(Fails, labelf("turn %d fails", w.Turn), func(m *Node) error {
-				m.endTurn(p, false, true)
-				return nil
-			})
-			ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
-				m.endTurn(p, false, false)
-				return nil
-			})
-			if len(w.Unread) > 0 {
-				ms.ends(labelf("turn %d reads d%d", w.Turn, w.Unread[0].Delivery), func(m *Node) error {
-					m.reads(p)
+			if ms.canSpend(Fails) {
+				ms.spend(Fails, labelf("turn %d fails", w.Turn), func(m *Node) error {
+					m.endTurn(p, false, true)
 					return nil
 				})
 			}
+			if ms.all {
+				ms.ends(labelf("turn %d ends on its own", w.Turn), func(m *Node) error {
+					m.endTurn(p, false, false)
+					return nil
+				})
+				if len(w.Unread) > 0 {
+					ms.ends(labelf("turn %d reads d%d", w.Turn, w.Unread[0].Delivery), func(m *Node) error {
+						m.reads(p)
+						return nil
+					})
+				}
+			}
 		}
-		ms.spend(Hangs, labelf("turn %d hangs: it ignores interrupt", w.Turn), func(m *Node) error {
-			m.Parts[p].Hung = true
-			return nil
-		})
+		if ms.canSpend(Hangs) {
+			ms.spend(Hangs, labelf("turn %d hangs: it ignores interrupt", w.Turn), func(m *Node) error {
+				m.Parts[p].Hung = true
+				return nil
+			})
+		}
 	}
 }
 

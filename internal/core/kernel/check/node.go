@@ -142,20 +142,48 @@ func (n *Node) has(p model.ParticipantID, d model.DeliveryID) bool {
 	return n.Deliveries[d].Taken > 0 && n.Deliveries[d].Key == n.Parts[p].Key
 }
 
-func (n *Node) clone() *Node {
+const (
+	cloneSlots uint8 = 1 << iota
+	cloneParts
+	cloneDeliveries
+	cloneRest
+	cloneAll = cloneSlots | cloneParts | cloneDeliveries | cloneRest
+)
+
+func (n *Node) clone(mask uint8) *Node {
 	m := *n
 	m.Pending = slices.Clip(n.Pending)
-	m.Slots = slices.Clone(n.Slots)
-	m.Parts = slices.Clone(n.Parts)
-	m.Deliveries = slices.Clone(n.Deliveries)
-	m.Responds = slices.Clone(n.Responds)
-	m.Had = slices.Clone(n.Had)
-	m.SpawnLeft = slices.Clone(n.SpawnLeft)
+	if mask&cloneSlots != 0 {
+		m.Slots = slices.Clone(n.Slots)
+	} else {
+		m.Slots = slices.Clip(n.Slots)
+	}
+	if mask&cloneParts != 0 {
+		m.Parts = slices.Clone(n.Parts)
+	} else {
+		m.Parts = slices.Clip(n.Parts)
+	}
+	if mask&cloneDeliveries != 0 {
+		m.Deliveries = slices.Clone(n.Deliveries)
+	} else {
+		m.Deliveries = slices.Clip(n.Deliveries)
+	}
+	if mask&cloneRest != 0 {
+		m.Responds = slices.Clone(n.Responds)
+		m.Had = slices.Clone(n.Had)
+		m.SpawnLeft = slices.Clone(n.SpawnLeft)
+		m.Acked = slices.Clone(n.Acked)
+		m.Segs = slices.Clone(n.Segs)
+	} else {
+		m.Responds = slices.Clip(n.Responds)
+		m.Had = slices.Clip(n.Had)
+		m.SpawnLeft = slices.Clip(n.SpawnLeft)
+		m.Acked = slices.Clip(n.Acked)
+		m.Segs = slices.Clip(n.Segs)
+	}
 	m.FromClient = slices.Clip(n.FromClient)
 	m.Script = slices.Clip(n.Script)
-	m.Acked = slices.Clone(n.Acked)
 	m.Violations = slices.Clip(n.Violations)
-	m.Segs = slices.Clone(n.Segs)
 	return &m
 }
 

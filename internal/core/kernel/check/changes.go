@@ -14,7 +14,7 @@ import (
 )
 
 // encs are encoders used again: a search encodes gigabytes.
-var encs = sync.Pool{New: func() any { return new(model.Enc) }}
+var encs = sync.Pool{New: func() any { return &model.Enc{B: make([]byte, 0, 512)} }}
 
 func encoder(noRevs bool) *model.Enc {
 	e := encs.Get().(*model.Enc)

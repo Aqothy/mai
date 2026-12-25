@@ -5,6 +5,7 @@ import (
 	"hash/maphash"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	k "github.com/Aqothy/maiD/internal/core/kernel"
@@ -124,12 +125,13 @@ const newDelivery model.DeliveryID = -1
 
 // choices are the commands a client offers its person in state s: every command there is, on
 // everything it applies to.
-func choices(c *Config, n *Node) []*model.Input {
+func choices(c *Config, n *Node) []model.Input {
 	s := &n.D.State
-	out := make([]*model.Input, 0, 64)
-	add := func(in model.Input) { out = append(out, &in) }
+	out := make([]model.Input, 0, 64)
+	add := func(in model.Input) { out = append(out, in) }
 	inst := c.instance(len(s.Parts))
-	value := func(prefix string) string { return fmt.Sprintf("%s%d", prefix, n.NextValue+1) }
+	nextVal := strconv.Itoa(n.NextValue + 1)
+	valC, valR, valN := "c"+nextVal, "r"+nextVal, "n"+nextVal
 	newThread := model.ThreadID(len(s.Threads))
 	if gap := slices.IndexFunc(s.Threads, func(th model.Thread) bool { return !th.Exists }); gap >= 0 {
 		newThread = model.ThreadID(gap)
@@ -146,8 +148,8 @@ func choices(c *Config, n *Node) []*model.Input {
 			pt := s.Parts[p]
 			add(model.Input{Cmd: model.CSend, Thread: t, Part: p, Delivery: newDelivery})
 			add(model.Input{Cmd: model.CSend, Thread: t, Part: p, Delivery: newDelivery, Steer: true})
-			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: value("c")}}})
-			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: value("r")}}})
+			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: valC}}})
+			add(model.Input{Cmd: model.CConfig, Part: p, Settings: []model.Setting{{ID: settingIDs[0], Value: valR}}})
 			if pt.Session == model.SLive {
 				add(model.Input{Cmd: model.CPartRelease, Part: p})
 			}
@@ -162,11 +164,11 @@ func choices(c *Config, n *Node) []*model.Input {
 			add(model.Input{Cmd: model.CStop, Thread: t, Tree: tree})
 			add(model.Input{Cmd: model.CStop, Thread: t, Tree: tree, Force: true})
 		}
-		add(model.Input{Cmd: model.CUpdate, Thread: t, Fields: model.FieldTitle, Text: value("n")})
+		add(model.Input{Cmd: model.CUpdate, Thread: t, Fields: model.FieldTitle, Text: valN})
 		add(model.Input{Cmd: model.CUpdate, Thread: t, Fields: model.FieldArchive | model.FieldPin, Archive: !th.Archived, Pin: !th.Archived})
 		add(model.Input{Cmd: model.CDelete, Thread: t})
 		if room && len(th.Log) > 0 {
-			fork := model.Input{Cmd: model.CFork, Thread: newThread, Turn: th.Log[len(th.Log)-1], Instance: inst, Text: value("n")}
+			fork := model.Input{Cmd: model.CFork, Thread: newThread, Turn: th.Log[len(th.Log)-1], Instance: inst, Text: valN}
 			add(fork)
 			fork.Delivery = newDelivery
 			add(fork)
@@ -198,8 +200,8 @@ func choices(c *Config, n *Node) []*model.Input {
 	if room {
 		create := model.Input{Cmd: model.CCreate, Thread: newThread, Instance: inst, Project: model.NoProject}
 		add(create)
-		create.Text = value("n")
-		create.Delivery, create.Settings = newDelivery, []model.Setting{{ID: settingIDs[0], Value: value("c")}}
+		create.Text = valN
+		create.Delivery, create.Settings = newDelivery, []model.Setting{{ID: settingIDs[0], Value: valC}}
 		add(create)
 		add(model.Input{Cmd: model.CImport, Thread: newThread, Instance: inst, Project: model.NoProject, Text: "k"})
 	}
@@ -234,17 +236,17 @@ func choices(c *Config, n *Node) []*model.Input {
 // answers are what the person does about what waits for them: they send a held message now,
 // answer a request, continue a thread that has work waiting, by a message of their own, or Force stop or
 // delete one whose agent ignored their Stop.
-func answers(n *Node) []*model.Input {
-	var out []*model.Input
+func answers(n *Node) []model.Input {
+	var out []model.Input
 	s := n.D
 	for d, dl := range s.Deliveries {
 		if dl.State == model.DHeld {
-			out = append(out, &model.Input{Cmd: model.CSendNow, Delivery: model.DeliveryID(d)})
+			out = append(out, model.Input{Cmd: model.CSendNow, Delivery: model.DeliveryID(d)})
 		}
 	}
 	for r, rq := range s.Requests {
 		if rq.Exists && rq.State == model.ReqOpen && rq.Answer == "" {
-			out = append(out, &model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
+			out = append(out, model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
 		}
 	}
 	for t, th := range s.Threads {
@@ -259,11 +261,11 @@ func answers(n *Node) []*model.Input {
 					to = p
 				}
 			}
-			out = append(out, &model.Input{Cmd: model.CSend, Thread: model.ThreadID(t), Part: to, Delivery: newDelivery, Steer: true})
+			out = append(out, model.Input{Cmd: model.CSend, Thread: model.ThreadID(t), Part: to, Delivery: newDelivery, Steer: true})
 		}
 		if hung(n, model.ThreadID(t)) {
-			out = append(out, &model.Input{Cmd: model.CStop, Thread: model.ThreadID(t), Force: true},
-				&model.Input{Cmd: model.CDelete, Thread: model.ThreadID(t)})
+			out = append(out, model.Input{Cmd: model.CStop, Thread: model.ThreadID(t), Force: true},
+				model.Input{Cmd: model.CDelete, Thread: model.ThreadID(t)})
 		}
 	}
 	return out

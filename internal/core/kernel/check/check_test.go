@@ -1,10 +1,12 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +21,9 @@ func TestMain(m *testing.M) {
 		Work(Task.Do)
 		return
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	pool.Close()
+	os.Exit(code)
 }
 
 var pool = NewPool(func() *exec.Cmd {
@@ -41,12 +45,37 @@ func do(t *testing.T, task Task) Answer {
 	return a
 }
 
+// heavyFirst puts the slowest scopes last so Go's LIFO parallel subtest scheduling starts them
+// immediately instead of letting them straggle behind faster scopes.
+func scopeWeight(c Config) int {
+	w := int(c.Budget[Free]) * 100
+	if len(c.Spawns) > 0 {
+		w += 50
+	}
+	if c.Threads > 1 {
+		w += 20
+	}
+	if !c.Shared {
+		w += 10
+	}
+	return w
+}
+
 func TestScopes(t *testing.T) {
 	t.Parallel()
-	for i, c := range Scopes() {
+	scopes := Scopes()
+	order := make([]int, 0, len(scopes))
+	for i, c := range scopes {
 		if testing.Short() && c.Budget[Free] > 0 {
 			continue // these hold most of the states, and the walks give any command too
 		}
+		order = append(order, i)
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(scopeWeight(scopes[a]), scopeWeight(scopes[b]))
+	})
+	for _, i := range order {
+		c := scopes[i]
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 			t.Log(do(t, Task{Scope: i}).Result)

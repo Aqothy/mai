@@ -133,6 +133,17 @@ func (p *Pool) Do(t Task) (a Answer, err error) {
 	return a, err
 }
 
+// Close ends every started worker process and waits for it, so child CPU time is accounted
+// cleanly on exit.
+func (p *Pool) Close() {
+	for range cap(p.idle) {
+		if w := <-p.idle; w != nil {
+			_ = w.in.Close()
+			_ = w.cmd.Wait()
+		}
+	}
+}
+
 // Work does the tasks a Pool sends this process.
 func Work(do func(Task) Answer) {
 	runtime.GOMAXPROCS(1)
