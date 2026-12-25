@@ -44,13 +44,21 @@ func do(t *testing.T, task Task) Answer {
 func TestScopes(t *testing.T) {
 	t.Parallel()
 	for i, c := range Scopes() {
-		if testing.Short() && c.Budget[Free] > 0 {
-			continue // these hold most of the states, and the walks give any command too
+		run := func(name, first string) {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				t.Log(do(t, Task{Scope: i, First: first}).Result)
+			})
 		}
-		t.Run(c.Name, func(t *testing.T) {
-			t.Parallel()
-			t.Log(do(t, Task{Scope: i}).Result)
-		})
+		switch {
+		case c.Budget[Free] == 0:
+			run(c.Name, "")
+		case !testing.Short(): // the walks give any command too
+			// These hold most of the states. A search uses one core, so each is split to use them all.
+			for k := model.CKind(0); known(k); k++ {
+				run(c.Name+"/"+k.String(), k.String())
+			}
+		}
 	}
 }
 

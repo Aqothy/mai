@@ -2,7 +2,7 @@
 import Foundation
 
 /// Deterministic Markdown content for the chat benchmarks and renderer tests.
-enum ChatMarkdownFixtures {
+nonisolated enum ChatMarkdownFixtures {
     static let componentCatalog: String = [
         prose,
         headings,

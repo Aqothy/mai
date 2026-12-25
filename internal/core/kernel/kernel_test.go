@@ -455,6 +455,17 @@ func TestContainedEvent(t *testing.T) {
 	if e := c.only(b, model.ERelease); err != seeded || e.Why != model.WhyCut {
 		t.Fatalf("err %v, %+v, want p0's session ended", err, e)
 	}
+	// An answer that fails once its session has closed ends nothing more.
+	c = shared(t, resumable)
+	c.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	release = c.only(c.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}), model.ERelease)
+	interrupt := c.only(c.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 9}), model.EInterrupt)
+	c.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 9})
+	c.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID})
+	b, err = c.s.Contained(model.Input{Kind: model.IEvent, Slot: c.s.Parts[0].Slot, Gen: 1, Ev: model.EvDone, Effect: interrupt.ID}, once(seeded))
+	if err != seeded || len(b.Effects) != 0 {
+		t.Fatalf("err %v, effects %v", err, b.Effects)
+	}
 	// Nothing the old session says is taken, and the next message waits until it has ended.
 	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1})
 	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 5})

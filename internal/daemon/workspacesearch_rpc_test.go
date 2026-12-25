@@ -50,6 +50,7 @@ func searchUntilWarm(t *testing.T, client *recordingClient, params wire.Workspac
 }
 
 func TestWorkspaceSearchFilesForDraftCwdAndThread(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	root := client.addProject(t, newWorkspaceFixture(t))
@@ -74,6 +75,7 @@ func TestWorkspaceSearchFilesForDraftCwdAndThread(t *testing.T) {
 // A draft searches only where the daemon may work: a project or a folder
 // inside one. Anything else is refused before an index is made for it.
 func TestWorkspaceSearchFilesOnlyInProjects(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	base := canonicalTempDir(t)
@@ -112,6 +114,7 @@ func TestWorkspaceSearchFilesOnlyInProjects(t *testing.T) {
 // Root and query validation is owned by workspacesearch; these cases cover
 // the daemon's own threadId/cwd resolution.
 func TestWorkspaceSearchFilesRejectsInvalidRequests(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 

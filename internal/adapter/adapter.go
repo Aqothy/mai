@@ -117,7 +117,7 @@ type Interrupt struct{ Turn string }
 // StopTask sent before maiD heard of that still has its outcome. Failed means it stays open, since it
 // had work after all; that work ends with it if Why is WhyPerson and it is a background task, and
 // whatever it is if Why is WhyCut. That never fails, also if the session isn't open yet, and voids
-// the session's other commands.
+// what the session was sent before it. maiD may send another after it, which has its outcome too.
 type Release struct{ Why model.Why }
 
 // StopTask ends one background task, whose ItemUpsert comes before or after the outcome.

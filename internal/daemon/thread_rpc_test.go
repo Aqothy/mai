@@ -38,6 +38,7 @@ func entryTexts(turn orchestration.TurnView) []string {
 // A chat streams to every client watching it, shows in their thread lists,
 // and reopens from what the daemon kept after a restart.
 func TestChatStreamsToEveryClientAndReopensAfterRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestServerAt(t, dir)
 	startFakeACPAgent(t, s, "agent")
@@ -75,6 +76,7 @@ func TestChatStreamsToEveryClientAndReopensAfterRestart(t *testing.T) {
 // A permission request reaches every client; another one answers it with an
 // action the request offered, and the agent gets that action.
 func TestAnotherClientAnswersAPermissionRequest(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	url := newWSTestServer(t, s)
@@ -113,6 +115,7 @@ func TestAnotherClientAnswersAPermissionRequest(t *testing.T) {
 
 // A command is exactly one body; one the engine refuses says why.
 func TestCommandsAreValidatedAtTheBoundary(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := newRecordingClient(t, s)
 	title := "x"
@@ -137,6 +140,7 @@ func TestCommandsAreValidatedAtTheBoundary(t *testing.T) {
 // A client gets a thread's events only while subscribed; a subscribe that
 // failed leaves nothing behind.
 func TestUnsubscribedThreadSendsNothing(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -174,6 +178,7 @@ func TestUnsubscribedThreadSendsNothing(t *testing.T) {
 // A client that subscribes mid-turn folds the snapshot and the events after
 // it to exactly what the turn ends as: none lost, none twice.
 func TestSubscribingMidTurnMissesNothing(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	url := newWSTestServer(t, s)
@@ -222,6 +227,7 @@ func TestSubscribingMidTurnMissesNothing(t *testing.T) {
 // A client folding the queue's events, by position, has the queue's order
 // after a message moves, as the snapshot does.
 func TestQueueOrderReachesClients(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -274,6 +280,7 @@ func TestQueueOrderReachesClients(t *testing.T) {
 // events carry only their metadata, so a chat full of images can't outgrow
 // a client's frame limit, and each image is fetched by ID.
 func TestAttachmentDataTravelsOutsideTheThread(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -314,6 +321,7 @@ func TestAttachmentDataTravelsOutsideTheThread(t *testing.T) {
 // later client's snapshot: slash commands, the title it set, its usage, and
 // a setting changed from the app.
 func TestAgentMetadataReachesClients(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -349,6 +357,7 @@ func TestAgentMetadataReachesClients(t *testing.T) {
 // agent replays of it, and its folder becomes a project. Importing it again
 // is refused, as is an agent that can't reopen sessions.
 func TestImportedSessionShowsItsHistory(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	history := t.TempDir()
 	if err := os.WriteFile(filepath.Join(history, "external-session.json"), []byte(`["earlier prompt"]`), 0o644); err != nil {
@@ -392,6 +401,7 @@ func TestImportedSessionShowsItsHistory(t *testing.T) {
 // the chat; the person's message carrying it is the fork's first, sent as
 // written and nothing added.
 func TestForkOfAnAgentThatCantForkSendsThePreviewedSummary(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	history := t.TempDir()
 	startFakeACPAgent(t, s, "agent", "-history", history)
@@ -447,6 +457,7 @@ func TestForkOfAnAgentThatCantForkSendsThePreviewedSummary(t *testing.T) {
 // A client that stops reading is closed once its queue overflows, without
 // holding up a client that keeps up; it recovers from one snapshot.
 func TestSlowClientIsClosedAndRecoversFromASnapshot(t *testing.T) {
+	// Not parallel: its observer has to keep up with a flood.
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	url := newWSTestServer(t, s)
@@ -539,8 +550,9 @@ func TestSlowClientIsClosedAndRecoversFromASnapshot(t *testing.T) {
 // A client whose link goes silent stops answering pings and is dropped, while
 // one that keeps reading stays.
 func TestClientThatStopsAnsweringPingsIsDropped(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
-	s.pingInterval = 50 * time.Millisecond
+	s.pingInterval = time.Second // also how long a live client may wait for a core
 	url := newWSTestServer(t, s)
 	connected := func() int {
 		s.rpcMu.Lock()
@@ -565,6 +577,7 @@ func TestClientThatStopsAnsweringPingsIsDropped(t *testing.T) {
 // One call hanging on a registry fetch, as a slow provider start would,
 // doesn't hold up other calls on the same connection.
 func TestSlowCallDoesNotBlockConnection(t *testing.T) {
+	t.Parallel()
 	fetching, release := make(chan struct{}, 1), make(chan struct{})
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fetching <- struct{}{}
@@ -590,6 +603,7 @@ func TestSlowCallDoesNotBlockConnection(t *testing.T) {
 }
 
 func TestRunWebSocketDoesNotStartAfterServerClosed(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)

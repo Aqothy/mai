@@ -128,6 +128,7 @@ func TestRemovingACustomAgentStopsItAndFreesItsName(t *testing.T) {
 // A removal waits for a start in progress. That start must not report an agent
 // that is about to go as started, and the agent must not survive.
 func TestRemovingAnAgentDuringItsStartWins(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	client := dialRecordingClient(t, newWSTestServer(t, s))
 	work := t.TempDir()
@@ -169,6 +170,7 @@ func TestRemovingAnAgentDuringItsStartWins(t *testing.T) {
 }
 
 func TestEditingACustomAgentKeepsItsChatsAndMovesItToTheNewDefinition(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	registry := s.acpRegistry
 	client := dialRecordingClient(t, newWSTestServer(t, s))

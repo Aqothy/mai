@@ -165,7 +165,7 @@ final class TranscriptController {
     func attach(_ host: any DisplayViewportHost) { canvas.attach(host) }
     func detach(_ host: any DisplayViewportHost) { canvas.detach(host) }
     func viewportDidChange() { canvas.viewportDidChange() }
-    func jumpToEnd(animated: Bool) { canvas.jumpToEnd(animated: animated) }
+    func jumpToEnd() { canvas.jumpToEnd() }
     func noteExpansion() { canvas.noteExpansion() }
     func setSelection(_ newSelection: DisplaySelection?) { canvas.setSelection(newSelection) }
     func selectAll() { canvas.selectAll() }

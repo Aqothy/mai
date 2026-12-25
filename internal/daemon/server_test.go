@@ -21,6 +21,7 @@ import (
 
 // An instance whose definition can't run says why when it is started.
 func TestStartingABrokenInstanceDefinitionSaysWhy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		spec provider.InstanceSpec
@@ -43,6 +44,7 @@ func TestStartingABrokenInstanceDefinitionSaysWhy(t *testing.T) {
 // Restarting a provider ends the turns its old process ran, and cancels
 // their open requests: the old process can no longer settle or answer them.
 func TestProviderRestartEndsTheOldProcessesTurnsAndRequests(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)
@@ -84,6 +86,7 @@ func TestProviderRestartEndsTheOldProcessesTurnsAndRequests(t *testing.T) {
 // killing only the direct child would leak the agent it spawned. The fake
 // agent runs behind a shell that doesn't exec it, as a grandchild.
 func TestProviderCloseKillsWrappedAgentProcessTree(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	pidPath := t.TempDir() + "/agent.pid"
 	inner := fmt.Sprintf("MAID_DAEMON_ACP_HELPER=1 '%s' -test.run=TestHelperProcess -- -linger -pidfile '%s'; exit $?", os.Args[0], pidPath)
@@ -104,6 +107,7 @@ func TestProviderCloseKillsWrappedAgentProcessTree(t *testing.T) {
 // An engine that can't commit stops, and the daemon shuts down and returns
 // the error from RunWebSocket, so main owns the exit.
 func TestEngineFailureClosesServerAndSurfacesFromRunWebSocket(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	runErr := make(chan error, 1)
@@ -140,6 +144,7 @@ func TestEngineFailureClosesServerAndSurfacesFromRunWebSocket(t *testing.T) {
 // a suspended phone: the daemon's writes to it block, and only the pings
 // would have given up on it.
 func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
+	// Not parallel: a probe that waits for a core closes the connection it probes.
 	s := newTestServer(t)
 	s.pingInterval = time.Hour
 	attachment, err := s.engine.StoreAttachment(strings.Repeat("a", 4<<20))
@@ -183,6 +188,7 @@ func TestCloseDoesNotWaitForAClientThatStoppedReading(t *testing.T) {
 
 // Closing the daemon stops a lingering agent within its grace periods.
 func TestCloseStopsLingeringAgent(t *testing.T) {
+	// Not parallel: it times Close.
 	dir := t.TempDir()
 	s := newTestServer(t)
 	// An agent that ignores stdin closing and SIGTERM takes both of its

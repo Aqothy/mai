@@ -47,6 +47,7 @@ func canonicalTempDir(t *testing.T) string {
 // One client's change reaches every client's list; adding a folder from two
 // clients at once makes one project; the list survives a restart.
 func TestProjectListIsSharedAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestServerAt(t, dir)
 	url := newWSTestServer(t, s)
@@ -102,6 +103,7 @@ func TestProjectListIsSharedAndSurvivesRestart(t *testing.T) {
 
 // project.add takes only an existing absolute directory.
 func TestProjectAddRefusesWhatIsNoFolder(t *testing.T) {
+	t.Parallel()
 	client := newRecordingClient(t, newTestServer(t))
 	root := t.TempDir()
 	file := filepath.Join(root, "file.txt")
@@ -125,6 +127,7 @@ func TestProjectAddRefusesWhatIsNoFolder(t *testing.T) {
 // folder inside it, or a folder a chat already works in. Removing a project
 // leaves its chats.
 func TestChatsStartOnlyInProjects(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	startFakeACPAgent(t, s, "agent")
 	client := newRecordingClient(t, s)

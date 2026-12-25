@@ -267,6 +267,9 @@ const (
 	maxStates  = 500
 )
 
+// noticedFile keeps the task that noticed each mutant. It only changes the order they run in.
+const noticedFile = "build/checked/mutate.json"
+
 func (d *driver) checker(mutants []int, say func(string)) error {
 	pool := check.NewPool(func() *exec.Cmd { return exec.Command(filepath.Join(d.dir, "worker")) })
 	scopes := check.Scopes()
@@ -303,8 +306,21 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 	tasks = slices.DeleteFunc(tasks, func(t check.Task) bool { return base[t].States > maxStates })
 	say(fmt.Sprintf("%d blocks of walks and %d scopes pass without a mutant", walkBlocks, len(tasks)-walkBlocks))
 	slices.SortStableFunc(tasks[walkBlocks:], func(a, b check.Task) int { return cmp.Compare(base[a].States, base[b].States) })
+	// What noticed a mutant last time mostly does again, so it goes first.
+	last := map[string]check.Task{}
+	if old, err := os.ReadFile(noticedFile); err == nil {
+		_ = json.Unmarshal(old, &last)
+	}
 	each(len(mutants), func(i int) {
 		m := mutants[i]
+		id := d.mutants[m-1].Name
+		d.mu.Lock()
+		first, ok := last[id]
+		d.mu.Unlock()
+		tasks := tasks
+		if ok && slices.Contains(tasks, first) {
+			tasks = append([]check.Task{first}, tasks...)
+		}
 		for _, t := range tasks {
 			if !base[t].Differs[m] { // it changes nothing there
 				continue
@@ -317,9 +333,15 @@ func (d *driver) checker(mutants []int, say func(string)) error {
 			}
 			if a.Violation != "" {
 				d.notice(m, name(t)+": "+a.Violation)
+				d.mu.Lock()
+				last[id] = t
+				d.mu.Unlock()
 				break
 			}
 		}
 	})
+	if noticed, err := json.Marshal(last); err == nil {
+		_ = os.WriteFile(noticedFile, noticed, 0o600)
+	}
 	return nil
 }

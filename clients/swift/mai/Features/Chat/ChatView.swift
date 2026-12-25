@@ -65,7 +65,7 @@ struct ChatView: View {
             if store.selectedThread != nil {
                 ViewThatFits(in: .vertical) {
                     ChatScrollToBottomButton(scrollState: scrollState) {
-                        scrollState.requestScrollToBottom(animated: true)
+                        scrollState.requestScrollToBottom()
                     }
                     .safeAreaPadding(.vertical)
 

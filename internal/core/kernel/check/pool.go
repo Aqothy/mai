@@ -15,8 +15,9 @@ import (
 
 // Task is one thing to run: a scope, or a block of random walks.
 type Task struct {
-	Scope     int // in Scopes
-	Walks     int // how many, if it is walks
+	Scope     int    // in Scopes
+	First     string // Config's
+	Walks     int    // how many, if it is walks
 	Seed      uint64
 	MaxStates int
 	Mutant    int // kernel/mutate's
@@ -31,7 +32,7 @@ type Answer struct {
 func (t Task) Do() (a Answer) {
 	if t.Walks == 0 {
 		c := Scopes()[t.Scope]
-		c.MaxStates = t.MaxStates
+		c.First, c.MaxStates = t.First, t.MaxStates
 		a.Result = Run(c)
 		return a
 	}

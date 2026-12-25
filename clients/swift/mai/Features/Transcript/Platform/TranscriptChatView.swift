@@ -53,9 +53,7 @@ struct TranscriptChatView: View {
                 scrollState.isNearBottom = isEndVisible
             }
         }
-        .onChange(of: scrollState.bottomScrollRequest) { _, request in
-            controller.jumpToEnd(animated: request.animated)
-        }
+        .onChange(of: scrollState.bottomScrollRequests) { controller.jumpToEnd() }
     }
 
     private func configuredOverlayProvider() -> TranscriptOverlayProvider {

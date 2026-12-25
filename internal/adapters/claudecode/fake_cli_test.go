@@ -426,11 +426,11 @@ func (f *fakeCLI) control(message map[string]any) {
 		})
 	case "stop_task":
 		respond(map[string]any{})
-		f.out(map[string]any{"type": "system", "subtype": "task_notification", "task_id": request["task_id"], "tool_use_id": "toolu_bg", "status": "stopped", "summary": "Stopped", "session_id": f.session})
 		f.line(map[string]any{"type": "attachment", "attachment": map[string]any{
 			"type": "queued_command", "commandMode": "task-notification",
 			"prompt": "<task-notification>\n<task-id>task-bg</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>stopped</status>\n<summary>Stopped</summary>\n</task-notification>",
 		}})
+		f.out(map[string]any{"type": "system", "subtype": "task_notification", "task_id": request["task_id"], "tool_use_id": "toolu_bg", "status": "stopped", "summary": "Stopped", "session_id": f.session})
 	case "interrupt":
 		respond(map[string]any{})
 		if f.slow {

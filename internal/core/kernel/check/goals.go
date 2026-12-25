@@ -34,10 +34,11 @@ func goals(c *Config, n *Node) error {
 	warm := 0
 	for i := range n.D.Parts {
 		p := model.ParticipantID(i)
-		if !hung(n, n.D.Parts[p].Thread) {
-			if err := sessionGoals(c, n, p); err != nil {
-				return err
-			}
+		if hung(n, n.D.Parts[p].Thread) {
+			continue // no release reaches it
+		}
+		if err := sessionGoals(c, n, p); err != nil {
+			return err
 		}
 		if !c.NoResume && quiet(&n.D.State, p) && !n.D.Threads[n.D.Parts[p].Thread].Open {
 			warm++

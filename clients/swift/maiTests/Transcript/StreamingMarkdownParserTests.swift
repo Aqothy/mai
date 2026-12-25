@@ -7,7 +7,7 @@ import Testing
 /// The rows a stream leaves are the rows the message has when opened later:
 /// any chunking of a message ends in the blocks of a one-shot parse, and
 /// committed blocks never change while it streams.
-struct StreamingMarkdownParserTests {
+nonisolated struct StreamingMarkdownParserTests {
     private static let fixtures: [(String, String)] = [
         ("rich", ChatMarkdownFixtures.richBlocks),
         ("code", ChatMarkdownFixtures.codeHeavy),

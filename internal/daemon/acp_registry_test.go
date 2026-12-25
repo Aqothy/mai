@@ -34,6 +34,7 @@ const testACPRegistry = `{
 }`
 
 func TestACPCustomAgentPersistsInPrivateJSON(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	newRegistry := func() *acpRegistry {
 		return newACPRegistry(context.Background(), dataDir, slog.Default(), func(wire.ACPRegistryList) {})
@@ -87,6 +88,7 @@ func TestACPCustomAgentPersistsInPrivateJSON(t *testing.T) {
 // Registry ids name directories that removing an agent deletes, and they come
 // from a remote index. A dot name could also be the daemon's own trash.
 func TestACPRegistrySkipsIDsThatEscapeTheAgentDirectory(t *testing.T) {
+	t.Parallel()
 	agent := func(id string) string {
 		return `{"id":` + strconv.Quote(id) + `,"name":"n","version":"1","distribution":{"npx":{"package":"p"}}}`
 	}

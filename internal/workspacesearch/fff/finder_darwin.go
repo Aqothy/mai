@@ -6,8 +6,8 @@ package fff
 // The FFF release is the version in these paths (make fff reads it from
 // here): a new one changes this file, so Go rebuilds the package against
 // its header instead of reusing one built against the old.
-#cgo CFLAGS: -I${SRCDIR}/../../../build/fff/v0.11.0/include
-#cgo LDFLAGS: -L${SRCDIR}/../../../build/fff/v0.11.0/lib -lfff_c -Wl,-rpath,${SRCDIR}/../../../build/fff/v0.11.0/lib
+#cgo CFLAGS: -I${SRCDIR}/../../../build/fff/v0.12.1/include
+#cgo LDFLAGS: -L${SRCDIR}/../../../build/fff/v0.12.1/lib -lfff_c -Wl,-rpath,${SRCDIR}/../../../build/fff/v0.12.1/lib
 
 #include <stdlib.h>
 #include "fff.h"

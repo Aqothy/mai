@@ -154,6 +154,9 @@ func (ms *moves) clients() {
 			continue
 		}
 		all := n.offers(c, budget)
+		if budget == Free && c.First != "" && n.Left[Free] == c.Budget[Free] {
+			all = slices.DeleteFunc(all, func(in *model.Input) bool { return in.Cmd.String() != c.First })
+		}
 		// By command, so that each is one group.
 		slices.SortStableFunc(all, func(a, b *model.Input) int { return int(a.Cmd) - int(b.Cmd) })
 		for i, in := range all {
