@@ -457,19 +457,23 @@ func Test(t *testing.T, seed uint64, a Agent) *Recording {
 	return r
 }
 
-// Outcomes counts how often each command had each outcome in the chats of t that it is given, and fails t if one of
-// these never came: chats in which little happens prove nothing. A short test may have too few.
-func Outcomes(t *testing.T, want ...string) func(*Recording) {
+// Outcomes counts how often each command had each outcome in the chats of t that count is given, and fails t if one of
+// these never came: chats in which little happens prove nothing. Until then it lacks some, as those are up to chance. A
+// short test may have too few.
+func Outcomes(t *testing.T, want ...string) (count func(*Recording), lacks func() bool) {
 	var mu sync.Mutex
 	outcomes := map[string]int{}
+	missing := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(want), func(x string) bool { return testing.Short() || outcomes[x] > 0 })
+	}
 	t.Cleanup(func() {
-		for _, x := range want {
-			if outcomes[x] == 0 && !t.Failed() && !testing.Short() {
-				t.Errorf("no %s in any chat, only %v", x, outcomes)
-			}
+		if x := missing(); len(x) > 0 && !t.Failed() {
+			t.Errorf("no %v in any chat, only %v", x, outcomes)
 		}
 	})
-	return func(r *Recording) {
+	count = func(r *Recording) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked := map[model.EffectID]adapter.Do{}
@@ -481,4 +485,5 @@ func Outcomes(t *testing.T, want ...string) func(*Recording) {
 			}
 		}
 	}
+	return count, func() bool { return len(missing()) > 0 }
 }

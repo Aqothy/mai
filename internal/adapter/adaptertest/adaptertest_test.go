@@ -46,7 +46,7 @@ func through(d adapter.Driver, a *sim.Agent) adaptertest.Agent {
 }
 
 func TestMadeUp(all *testing.T) {
-	outcomes := adaptertest.Outcomes(all,
+	outcomes, _ := adaptertest.Outcomes(all,
 		"Open SessionOpened", "Open Failed", "Prompt InputAccepted", "Prompt InputRejected", "Interrupt Done",
 		"Release Done", "StopTask Done", "Respond Done", "Respond Failed", "Configure Done", "Configure Failed",
 		"Rename Done", "Rename Failed")

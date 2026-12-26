@@ -125,7 +125,7 @@ func real(t *testing.T, seed uint64, reply func(apiRequest) reply) adaptertest.A
 func TestReal(all *testing.T) {
 	needsClaude(all)
 	all.Parallel()
-	outcomes := adaptertest.Outcomes(all, "Open SessionOpened", "Prompt InputAccepted", "Prompt InputRejected",
+	count, lacks := adaptertest.Outcomes(all, "Open SessionOpened", "Prompt InputAccepted", "Prompt InputRejected",
 		"Interrupt Done", "Release Done", "Respond Done", "Configure Failed")
 	runs := 24
 	if testing.Short() {
@@ -134,15 +134,22 @@ func TestReal(all *testing.T) {
 	if *seeds != 0 {
 		runs = *seeds
 	}
-	for range runs {
-		seed := rand.Uint64()
-		all.Run(fmt.Sprint(seed), func(t *testing.T) {
-			t.Parallel()
-			if all.Failed() {
-				return // one is enough to look into
+	for more := 10; more > 0 && !all.Failed(); more-- {
+		all.Run("chats", func(group *testing.T) {
+			for range runs {
+				seed := rand.Uint64()
+				group.Run(fmt.Sprint(seed), func(t *testing.T) {
+					t.Parallel()
+					if all.Failed() {
+						return // one is enough to look into
+					}
+					count(adaptertest.Test(t, seed, real(t, seed, anything(seed))))
+				})
 			}
-			outcomes(adaptertest.Test(t, seed, real(t, seed, anything(seed))))
 		})
+		if !lacks() {
+			break
+		}
 	}
 }
 

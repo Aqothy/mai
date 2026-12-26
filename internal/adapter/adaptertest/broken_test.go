@@ -340,7 +340,7 @@ func failing(t *testing.T, seed uint64, x broken) (judged error) {
 		x.Driver, x.shared = sim.Driver{}, &shared{}
 		a := sim.New(seed)
 		a.Caps = model.Caps{Steer: true, Resumable: true, StopTask: true, Fork: true} // so that all of it is used
-		a.Dies = seed%2 == 0
+		a.Dies = x.dies || seed%2 == 0
 		r := adaptertest.Chat(seed, through(x, a))
 		judged = r.Judge()
 		if judged == nil {
@@ -371,6 +371,7 @@ type broken struct {
 	submit func(*brokenInstance, adapter.Command)
 	closes func(*brokenInstance)
 	output func(io.Reader) io.Reader
+	dies   bool // it shows only as a process ends
 }
 
 // shared is what the instances of a driver share, which a good one's don't.
@@ -550,7 +551,7 @@ func keeps[T adapter.Do]() broken {
 
 // late has an adapter that drops each T if its process has ended by the time it gets to it.
 func late[T adapter.Says]() broken {
-	return broken{output: func(r io.Reader) io.Reader {
+	return broken{dies: true, output: func(r io.Reader) io.Reader {
 		out, in := io.Pipe()
 		go func() {
 			_, _ = io.Copy(in, r) // reads ahead, so it knows of the end first
@@ -559,7 +560,7 @@ func late[T adapter.Says]() broken {
 		return out
 	}, emit: func(b *brokenInstance, ev adapter.Event) {
 		if _, ok := ev.Says.(T); ok {
-			if time.Sleep(20 * time.Millisecond); b.isOver() {
+			if time.Sleep(200 * time.Millisecond); b.isOver() {
 				return
 			}
 		}
