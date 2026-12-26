@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -37,7 +38,10 @@ type scope struct{ job windows.Handle }
 func (*scope) look() {}
 
 // start starts cmd suspended, so that it is in the job before it can start anything.
-func (*host) start(cmd *exec.Cmd) (*scope, error) {
+func (*host) start(cmd *exec.Cmd, late bool) (*scope, error) {
+	if late {
+		return nil, errors.New("an agent can't start late on Windows yet")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 	if err := cmd.Start(); err != nil {
 		return nil, err

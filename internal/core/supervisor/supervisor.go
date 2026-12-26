@@ -14,6 +14,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +54,7 @@ type agent struct {
 	*scope
 	input  io.WriteCloser
 	output *output
+	env    []string
 	exited chan struct{} // closed after err is set
 	err    error
 }
@@ -180,7 +183,7 @@ func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string
 	}
 	attach := make(chan attached, 1)
 	go func() {
-		i, caps, err := d.Attach(adapter.Process{Input: input{a.input, stop}, Output: a.output}, out)
+		i, caps, err := d.Attach(adapter.Process{Input: input{a.input, stop}, Output: a.output, Env: a.env}, out)
 		attach <- attached{i, caps, err}
 	}()
 	var instance adapter.Instance
@@ -233,11 +236,11 @@ func (s *Supervisor) launch(ctx context.Context, how adapter.Descriptor, folder 
 	}
 	cmd := exec.Command(path, how.Args...)
 	cmd.Dir, cmd.Env, cmd.Stderr = folder, append(env, "PWD="+folder), os.Stderr
-	return s.host.launch(cmd)
+	return s.host.launch(cmd, how.Late)
 }
 
-// launch starts cmd as a scope of its own, with pipes to talk to it.
-func (h *host) launch(cmd *exec.Cmd) (*agent, error) {
+// launch starts cmd as a scope of its own, with pipes to talk to it. A late one starts once it is told the rest.
+func (h *host) launch(cmd *exec.Cmd, late bool) (*agent, error) {
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -249,14 +252,14 @@ func (h *host) launch(cmd *exec.Cmd) (*agent, error) {
 		return nil, err
 	}
 	cmd.Stdout = theirs
-	sc, err := h.start(cmd)
+	sc, err := h.start(cmd, late)
 	theirs.Close()
 	if err != nil {
 		input.Close()
 		ours.Close()
 		return nil, err
 	}
-	a := &agent{scope: sc, input: input, output: &output{file: ours}, exited: make(chan struct{})}
+	a := &agent{scope: sc, input: input, output: &output{file: ours}, env: cmd.Env, exited: make(chan struct{})}
 	go func() {
 		a.err = cmd.Wait()
 		close(a.exited)
@@ -269,7 +272,11 @@ func (h *host) launch(cmd *exec.Cmd) (*agent, error) {
 func (s *Supervisor) find(ctx context.Context, d adapter.Descriptor) (path string, env []string, err error) {
 	for again := false; ; again = true {
 		s.mu.Lock()
-		env = append(s.env[:len(s.env):len(s.env)], d.Env...)
+		env = slices.DeleteFunc(slices.Clone(s.env), func(v string) bool {
+			name, _, _ := strings.Cut(v, "=")
+			return slices.Contains(d.Without, name)
+		})
+		env = append(env, d.Env...)
 		s.mu.Unlock()
 		if path, err = lookPath(d.Command, env); err == nil || again {
 			return path, env, err

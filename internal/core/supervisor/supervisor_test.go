@@ -663,6 +663,67 @@ func TestWhere(t *testing.T) {
 	}
 }
 
+// late is an agent that says what it was started with, and then all that it is sent. Its adapter starts it with rest,
+// or not at all.
+type late struct{ rest *adapter.Rest }
+
+func (late) Describe(string) adapter.Descriptor {
+	return adapter.Descriptor{Command: "sh", Args: []string{"-c", `echo ready $$; for a; do echo "<$a>"; done; echo "$SOONER-$LATER-${HELPER-none}"; cat`, "sh", "first"},
+		Env: []string{"SOONER=3", "LATER=4"}, Without: []string{"HELPER", "NO_SUCH"}, Late: true}
+}
+
+func (d late) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, model.Caps, error) {
+	if d.rest == nil {
+		return &chat{process: p, lines: bufio.NewReader(p.Output)}, model.Caps{}, nil
+	}
+	if err := p.Start(*d.rest); err != nil {
+		return nil, model.Caps{}, err
+	}
+	if _, err := io.WriteString(p.Input, "and\nthis\n"); err != nil {
+		return nil, model.Caps{}, err
+	}
+	return sh{}.Attach(p, out)
+}
+
+// An agent that starts late gets each argument and variable as it is, and all that is sent to it after them. A variable
+// that it isn't to have is gone, and its adapter knows what it has.
+func TestLate(t *testing.T) {
+	t.Parallel()
+	s := newTest(t)
+	up := make(chan struct{})
+	h := &heard{over: make(chan struct{}), started: func(*chat) { close(up) }}
+	s.start(0, 1, late{&adapter.Rest{Args: []string{"two words", "日本\n'\"$HOME", ""}, Env: []string{"LATER=5"}}}, "", "", h)
+	<-up
+	has := map[string]string{}
+	for _, v := range h.chat.process.Env {
+		name, value, _ := strings.Cut(v, "=")
+		has[name] = value
+	}
+	if _, ok := has["HELPER"]; ok || has["SOONER"] != "3" || has["PATH"] == "" || has["PWD"] == "" {
+		t.Errorf("its adapter is told %q", h.chat.process.Env)
+	}
+	s.Stop(0, 1)
+	h.ends(t, 0)
+	if want := "<first>\n<two words>\n<日本\n'\"$HOME>\n<>\n3-5-none\nand\nthis\n"; h.chat.said != want {
+		t.Errorf("it says %q, want %q", h.chat.said, want)
+	}
+
+	for name, end := range map[string]func(){
+		"stopped": func() { s.Stop(1, 1) },
+		"killed":  func() { s.Kill(1, 1) },
+	} {
+		up := make(chan struct{})
+		h := &heard{over: make(chan struct{}), started: func(*chat) { close(up) }}
+		s.start(1, 1, late{}, "", "", h)
+		<-up
+		end()
+		// By the grace it would be ended with SIGTERM.
+		if took := h.ends(t, 0); took >= grace || h.chat.said != "" {
+			t.Errorf("%s before it began, it took %v and said %q", name, took, h.chat.said)
+		}
+	}
+}
+
 // A PID or a session's number that is used again isn't mistaken for the agent's, and what it started is known
 // once it is gone.
 func TestFind(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +17,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Aqothy/maiD/internal/adapter"
 )
 
 // host has agents end when the daemon does, also by SIGKILL. A second process, the reaper, waits for the
@@ -88,9 +92,9 @@ func (h *host) close() {
 
 // start starts cmd through the trampoline, in a session of its own. That also keeps it from a terminal the
 // daemon was started in, where it would hang on reading a password. Zed starts its agents so too
-// (set_pre_exec_to_start_new_session).
-func (h *host) start(cmd *exec.Cmd) (*scope, error) {
-	cmd.Args = append([]string{h.self, "trampoline", h.records, cmd.Path}, cmd.Args...)
+// (set_pre_exec_to_start_new_session). The trampoline of a late one waits for the rest.
+func (h *host) start(cmd *exec.Cmd, late bool) (*scope, error) {
+	cmd.Args = append([]string{h.self, "trampoline", h.records, strconv.FormatBool(late), cmd.Path}, cmd.Args...)
 	cmd.Path = h.self
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -218,8 +222,11 @@ func Reexec() {
 	}
 	switch os.Args[1] {
 	case "trampoline":
-		err := trampoline(os.Args[2], os.Args[3], os.Args[4:])
-		fmt.Fprintf(os.Stderr, "%s can't start: %v\n", os.Args[3], err)
+		err := trampoline(os.Args[2], os.Args[3] == "true", os.Args[4], os.Args[5:])
+		if errors.Is(err, io.EOF) { // it was ended first
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "%s can't start: %v\n", os.Args[4], err)
 		os.Exit(127)
 	case "reaper":
 		if err := reap(os.Args[2]); err != nil {
@@ -230,7 +237,7 @@ func Reexec() {
 }
 
 // trampoline adds this process to the records and becomes the agent, which keeps its PID and id.
-func trampoline(records, path string, argv []string) error {
+func trampoline(records string, late bool, path string, argv []string) error {
 	own, err := identify(os.Getpid())
 	if err != nil {
 		return err
@@ -239,7 +246,27 @@ func trampoline(records, path string, argv []string) error {
 	if err := os.WriteFile(filepath.Join(records, recordName(own.pid, own.id)), nil, 0o600); err != nil {
 		return err
 	}
-	return syscall.Exec(path, argv, os.Environ())
+	if !late {
+		return syscall.Exec(path, argv, os.Environ())
+	}
+	// No byte more than that line: the next one is the agent's.
+	var line []byte
+	for next := make([]byte, 1); next[0] != '\n'; line = append(line, next[0]) {
+		if _, err := io.ReadFull(os.Stdin, next); err != nil {
+			return err
+		}
+	}
+	var rest adapter.Rest
+	if err := json.Unmarshal(line, &rest); err != nil {
+		return err
+	}
+	for _, v := range rest.Env {
+		name, value, _ := strings.Cut(v, "=")
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	return syscall.Exec(path, append(argv, rest.Args...), os.Environ())
 }
 
 // reap ends the agents in the records once the daemon is gone.
@@ -260,7 +287,7 @@ func (h *host) environment(ctx context.Context) ([]string, error) {
 	defer cancel()
 	cmd := exec.Command(h.shell, "-l", "-i", "-c", fmt.Sprintf("echo '%s'; /usr/bin/env -0; echo '%[1]s'", mark))
 	cmd.Dir, _ = os.UserHomeDir()
-	a, err := h.launch(cmd)
+	a, err := h.launch(cmd, false)
 	if err != nil {
 		return nil, err
 	}

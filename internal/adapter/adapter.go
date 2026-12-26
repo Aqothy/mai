@@ -8,6 +8,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"io"
 
 	"github.com/Aqothy/maiD/internal/core/model"
@@ -17,8 +18,8 @@ import (
 type Driver interface {
 	// Describe says how to run the agent of an instance with these settings.
 	Describe(settings string) Descriptor
-	// Attach makes an instance of a process that has just started. It returns once the agent has answered,
-	// and says what it can do. If the process ends first, so does its Output, and Attach fails.
+	// Attach makes an instance of a process that has just started, and says what the agent can do, once it has
+	// answered if that is its to say. If the process ends first, so does its Output, and Attach fails.
 	Attach(p Process, out Stream) (Instance, model.Caps, error)
 }
 
@@ -26,7 +27,13 @@ type Descriptor struct {
 	Command string   // a name to find in PATH, or an absolute path
 	Args    []string // what follows it
 	Env     []string // "NAME=value", on top of the environment the person's shell has
+	Without []string // the names of variables in that environment which the agent isn't to have
+	// Late is for an agent that is told its session as it starts: it does so once Process.Start is called.
+	Late bool
 }
+
+// Rest is what a Late agent starts with after its Descriptor's Args and Env.
+type Rest struct{ Args, Env []string }
 
 // Process is a running agent, as its Instance has it.
 type Process struct {
@@ -34,10 +41,16 @@ type Process struct {
 	Input io.WriteCloser
 	// Output is its stdout. It ends once the agent and what it started have, with all they wrote.
 	Output io.Reader
+	// Env is all that the agent has when it starts, but for a Rest's. The last of a name counts.
+	Env []string
 	// Go runs what the adapter does at its own pace, in a goroutine of its own. A bare one would take the
 	// daemon down with its bug (Contained).
 	Go func(func())
 }
+
+// Start starts a Late agent. It comes before anything else that goes to Input, and is a line there, for what the
+// supervisor has in the agent's place until then.
+func (p Process) Start(r Rest) error { return json.NewEncoder(p.Input).Encode(r) }
 
 // Instance is one provider process, or a connection to its service.
 type Instance interface {
@@ -199,6 +212,8 @@ type ItemUpsert struct {
 // ItemAppend adds to an item's text.
 type ItemAppend struct{ Item, Text string }
 
+// RequestOpened has no Turn if something in the background asks, such as a subagent. That one stays open once the turn
+// that began it has ended, and a Stop doesn't answer it.
 type RequestOpened struct {
 	Request, Turn string
 	Kind          model.ReqKind
