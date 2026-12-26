@@ -112,6 +112,7 @@ func TestRedacted(t *testing.T) {
 	}
 	segs := []Segment{{Snapshot: s.Clone(), Inputs: ins}}
 	mid := s.Clone() // snapshots with effects, and what they carry, in flight
+	mid.Threads[0].Hold, mid.Threads[0].Why = model.HoldOpenFailed, "secret reason"
 	for _, in := range append(ins, model.Input{Kind: model.IEvent, Ev: model.EvTitle, Slot: 0, Gen: 1, Part: 0, Text: "secret name"}) {
 		mid.Step(in)
 		var was, is model.Enc
