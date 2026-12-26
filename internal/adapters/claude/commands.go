@@ -27,7 +27,7 @@ func (c *chat) takes(cmd adapter.Command) {
 			return
 		}
 		delete(c.requests, do.Request)
-		c.send(answers(do.Request, q.answer(do.Answer)))
+		c.send(answers(do.Request, q.answer(do.Answer, c.marks)))
 		c.says(cmd.ID, adapter.Done{})
 	case adapter.Release:
 		c.released(cmd.ID, do.Why)

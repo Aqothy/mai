@@ -217,7 +217,7 @@ func anything(seed uint64) func(apiRequest) reply {
 		if r.IntN(2) == 0 {
 			p.blocks = append(p.blocks, words())
 		}
-		switch n := r.IntN(20); {
+		switch n := r.IntN(21); {
 		case n < 5 && results < 3:
 			for range 1 + r.IntN(2) {
 				p.blocks = append(p.blocks, bash(fmt.Sprintf("echo %d; sleep 0.0%d; exit %d", r.Uint32(), r.IntN(5), r.IntN(2))))
@@ -227,16 +227,24 @@ func anything(seed uint64) func(apiRequest) reply {
 			}
 		case n < 8 && results < 3:
 			p.blocks = append(p.blocks, bash(fmt.Sprintf("echo %d > made-up", asked.n)))
-		case n < 11 && results < 3:
+		case n < 9 && results < 3 && !strings.HasPrefix(text, "subagent"): // which has no such tool
+			type fields map[string]any
+			var questions []fields
+			for i := range 1 + r.IntN(3) {
+				options := []fields{{"label": fmt.Sprint("Up", asked.n), "description": "u"}, {"label": fmt.Sprint("Down", asked.n), "description": "d"}}
+				questions = append(questions, fields{"question": fmt.Sprintf("Which %d <of> %d?", i, asked.n), "header": "Which", "multiSelect": r.IntN(2) == 0, "options": options})
+			}
+			p.blocks = append(p.blocks, uses("AskUserQuestion", fields{"questions": questions}))
+		case n < 12 && results < 3:
 			p.blocks = append(p.blocks, uses("Task", map[string]any{
 				"description": "made up", "prompt": fmt.Sprintf("subagent %d", asked.n), "subagent_type": "general-purpose",
 				"run_in_background": r.IntN(3) > 0,
 			}))
-		case n < 12:
-			p.status = http.StatusBadRequest
 		case n < 13:
+			p.status = http.StatusBadRequest
+		case n < 14:
 			p.stop, p.blocks = "refusal", append(p.blocks, words())
-		case n < 15 && !strings.HasPrefix(text, "subagent"):
+		case n < 16 && !strings.HasPrefix(text, "subagent"):
 			p.hangs, p.blocks = true, append(p.blocks, words())
 		default:
 			p.blocks = append(p.blocks, words())

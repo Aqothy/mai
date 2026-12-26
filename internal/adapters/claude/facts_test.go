@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -309,7 +310,7 @@ func TestRefused(t *testing.T) {
 // What a person answers reaches the model, and Claude Code does it.
 func TestAnswers(t *testing.T) {
 	t.Parallel()
-	asks := func(k *talk, want string, x adapter.Answer) {
+	asks := func(k *talk, want string, x adapter.Answer) adapter.Ask {
 		k.t.Helper()
 		asked, _ := heard[adapter.RequestOpened](k)
 		var labels []string
@@ -320,6 +321,7 @@ func TestAnswers(t *testing.T) {
 			k.t.Errorf("it offers %s", got)
 		}
 		k.do(adapter.Respond{Request: asked.Request, Answer: x})
+		return asked.Ask
 	}
 	// ends is what the model is told of each tool, once the turn is over.
 	ends := func(k *talk) (results []string) {
@@ -358,6 +360,66 @@ func TestAnswers(t *testing.T) {
 		k := begins(t, write("a.txt"))
 		asks(k, "Yes | No", adapter.Answer{Choice: no, Text: "call it <b>"})
 		if got := ends(k); len(got) != 1 || !strings.HasSuffix(got[0], "the user said:\ncall it <b>") {
+			t.Errorf("the model is told %q", got)
+		}
+	})
+	t.Run("questions", func(t *testing.T) {
+		type fields map[string]any
+		k := begins(t, uses("AskUserQuestion", fields{"questions": []fields{
+			{"question": "One?", "header": "O", "multiSelect": false, "options": []fields{{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}}},
+			{"question": "Two?", "header": "T", "multiSelect": true, "options": []fields{{"label": "Cat", "description": "c"}, {"label": "Dog, big", "description": "d"}}},
+			{"question": "Three?", "header": "H", "multiSelect": false, "options": []fields{{"label": "Up", "description": "u"}, {"label": "Down", "description": "o"}}},
+		}}))
+		asked := asks(k, "Send | Skip", adapter.Answer{Choice: send, Answers: []adapter.Given{{Picks: []int{1}, Text: "a dark one"}, {Picks: []int{0, 1}, Text: "  a \"cow\",\n\tor <two>"}, {}}})
+		if len(asked.Questions) != 3 || asked.Questions[2].Text != "Three?" {
+			t.Errorf("it asks %+v", asked)
+		}
+		got := ends(k)
+		for _, want := range []string{`"One?"="Blue" notes: a dark one`, "\"Two?\"=\"Cat, \"Dog, big\"\" notes:   a \"cow\",\n\tor <two>", "skipped question 3"} {
+			if len(got) != 1 || !strings.Contains(got[0], want) {
+				t.Errorf("the model is told %q, not %s", got, want)
+			}
+		}
+	})
+	t.Run("skip", func(t *testing.T) {
+		k := begins(t, uses("AskUserQuestion", map[string]any{"questions": []any{map[string]any{
+			"question": "One?", "header": "O", "multiSelect": false,
+			"options": []any{map[string]string{"label": "Red", "description": "r"}, map[string]string{"label": "Blue", "description": "b"}},
+		}}}))
+		asks(k, "Send | Skip", adapter.Answer{Choice: skip})
+		if got := ends(k); len(got) != 1 || got[0] != "The user did not answer the questions." {
+			t.Errorf("the model is told %q", got)
+		}
+	})
+	t.Run("plan", func(t *testing.T) {
+		replies := []func(plan string) block{
+			func(string) block { return uses("EnterPlanMode", map[string]string{}) },
+			func(plan string) block {
+				return uses("Write", map[string]string{"file_path": plan, "content": "# The plan"})
+			},
+			func(string) block { return uses("ExitPlanMode", map[string]string{}) },
+			func(string) block { return uses("ExitPlanMode", map[string]string{}) },
+			func(string) block { return write("a.txt") },
+		}
+		k := newTalk(t, func(asked apiRequest) reply {
+			_, results := asked.last()
+			if results >= len(replies) {
+				return echo(asked)
+			}
+			all, _ := json.Marshal(asked.Messages)
+			file := string(regexp.MustCompile(`/[^ "]*/plans/[^ "]*\.md`).Find(all))
+			return reply{blocks: []block{replies[results](file)}}
+		})
+		k.opens("")
+		k.sends(1, "", "go")
+		asked := asks(k, "Yes | No, keep planning", adapter.Answer{Choice: no, Text: "make it <short>"})
+		if asked.Text != "# The plan" {
+			t.Errorf("it asks %+v", asked)
+		}
+		asks(k, "Yes | No, keep planning", allowed)
+		asks(k, "Yes | No", allowed) // as before the plan
+		got := ends(k)
+		if len(got) != 5 || !strings.HasSuffix(got[2], "the user said:\nmake it <short>") || !strings.Contains(got[3], "approved") {
 			t.Errorf("the model is told %q", got)
 		}
 	})

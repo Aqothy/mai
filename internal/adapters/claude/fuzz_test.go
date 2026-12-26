@@ -60,6 +60,10 @@ func (a *alone) presses(button int, comment string) {
 	if c.Comment {
 		x.Text = comment
 	}
+	if c.Answers {
+		x.Answers = make([]adapter.Given, len(ask.Questions))
+		x.Answers[0].Picks = []int{0}
+	}
 	a.do(adapter.Respond{Request: a.named["ask"], Answer: x})
 }
 
@@ -133,6 +137,8 @@ var moves = func() (all []func(*alone)) {
 		`"user","message":{"content":[{"type":"tool_result","tool_use_id":"<called>","content":"done"}]}`,
 		`"user","message":{"content":"[Request interrupted by user]"}`,
 		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"<tool>","input":{"command":"x"}}`,
+		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"a?","options":[{"label":"b"}]},{"question":"c?","multiSelect":true,"options":[]}]}}`,
+		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"p"}}`,
 		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"Write","agent_id":"s"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"elicitation"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"made_up"}`,
@@ -217,6 +223,7 @@ func FuzzLines(f *testing.F) {
 		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":7}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"\ud83d\\ud83d\"é"}}}`,
 		`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Read","input":[],"decision_reason":"\u001b["}}`,
+		`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"options":[1]}]}}}`,
 	} {
 		f.Add([]byte("0\n" + line))
 	}

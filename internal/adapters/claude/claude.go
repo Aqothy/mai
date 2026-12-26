@@ -96,6 +96,7 @@ type chat struct {
 	asked    map[string]func(response) // what to do with the answers to our requests
 	requests map[string]request        // that Claude Code has open
 	tasks    []task                    // that run in the background
+	marks    bool                      // it takes a mark on each question that a person left out
 	turnState
 }
 

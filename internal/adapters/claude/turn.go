@@ -90,6 +90,8 @@ func (c *chat) shows(f frame, line []byte) {
 			m, _ := c.reads(x.Message)
 			c.says(m.command, adapter.InputRejected{})
 		}
+	case "system/init":
+		c.marks = slices.Contains(read[initialized](line).Capabilities, "ask_user_question_unanswered_v1")
 	case "system/status":
 		switch read[status](line).Status {
 		case "requesting": // the API, each time. It names the messages that it is for

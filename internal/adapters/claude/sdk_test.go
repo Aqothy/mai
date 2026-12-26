@@ -182,6 +182,12 @@ func newScript(r *rand.Rand) (steps []step, replies map[string][]reply) {
 			comment := "not <now> " + fmt.Sprint(r.Uint64())
 			steps = append(steps, step{Answer: &permissionResult{Behavior: "deny", Message: toldTurn + comment, Decision: "user_reject"},
 				answer: adapter.Answer{Choice: no, Text: comment}})
+		case 6:
+			const questions = `"questions":[{"question":"Which <one>?","header":"One","multiSelect":false,"options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}]},` +
+				`{"question":"And?","header":"Two","multiSelect":true,"options":[{"label":"Cat","description":"c"},{"label":"Dog","description":"d"}]}]`
+			uses(block{Type: "tool_use", Name: "AskUserQuestion", Input: json.RawMessage(`{` + questions + `}`)})
+			allows.Input = json.RawMessage(`{` + questions + `,"answers":{"Which <one>?":"Blue"},"annotations":{"And?":{"unanswered":"skipped"}}}`)
+			steps = append(steps, step{Answer: &allows, answer: adapter.Answer{Choice: send, Answers: []adapter.Given{{Picks: []int{1}}, {}}}})
 		case 7:
 			uses(bash(takenBack))
 			steps = append(steps, step{Late: &allows, answer: allowed})

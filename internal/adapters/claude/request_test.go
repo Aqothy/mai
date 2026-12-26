@@ -92,6 +92,68 @@ func TestPermission(t *testing.T) {
 	})
 }
 
+// Each question is answered by what was picked or written, and Claude is told which were left out.
+func TestQuestions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newTyped(t)
+		turn := k.begins()
+		const questions = `[{"question":"Which <one>?","header":"One","multiSelect":false,"options":[{"label":"Red","description":"is red","preview":"RED"},{"label":"Blue, \"dark\"","description":"is blue"}]},` +
+			`{"question":"Which ones?","header":"Many","multiSelect":true,"options":[{"label":"Cat","description":"meows"},{"label":"Dog, big","description":"barks"},{"label":"5\" <fish>","description":"swims"}]}]`
+		want := adapter.Ask{
+			Questions: []adapter.Question{
+				{Header: "One", Text: "Which <one>?", Own: true, Options: []adapter.Option{{Label: "Red", About: "is red", Preview: "RED"}, {Label: `Blue, "dark"`, About: "is blue"}}},
+				{Header: "Many", Text: "Which ones?", Own: true, Many: true, Options: []adapter.Option{{Label: "Cat", About: "meows"}, {Label: "Dog, big", About: "barks"}, {Label: `5" <fish>`, About: "swims"}}},
+			},
+			Choices: []adapter.Choice{{ID: "send", Label: "Send", Answers: true}, {ID: "skip", Label: "Skip"}},
+		}
+		n := 0
+		tells := func(x adapter.Answer, answers, notes string) {
+			t.Helper()
+			n++
+			id := fmt.Sprint("ask", n)
+			k.writes(asksFor(id, `"tool_name":"AskUserQuestion","input":{"questions":`+questions+`,"metadata":{"source":"m"}}`))
+			if got := k.opened(); !reflect.DeepEqual(got, adapter.RequestOpened{Request: id, Turn: turn, Kind: model.ReqQuestion, Ask: want}) {
+				t.Errorf("it opens %+v", got)
+			}
+			told := object(t, `{"behavior":"allow","decisionClassification":"user_temporary","updatedInput":{"questions":`+questions+`,"metadata":{"source":"m"},"answers":`+answers+notes+`}}`)
+			told["toolUseID"] = "tool-" + id
+			if got := k.told(id, x); !reflect.DeepEqual(got, told) {
+				t.Errorf("%+v is told as %v", x, got)
+			}
+		}
+		given := func(x ...adapter.Given) adapter.Answer { return adapter.Answer{Choice: "send", Answers: x} }
+
+		tells(given(adapter.Given{Picks: []int{1}}, adapter.Given{Picks: []int{0, 1, 2}}), `{"Which <one>?":"Blue, \"dark\"","Which ones?":"Cat, \"Dog, big\", \"5\\\" <fish>\""}`, "")
+		tells(given(adapter.Given{Picks: []int{0}, Text: "but light"}, adapter.Given{Picks: []int{0}, Text: "a \"cow\", or\ntwo"}),
+			`{"Which <one>?":"Red","Which ones?":"Cat"}`, `,"annotations":{"Which <one>?":{"notes":"but light"},"Which ones?":{"notes":"a \"cow\", or\ntwo"}}`)
+		tells(given(adapter.Given{Text: `Green, "pale"`}, adapter.Given{Text: `a "bat", or two`}), `{"Which <one>?":"Green, \"pale\"","Which ones?":"a \"bat\", or two"}`, "")
+		// An older Claude Code refuses an answer with marks.
+		tells(given(adapter.Given{Picks: []int{0}}, adapter.Given{}), `{"Which <one>?":"Red"}`, "")
+		tells(adapter.Answer{Choice: "skip"}, `{}`, "")
+		k.writes(`{"type":"system","subtype":"init","capabilities":["other","ask_user_question_unanswered_v1"]}`)
+		tells(given(adapter.Given{Picks: []int{0}, Text: "x"}, adapter.Given{}), `{"Which <one>?":"Red"}`, `,"annotations":{"Which <one>?":{"notes":"x"},"Which ones?":{"unanswered":"skipped"}}`)
+		tells(adapter.Answer{Choice: "skip"}, `{}`, `,"annotations":{"Which <one>?":{"unanswered":"skipped"},"Which ones?":{"unanswered":"skipped"}}`)
+		tells(given(adapter.Given{}, adapter.Given{}), `{}`, `,"annotations":{"Which <one>?":{"unanswered":"skipped"},"Which ones?":{"unanswered":"skipped"}}`)
+	})
+}
+
+func TestPlan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newTyped(t)
+		turn := k.begins()
+		k.writes(asksFor("p", `"tool_name":"ExitPlanMode","input":{"plan":"# Plan\n\n1. <do> it","planFilePath":"/p.md"}`))
+		if got := k.opened(); !reflect.DeepEqual(got, adapter.RequestOpened{Request: "p", Turn: turn, Ask: adapter.Ask{
+			Title: "Ready to code?", Text: "# Plan\n\n1. <do> it",
+			Choices: []adapter.Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No, keep planning", Comment: true, Stops: true}},
+		}}) {
+			t.Errorf("it opens %+v", got)
+		}
+		if got, want := k.told("p", adapter.Answer{Choice: "yes"}), object(t, `{"behavior":"allow","toolUseID":"tool-p","updatedInput":{"plan":"# Plan\n\n1. <do> it","planFilePath":"/p.md"},"decisionClassification":"user_temporary"}`); !reflect.DeepEqual(got, want) {
+			t.Errorf("it is told %v", got)
+		}
+	})
+}
+
 // Claude Code waits for an answer to each of its requests, also to those that this can't do anything about.
 func TestRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

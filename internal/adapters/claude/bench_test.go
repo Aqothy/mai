@@ -172,19 +172,20 @@ func sessions(t *testing.T, config string) map[string]adaptertest.Session {
 	return all
 }
 
-// answered are the requests of a transcript that a person answered. Each command of anything has to ask.
+// answered are the requests of a transcript that a person answered.
 func answered(transcript []byte) (all []adaptertest.Request) {
-	asks := map[string]bool{}
+	calls := map[string]block{}
 	for line := range bytes.Lines(transcript) {
 		var e entry
 		if json.Unmarshal(line, &e) != nil || e.Type != "user" && e.Type != "assistant" {
 			continue
 		}
 		for _, b := range e.Message.Content {
-			if b.Type == "tool_use" && b.Name == "Bash" {
-				asks[b.ID] = true
+			if b.Type == "tool_use" && (b.Name == "Bash" || b.Name == "AskUserQuestion") {
+				calls[b.ID] = b
 			}
-			if b.Type != "tool_result" || !asks[b.ToolUse] {
+			asks, ours := calls[b.ToolUse]
+			if b.Type != "tool_result" || !ours {
 				continue
 			}
 			text := b.Content.text()
@@ -199,8 +200,24 @@ func answered(transcript []byte) (all []adaptertest.Request) {
 				text = "No"
 			case b.IsError && !strings.Contains(text, "Exit code"):
 				continue // Claude Code's own, as the turn was stopped
-			default:
+			case asks.Name == "Bash":
 				text = "Yes"
+			default:
+				var result struct {
+					Answers     map[string]string
+					Annotations map[string]struct{ Notes string }
+				}
+				if err := json.Unmarshal(e.Result, &result); err != nil {
+					panic(err)
+				}
+				var said []string
+				for _, q := range (request{asked: asked{Input: asks.Input}}).questions() {
+					said = append(said, strings.Split(result.Answers[q.Text], ", ")...)
+					said = append(said, result.Annotations[q.Text].Notes)
+				}
+				if text = strings.Join(slices.DeleteFunc(said, func(s string) bool { return s == "" }), "|"); text == "" {
+					text = "nothing"
+				}
 			}
 			all = append(all, adaptertest.Request{Answer: text})
 		}
@@ -213,9 +230,10 @@ type entry struct {
 	Type       string
 	UUID       string
 	PromptID   string
-	Merged     []string `json:"mergedSendUuids"`
-	APIError   bool     `json:"isApiErrorMessage"`
-	Unread     bool     `json:"queueTranscriptOnly"`
+	Merged     []string        `json:"mergedSendUuids"`
+	APIError   bool            `json:"isApiErrorMessage"`
+	Unread     bool            `json:"queueTranscriptOnly"`
+	Result     json.RawMessage `json:"toolUseResult"`
 	Origin     struct{ Kind string }
 	Attachment struct {
 		Type        string

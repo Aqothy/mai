@@ -131,6 +131,9 @@ type (
 		Reason    string          `json:"decision_reason"`
 		DefaultNo bool            `json:"default_to_no"`
 	}
+	initialized struct {
+		Capabilities []string `json:"capabilities"`
+	}
 	said struct {
 		Message struct {
 			ID      string  `json:"id"`
