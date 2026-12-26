@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,5 +67,26 @@ func TestDiedInOwnTurn(t *testing.T) {
 	}, "\n")))
 	if len(s.Turns) != 2 || len(s.Turns[1].Read) != 1 {
 		t.Errorf("it has the turns %+v", s.Turns)
+	}
+}
+
+// BenchmarkTranscript is a session of 16 MB, which is read before it is resumed.
+func BenchmarkTranscript(b *testing.B) {
+	config := b.TempDir()
+	folder := filepath.Join(config, "projects", "made-up")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		b.Fatal(err)
+	}
+	entry := `{"type":"user","uuid":"` + uuidOf(1) + `","message":{"content":"` + strings.Repeat("0123456789abcde\\n", 1<<10) + `"}}` + "\n"
+	text := bytes.Repeat([]byte(entry), 1<<24/len(entry))
+	if err := os.WriteFile(filepath.Join(folder, "s.jsonl"), text, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(text)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := readTranscript([]string{"CLAUDE_CONFIG_DIR=" + config}, "s"); err != nil || !got.has[1] {
+			b.Fatal(got, err)
+		}
 	}
 }

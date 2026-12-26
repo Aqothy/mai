@@ -660,3 +660,33 @@ func TestNames(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkText is a piece of a reply.
+func BenchmarkText(b *testing.B) {
+	a := newAlone()
+	a.out = stream(func(adapter.Event) {})
+	a.writes(`{"type":"system","subtype":"status","status":"requesting","uuid":"r"}`)
+	a.writes(starts)
+	a.writes(begun("text"))
+	line := []byte(delta(`"some words of a reply, "`))
+	b.ReportAllocs()
+	for b.Loop() {
+		a.hears(line)
+	}
+}
+
+// BenchmarkResult is a tool that read a file of 1 MB.
+func BenchmarkResult(b *testing.B) {
+	a := newAlone()
+	a.out = stream(func(adapter.Event) {})
+	a.writes(`{"type":"system","subtype":"status","status":"requesting","uuid":"r"}`)
+	call := []byte(`{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}}`)
+	text, _ := json.Marshal(strings.Repeat("\tif err != nil { // a \"line\"\n", 1<<15))
+	line := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":` + string(text) + `}]}}`)
+	b.SetBytes(int64(len(line)))
+	b.ReportAllocs()
+	for b.Loop() {
+		a.hears(call)
+		a.hears(line)
+	}
+}

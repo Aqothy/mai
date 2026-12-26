@@ -110,7 +110,7 @@ verify-long: verify acp-newest
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
 	nice go test ./internal/adapters/claude -run '^$$' -fuzz '^FuzzLines$$' -fuzztime 3m
 	nice go test ./internal/adapters/claude -run '^$$' -fuzz '^FuzzPieces$$' -fuzztime 1m
-	go test ./internal/core/... -run '^$$' -bench . -benchmem
+	go test ./internal/core/... ./internal/adapters/claude -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check. The tests of what it uses notice none.
 $(CHECKED)/mutate: $(shell find internal/core/kernel -type f) $(shell find internal/core/model internal/core/effects internal/adapter -name '*.go' ! -name '*_test.go' ! -path '*/adaptertest/*')
