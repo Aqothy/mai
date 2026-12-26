@@ -207,8 +207,9 @@ skipped: after the beta, search in chats, over maiD's own copy
 skipped: which chats Codex has open; maiD opened each of them
     thread/loaded/list
 
-skipped: fetching an output that a page left out; maiD asks for whole pages
+skipped: fetching an output or image that a page left out; maiD asks for whole pages
     thread/items/read
+    thread/images/read
 
 skipped: the whole diff of a reply at every edit; each edit comes with its own, and the Codex CLI doesn't show it either
     turn/diff/updated
@@ -345,6 +346,7 @@ skipped: signing in through a company's gateway or cloud, or to several accounts
     account/bedrock/setup
     account/bedrock/checkGovCloudRequirements
     account/gcp/setup
+    accountSession/add
     accountSession/list
     accountSession/switch
 
@@ -353,6 +355,7 @@ skipped: the account's page: credits, usage by day, messages from the company, s
     account/sendAddCreditsNudgeEmail
     account/usage/read
     account/workspaceMessages/read
+    account/organizationMessages/dismiss
     account/securitySetup/read
 
 skipped: only for an app that holds the ChatGPT login itself or proves which app it is
