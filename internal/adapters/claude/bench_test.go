@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 	}
 	api = newModels()
 	code := m.Run()
-	if code == 0 { // else it has what shows why
+	if worker := flag.Lookup("test.fuzzworker").Value.String(); code == 0 && worker != "true" { // else it has what shows why, or others need it
 		_ = os.RemoveAll(sandbox.Folder())
 	}
 	os.Exit(code)

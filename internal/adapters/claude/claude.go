@@ -51,8 +51,8 @@ func (Driver) Describe(string) adapter.Descriptor {
 }
 
 func (Driver) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, model.Caps, error) {
-	c := &chat{process: p, out: out, asked: map[string]func(response){}, requests: map[string]request{}, tools: map[string]adapter.ItemUpsert{}}
-	c.todo.more.L = &c.todo.mu
+	c := newChat(p)
+	c.out = out
 	c.over.Add(2)
 	p.Go(func() {
 		defer c.over.Done()
@@ -74,6 +74,12 @@ func (Driver) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, m
 		}
 	})
 	return c, model.Caps{Steer: true, Resumable: true}, nil
+}
+
+func newChat(p adapter.Process) *chat {
+	c := &chat{process: p, asked: map[string]func(response){}, requests: map[string]request{}, turnState: turnState{tools: map[string]adapter.ItemUpsert{}}}
+	c.todo.more.L = &c.todo.mu
+	return c
 }
 
 // chat is a process and its session.

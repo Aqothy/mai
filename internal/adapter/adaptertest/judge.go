@@ -23,7 +23,7 @@ func (r *Recording) Judge() error {
 			return fmt.Errorf("the adapter of %v", c)
 		}
 	}
-	if err := r.contract(); err != nil {
+	if err := r.Contract(); err != nil {
 		return err
 	}
 	if r.Stuck {

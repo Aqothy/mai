@@ -16,7 +16,8 @@ const in = "MAID_TEST_SANDBOXED"
 const folder = "MAID_TEST_FOLDER"
 
 // Enter starts the program over in a sandbox from which a signal reaches only what was started in it. A confined one
-// also writes nothing outside Folder, and connects to nothing but this computer. It is for the init of a test.
+// also writes nothing outside Folder, and connects to nothing but this computer. It is for the init of a test. A fuzz
+// test keeps what it finds where go test has it do so.
 func Enter(confined bool) {
 	if os.Getenv(in) != "" {
 		return
@@ -44,6 +45,23 @@ func Enter(confined bool) {
 		profile += fmt.Sprintf(`(deny file-write*)(allow file-write* (subpath %q) (subpath %q) (subpath "/dev"))
 			(deny network*)(allow network-bind network-inbound (local ip "localhost:*") (local unix))
 			(allow network-outbound (remote ip "localhost:*") (remote unix))`, temp, built)
+		for _, arg := range os.Args {
+			if cache, fuzzes := strings.CutPrefix(arg, "-test.fuzzcachedir="); fuzzes {
+				here, err := os.Getwd()
+				if err != nil {
+					panic(err)
+				}
+				for _, dir := range []string{cache, filepath.Join(here, "testdata")} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						panic(err)
+					}
+					if dir, err = filepath.EvalSymlinks(dir); err != nil {
+						panic(err)
+					}
+					profile += fmt.Sprintf(`(allow file-write* (subpath %q))`, dir)
+				}
+			}
+		}
 		// A second one of a name wouldn't count.
 		env = slices.DeleteFunc(env, func(v string) bool { return strings.HasPrefix(v, "TMPDIR=") })
 		env = append(env, "TMPDIR="+temp, folder+"="+temp)

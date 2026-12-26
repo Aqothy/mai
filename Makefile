@@ -108,6 +108,8 @@ race: fff
 
 verify-long: verify acp-newest
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
+	nice go test ./internal/adapters/claude -run '^$$' -fuzz '^FuzzLines$$' -fuzztime 3m
+	nice go test ./internal/adapters/claude -run '^$$' -fuzz '^FuzzPieces$$' -fuzztime 1m
 	go test ./internal/core/... -run '^$$' -bench . -benchmem
 
 # Every small change to the kernel must be noticed by a check. The tests of what it uses notice none.

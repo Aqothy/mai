@@ -46,8 +46,8 @@ type request struct {
 // used is the turns and items a session's agent has named, whatever process it ran on.
 type used map[[3]string]bool // session, "turn" or "item", name
 
-// contract checks that each adapter only said what package adapter lets it say.
-func (r *Recording) contract() error {
+// Contract checks that each adapter only said what package adapter lets it say.
+func (r *Recording) Contract() error {
 	procs, names := map[Process]*process{}, used{}
 	for _, c := range r.Crossed {
 		p := procs[c.Process]
