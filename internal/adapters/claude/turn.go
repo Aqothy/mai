@@ -47,8 +47,10 @@ func (c *chat) hears(line []byte) {
 	case "control_request":
 		c.asks(f.ID, read[asks](line))
 	default:
-		if r := read[result](line); f.Type == "result" && r.StartupFailure != "" {
-			log.Printf("Claude Code can't start: %s: %q", r.StartupFailure, r.Errors)
+		if f.Type == "result" {
+			if r := read[result](line); r.StartupFailure != "" {
+				log.Printf("Claude Code can't start: %s: %q", r.StartupFailure, r.Errors)
+			}
 		}
 		switch {
 		case !c.open:
