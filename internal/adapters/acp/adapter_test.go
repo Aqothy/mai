@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -392,7 +393,8 @@ func TestContentBlocksGateAttachmentsOnCapability(t *testing.T) {
 			attachment: provider.Attachment{Kind: "resource", URI: "file:///tmp/context.txt", MimeType: "text/plain", Data: "context"},
 			enabled:    provider.PromptContentCapabilities{EmbeddedContext: true},
 			check: func(block schema.ContentBlock) bool {
-				return block.Type == schema.ContentBlockTypeResource && block.Resource != nil && block.Resource.URI == "file:///tmp/context.txt" && block.Resource.Text != nil && *block.Resource.Text == "context"
+				embedded, ok := block.Variant.(*schema.EmbeddedResource)
+				return ok && embedded.Resource.URI == "file:///tmp/context.txt" && stringValue(embedded.Resource.Text) == "context"
 			},
 		},
 		{
@@ -400,7 +402,8 @@ func TestContentBlocksGateAttachmentsOnCapability(t *testing.T) {
 			attachment: provider.Attachment{Kind: "image", Data: "base64data", MimeType: "image/png"},
 			enabled:    provider.PromptContentCapabilities{Image: true},
 			check: func(block schema.ContentBlock) bool {
-				return block.Type == schema.ContentBlockTypeImage && block.Data != nil && *block.Data == "base64data" && block.MimeType != nil && *block.MimeType == "image/png"
+				image, ok := block.Variant.(*schema.ImageContent)
+				return ok && image.Data == "base64data" && image.MimeType == "image/png"
 			},
 		},
 	} {
@@ -421,12 +424,11 @@ func TestContentBlocksGateAttachmentsOnCapability(t *testing.T) {
 func TestContentBlocksPreserveStableResourceAndAnnotationMetadata(t *testing.T) {
 	priority := 0.75
 	size := int64(42)
-	block := schema.ContentBlock{
-		Type:        schema.ContentBlockTypeResourceLink,
-		Name:        stringPtr("Spec"),
+	block := schema.ContentBlock{Variant: &schema.ResourceLink{
+		Name:        "Spec",
 		Title:       stringPtr("ACP specification"),
 		Description: stringPtr("Protocol reference"),
-		URI:         stringPtr("https://agentclientprotocol.com"),
+		URI:         "https://agentclientprotocol.com",
 		MimeType:    stringPtr("text/html"),
 		Size:        &size,
 		Meta:        map[string]any{"source": "agent"},
@@ -436,11 +438,8 @@ func TestContentBlocksPreserveStableResourceAndAnnotationMetadata(t *testing.T) 
 			LastModified: stringPtr("2026-08-20T00:00:00Z"),
 			Meta:         map[string]any{"hint": "reference"},
 		},
-	}
-	attachment, ok := attachmentFromACPBlock(block)
-	if !ok {
-		t.Fatal("resource link was not converted")
-	}
+	}}
+	attachment := attachmentsFromACPBlock(block)[0]
 	if attachment.Title != "ACP specification" || attachment.Description != "Protocol reference" || attachment.Size != size || attachment.URI != "https://agentclientprotocol.com" {
 		t.Fatalf("attachment metadata = %#v", attachment)
 	}
@@ -452,26 +451,26 @@ func TestContentBlocksPreserveStableResourceAndAnnotationMetadata(t *testing.T) 
 	if err != nil {
 		t.Fatalf("round-trip resource link: %v", err)
 	}
-	if len(blocks) != 1 || blocks[0].Title == nil || *blocks[0].Title != "ACP specification" || blocks[0].Annotations == nil || blocks[0].Annotations.Priority == nil || *blocks[0].Annotations.Priority != priority {
+	if len(blocks) != 1 || !reflect.DeepEqual(blocks[0], block) {
 		t.Fatalf("round-trip blocks = %#v", blocks)
 	}
 }
 
 func TestConfigChoicesPreserveDescriptionsAndGroups(t *testing.T) {
 	description := "Use the faster model"
-	choices := configChoices([]schema.SessionConfigSelectGroup{{
+	choices := configChoices(schema.SessionConfigSelectOptions{Grouped: []schema.SessionConfigSelectGroup{{
 		Group: "speed", Name: "Speed",
 		Options: []schema.SessionConfigSelectOption{{Value: "fast", Name: "Fast", Description: &description}},
-	}})
+	}}})
 	if len(choices) != 1 || choices[0].Value != "fast" || choices[0].Description != description || choices[0].Group != "speed" || choices[0].GroupLabel != "Speed" {
 		t.Fatalf("choices = %#v", choices)
 	}
 }
 
-func TestUnsupportedAuthMethodsIgnored(t *testing.T) {
+// A terminal method needs a terminal, which maiD doesn't give.
+func TestTerminalAuthMethodsIgnored(t *testing.T) {
 	var methods []schema.AuthMethod
 	if err := json.Unmarshal([]byte(`[
-		{"type":"_future","id":"future-login","name":"Future"},
 		{"type":"terminal","id":"terminal-login","name":"Terminal","args":["--login"],"env":{"MODE":"login"}}
 	]`), &methods); err != nil {
 		t.Fatalf("decode auth methods: %v", err)
@@ -484,7 +483,7 @@ func TestUnsupportedAuthMethodsIgnored(t *testing.T) {
 		t.Fatalf("auth methods = %#v, want none", auth.Methods)
 	}
 
-	h := &Instance{initialize: initResp}
+	h := &Instance{info: provider.InstanceInfo{Auth: authStateFromACP(initResp)}}
 	if _, err := h.Authenticate(context.Background(), provider.AuthenticateInput{MethodID: "terminal-login"}); err == nil {
 		t.Fatal("Authenticate accepted an unsupported terminal auth method")
 	}

@@ -209,8 +209,8 @@ func (m *mapper) ensureTurn(emit func(provider.EventBody)) {
 }
 
 func (m *mapper) applyUpdate(emit func(provider.EventBody), at time.Time, replay bool, u schema.SessionUpdate) {
-	switch u.SessionUpdate {
-	case schema.SessionUpdateUserMessageChunk:
+	switch u := u.Variant.(type) {
+	case *schema.UserMessageChunk:
 		// During a prompt maiD sent, the agent echoes it; the prompt frame
 		// already gave its entries. Otherwise it is a replayed prompt, which
 		// starts a turn of its own.
@@ -222,97 +222,102 @@ func (m *mapper) applyUpdate(emit func(provider.EventBody), at time.Time, replay
 			m.foundTurn(emit)
 			m.user = &provider.Entry{At: at}
 		}
-		text, _ := u.TextChunk()
+		text, _ := u.Content.TextValue()
 		m.user.Text += text
-		m.user.Attachments = append(m.user.Attachments, attachmentsFromACPContent(u)...)
-	case schema.SessionUpdateAgentMessageChunk, schema.SessionUpdateAgentThoughtChunk:
-		if m.cancelled {
-			return
+		m.user.Attachments = append(m.user.Attachments, attachmentsFromACPBlock(u.Content)...)
+	case *schema.AgentMessageChunk:
+		text, _ := u.Content.TextValue()
+		m.applyMessage(emit, at, provider.ItemKindAssistantMessage, provider.StreamAssistant, text, attachmentsFromACPBlock(u.Content))
+	case *schema.AgentThoughtChunk:
+		text, _ := u.Content.TextValue()
+		// session/load replays thoughts without the separators the live
+		// stream has, which would run their paragraphs together.
+		if replay && text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n\n"
 		}
-		m.closeUser(emit)
-		m.ensureTurn(emit)
-		kind, stream := provider.ItemKindAssistantMessage, provider.StreamAssistant
-		text, _ := u.TextChunk()
-		if u.SessionUpdate == schema.SessionUpdateAgentThoughtChunk {
-			kind, stream = provider.ItemKindReasoning, provider.StreamReasoning
-			// session/load replays thoughts without the separators the live
-			// stream has, which would run their paragraphs together.
-			if replay && text != "" && !strings.HasSuffix(text, "\n") {
-				text += "\n\n"
-			}
-		}
-		attachments := attachmentsFromACPContent(u)
-		if m.open != nil && m.open.entry.Kind != kind {
-			m.closeMessage(emit)
-		}
-		if m.open == nil {
-			m.messages++
-			status := provider.ItemStatusInProgress
-			if !m.running {
-				status = provider.ItemStatusCompleted
-			}
-			m.open = &openMessage{entry: provider.Entry{
-				Ref: m.turn + "/m" + strconv.Itoa(m.messages), Turn: m.turn, Kind: kind,
-				Status: status, Text: text, Attachments: attachments, At: at,
-			}}
-			emit(provider.EntryUpserted{Entry: m.open.entry})
-			return
-		}
-		m.open.entry.Text += text
-		if len(attachments) > 0 {
-			m.open.entry.Attachments = append(m.open.entry.Attachments, attachments...)
-			emit(provider.EntryUpserted{Entry: m.open.entry})
-			return
-		}
-		if text != "" {
-			emit(provider.TextAppended{Entry: m.open.entry.Ref, Turn: m.turn, Stream: stream, Text: text})
-		}
-	case schema.SessionUpdateToolCall, schema.SessionUpdateToolCallUpdate:
-		id := toolCallIDValue(u.ToolCallID)
-		if id == "" {
-			return
-		}
-		if m.tools == nil {
-			m.tools = make(map[string]*mappedTool)
-		}
-		tool := m.tools[id]
-		fresh := u.SessionUpdate == schema.SessionUpdateToolCall || tool == nil
-		if fresh || tool.entry.Turn == m.turn {
-			// It follows what the turn said before it; an earlier turn's
-			// tool leaves this turn's message open.
-			m.closeUser(emit)
-			m.closeMessage(emit)
-		}
-		if fresh {
-			// A fresh tool_call reusing an id starts a new run of the tool;
-			// an update to one goes to its card, in whichever turn it is.
-			m.ensureTurn(emit)
-			tool = &mappedTool{entry: provider.Entry{Ref: m.turn + "/tool/" + id, Turn: m.turn, Kind: provider.ItemKindToolCall, Status: provider.ItemStatusInProgress, At: at}}
-			m.tools[id] = tool
-		}
-		tool.patch = tool.patch.overlay(toolCallPatchFromUpdate(u))
-		if kind := itemKindFromToolKind(toolKindString(tool.patch.kind)); kind != "" {
-			tool.entry.Kind = kind
-		}
-		if status := itemStatusFromACP(toolStatusString(tool.patch.status)); status != "" {
-			tool.entry.Status = status
-		}
-		tool.entry.Title = stringValue(tool.patch.title)
-		tool.entry.Tool = tool.patch.toolCall()
-		emit(provider.EntryUpserted{Entry: tool.entry})
-	case schema.SessionUpdatePlan:
+		m.applyMessage(emit, at, provider.ItemKindReasoning, provider.StreamReasoning, text, attachmentsFromACPBlock(u.Content))
+	case *schema.ToolCall:
+		m.applyToolCall(emit, at, true, updateFromToolCall(u))
+	case *schema.ToolCallUpdate:
+		m.applyToolCall(emit, at, false, u)
+	case *schema.Plan:
 		emit(provider.PlanChanged{Entries: planEntriesFromACP(u.Entries)})
-	case schema.SessionUpdateAvailableCommandsUpdate:
+	case *schema.AvailableCommandsUpdate:
 		emit(provider.ConfigChanged{Commands: slashCommandsFromACP(u.AvailableCommands)})
-	case schema.SessionUpdateSessionInfoUpdate:
-		if title := stringValue(u.Title); title != "" {
+	case *schema.SessionInfoUpdate:
+		if title := stringValue(u.Title.Value); title != "" {
 			emit(provider.TitleChanged{Title: title})
 		}
-	case schema.SessionUpdateUsageUpdate:
-		if usage := tokenUsageFromACP(u); usage != nil {
-			emit(provider.UsageChanged{Usage: *usage})
-		}
+	case *schema.UsageUpdate:
+		emit(provider.UsageChanged{Usage: tokenUsageFromACP(u)})
 	}
+}
+
+// applyMessage adds a chunk of what the agent says or thinks to the turn's open message.
+func (m *mapper) applyMessage(emit func(provider.EventBody), at time.Time, kind provider.ItemKind, stream provider.StreamKind, text string, attachments []provider.Attachment) {
+	if m.cancelled {
+		return
+	}
+	m.closeUser(emit)
+	m.ensureTurn(emit)
+	if m.open != nil && m.open.entry.Kind != kind {
+		m.closeMessage(emit)
+	}
+	if m.open == nil {
+		m.messages++
+		status := provider.ItemStatusInProgress
+		if !m.running {
+			status = provider.ItemStatusCompleted
+		}
+		m.open = &openMessage{entry: provider.Entry{
+			Ref: m.turn + "/m" + strconv.Itoa(m.messages), Turn: m.turn, Kind: kind,
+			Status: status, Text: text, Attachments: attachments, At: at,
+		}}
+		emit(provider.EntryUpserted{Entry: m.open.entry})
+		return
+	}
+	m.open.entry.Text += text
+	if len(attachments) > 0 {
+		m.open.entry.Attachments = append(m.open.entry.Attachments, attachments...)
+		emit(provider.EntryUpserted{Entry: m.open.entry})
+		return
+	}
+	if text != "" {
+		emit(provider.TextAppended{Entry: m.open.entry.Ref, Turn: m.turn, Stream: stream, Text: text})
+	}
+}
+
+// applyToolCall adds what an update says to its tool call. begins: it is a tool_call, which starts one.
+func (m *mapper) applyToolCall(emit func(provider.EventBody), at time.Time, begins bool, u *schema.ToolCallUpdate) {
+	id := string(u.ToolCallID)
+	if m.tools == nil {
+		m.tools = make(map[string]*mappedTool)
+	}
+	tool := m.tools[id]
+	fresh := begins || tool == nil
+	if fresh || tool.entry.Turn == m.turn {
+		// It follows what the turn said before it; an earlier turn's
+		// tool leaves this turn's message open.
+		m.closeUser(emit)
+		m.closeMessage(emit)
+	}
+	if fresh {
+		// A fresh tool_call reusing an id starts a new run of the tool;
+		// an update to one goes to its card, in whichever turn it is.
+		m.ensureTurn(emit)
+		tool = &mappedTool{entry: provider.Entry{Ref: m.turn + "/tool/" + id, Turn: m.turn, Kind: provider.ItemKindToolCall, Status: provider.ItemStatusInProgress, At: at}}
+		m.tools[id] = tool
+	}
+	tool.patch = tool.patch.overlay(toolCallPatchFromUpdate(u))
+	if kind := itemKindFromToolKind(toolKindString(tool.patch.kind)); kind != "" {
+		tool.entry.Kind = kind
+	}
+	if status := itemStatusFromACP(toolStatusString(tool.patch.status)); status != "" {
+		tool.entry.Status = status
+	}
+	tool.entry.Title = stringValue(tool.patch.title)
+	tool.entry.Tool = tool.patch.toolCall()
+	emit(provider.EntryUpserted{Entry: tool.entry})
 }
 
 func (m *mapper) closeMessage(emit func(provider.EventBody)) {

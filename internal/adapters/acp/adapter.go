@@ -233,9 +233,6 @@ func (h *Instance) initializeConnection(ctx context.Context) (schema.InitializeR
 	if initResp.ProtocolVersion != schema.CurrentProtocolVersion {
 		return schema.InitializeResponse{}, fmt.Errorf("unsupported ACP protocol version %d", initResp.ProtocolVersion)
 	}
-	if initResp.AuthMethods == nil {
-		initResp.AuthMethods = []schema.AuthMethod{}
-	}
 	h.mu.Lock()
 	h.initialize = initResp
 	h.initializedAt = time.Now()
@@ -260,14 +257,13 @@ func (h *Instance) Authenticate(ctx context.Context, input provider.Authenticate
 	if input.Secret != "" {
 		return provider.AuthenticationResult{}, fmt.Errorf("ACP sign-in methods take no secret")
 	}
-	method, ok := h.authMethod(input.MethodID)
-	if !ok || !isSupportedAuthMethod(method) {
+	if !h.hasAuthMethod(input.MethodID) {
 		return provider.AuthenticationResult{}, fmt.Errorf("ACP auth method %q was not advertised as a supported method", input.MethodID)
 	}
 	h.mu.Lock()
 	h.signInAsk = input.Ask
 	h.mu.Unlock()
-	_, err := h.agentPeer.Authenticate(ctx, schema.AuthenticateRequest{MethodID: method.ID})
+	_, err := h.agentPeer.Authenticate(ctx, schema.AuthenticateRequest{MethodID: schema.AuthMethodId(input.MethodID)})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.signInAsk = nil
@@ -278,15 +274,10 @@ func (h *Instance) Authenticate(ctx context.Context, input provider.Authenticate
 	return provider.AuthenticationResult{Instance: cloneInstanceInfo(h.info)}, nil
 }
 
-func (h *Instance) authMethod(methodID string) (schema.AuthMethod, bool) {
+func (h *Instance) hasAuthMethod(methodID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, method := range h.initialize.AuthMethods {
-		if string(method.ID) == methodID {
-			return method, true
-		}
-	}
-	return schema.AuthMethod{}, false
+	return slices.ContainsFunc(h.info.Auth.Methods, func(method provider.AuthMethod) bool { return method.ID == methodID })
 }
 
 // noteAuthRequired records that the agent refused a request with

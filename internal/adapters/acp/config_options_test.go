@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -40,25 +41,21 @@ func TestInitializeAdvertisesSupportedClientCapabilities(t *testing.T) {
 	}
 }
 
-func TestConfigOptionsFromACPKeepsValidDescriptorsOnly(t *testing.T) {
-	options := configOptionsFromACP([]schema.SessionConfigOption{
-		{
-			ID:      "model",
-			Type:    schema.SessionConfigOptionTypeSelect,
-			Name:    "Model",
-			Options: []schema.SessionConfigSelectOption{{Value: schema.SessionConfigValueId("fast"), Name: "Fast"}},
-		},
-		{ID: "bad-boolean", Type: schema.SessionConfigOptionTypeBoolean, CurrentValue: "true"},
-		{ID: "auto-approve", Type: schema.SessionConfigOptionTypeBoolean, Name: "Auto approve", CurrentValue: false},
-		{ID: "bad-select", Type: schema.SessionConfigOptionTypeSelect, CurrentValue: false},
-		{ID: "unknown", Type: "future", CurrentValue: "value"},
-	})
-	// A select without a current value is kept; malformed descriptors are skipped.
-	if len(options) != 2 || options[0].ID != "model" || options[0].CurrentValue != "" || len(options[0].Choices) != 1 {
-		t.Fatalf("options = %#v, want the select kept with empty current value", options)
+func TestConfigOptionsOfAnUnknownKindAreSkipped(t *testing.T) {
+	var update schema.ConfigOptionUpdate
+	if err := json.Unmarshal([]byte(`{"configOptions":[
+		{"id":"model","type":"select","name":"Model","currentValue":"fast","options":[{"value":"fast","name":"Fast"}]},
+		{"id":"unknown","type":"future","name":"Unknown","currentValue":"value"},
+		{"id":"auto-approve","type":"boolean","name":"Auto approve","currentValue":false}
+	]}`), &update); err != nil {
+		t.Fatal(err)
 	}
-	if options[1].ID != "auto-approve" || options[1].Type != provider.ConfigOptionTypeBoolean || options[1].CurrentValue != false {
-		t.Fatalf("options = %#v, want the well-formed boolean kept", options)
+	want := []provider.ConfigOption{
+		{ID: "model", Type: provider.ConfigOptionTypeSelect, Category: provider.ConfigOptionCategoryOther, Label: "Model", CurrentValue: "fast", Choices: []provider.ConfigChoice{{Value: "fast", Label: "Fast"}}},
+		{ID: "auto-approve", Type: provider.ConfigOptionTypeBoolean, Category: provider.ConfigOptionCategoryOther, Label: "Auto approve", CurrentValue: false},
+	}
+	if options := configOptionsFromACP(update.ConfigOptions); !reflect.DeepEqual(options, want) {
+		t.Fatalf("options = %#v", options)
 	}
 }
 

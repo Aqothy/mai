@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/Aqothy/go-acp/schema"
@@ -57,7 +56,7 @@ func capabilitySet(initResp schema.InitializeResponse, mirrored bool) provider.C
 		AdditionalDirectories: sessions.AdditionalDirectories != nil,
 		Sessions:              sessions.List != nil,
 		Delete:                sessions.Delete != nil,
-		Auth:                  hasSupportedAuthMethod(initResp.AuthMethods),
+		Auth:                  len(authMethodsFromACP(initResp.AuthMethods)) > 0,
 		Logout:                capabilities.Auth != nil && capabilities.Auth.Logout != nil,
 		PromptContent: provider.PromptContentCapabilities{
 			Image:           boolValue(prompt.Image),
@@ -88,18 +87,18 @@ func contentBlocks(input provider.SendInput, caps provider.PromptContentCapabili
 	}
 	for _, attachment := range input.Attachments {
 		var block schema.ContentBlock
+		annotations, meta := annotationsToACP(attachment.Annotations), cloneMetadata(attachment.Metadata)
 		switch attachment.Kind {
 		case provider.AttachmentImage:
 			if !caps.Image {
 				return nil, fmt.Errorf("ACP agent does not accept image content")
 			}
-			block = schema.ImageBlock(attachment.Data, attachment.MimeType)
-			block.URI = stringPtr(attachment.URI)
+			block.Variant = &schema.ImageContent{Data: attachment.Data, MimeType: attachment.MimeType, URI: stringPtr(attachment.URI), Annotations: annotations, Meta: meta}
 		case provider.AttachmentAudio:
 			if !caps.Audio {
 				return nil, fmt.Errorf("ACP agent does not accept audio content")
 			}
-			block = schema.AudioBlock(attachment.Data, attachment.MimeType)
+			block.Variant = &schema.AudioContent{Data: attachment.Data, MimeType: attachment.MimeType, Annotations: annotations, Meta: meta}
 		case provider.AttachmentResource:
 			if !caps.EmbeddedContext {
 				return nil, fmt.Errorf("ACP agent does not accept embedded resource content")
@@ -107,31 +106,29 @@ func contentBlocks(input provider.SendInput, caps provider.PromptContentCapabili
 			if attachment.URI == "" {
 				return nil, fmt.Errorf("ACP embedded resource requires a URI")
 			}
-			resource := &schema.EmbeddedResourceResource{URI: attachment.URI, MimeType: stringPtr(attachment.MimeType), Meta: cloneMetadata(attachment.ResourceMetadata)}
+			resource := schema.EmbeddedResourceResource{URI: attachment.URI, MimeType: stringPtr(attachment.MimeType), Meta: cloneMetadata(attachment.ResourceMetadata)}
 			if strings.HasPrefix(attachment.MimeType, "text/") || attachment.MimeType == "application/json" || attachment.MimeType == "" {
 				resource.Text = stringPtr(attachment.Data)
 			} else {
 				resource.Blob = stringPtr(attachment.Data)
 			}
-			block = schema.ContentBlock{Type: schema.ContentBlockTypeResource, Resource: resource}
+			block.Variant = &schema.EmbeddedResource{Resource: resource, Annotations: annotations, Meta: meta}
 		case provider.AttachmentResourceLink:
 			name := attachment.Name
 			if name == "" {
 				name = attachment.URI
 			}
-			block = schema.ResourceLinkBlock(name, attachment.URI)
-			block.MimeType = stringPtr(attachment.MimeType)
-			block.Title = stringPtr(attachment.Title)
-			block.Description = stringPtr(attachment.Description)
-			if attachment.Size != 0 {
-				size := attachment.Size
-				block.Size = &size
+			link := &schema.ResourceLink{
+				Name: name, URI: attachment.URI, MimeType: stringPtr(attachment.MimeType), Title: stringPtr(attachment.Title),
+				Description: stringPtr(attachment.Description), Annotations: annotations, Meta: meta,
 			}
+			if attachment.Size != 0 {
+				link.Size = &attachment.Size
+			}
+			block.Variant = link
 		default:
 			return nil, fmt.Errorf("unsupported attachment kind %q for ACP", attachment.Kind)
 		}
-		block.Annotations = annotationsToACP(attachment.Annotations)
-		block.Meta = cloneMetadata(attachment.Metadata)
 		blocks = append(blocks, block)
 	}
 	if len(blocks) == 0 {
@@ -157,11 +154,11 @@ func permissionResponseFor(response approvalResponse) schema.RequestPermissionRe
 }
 
 func selectedPermissionResponse(optionID schema.PermissionOptionId) schema.RequestPermissionResponse {
-	return schema.RequestPermissionResponse{Outcome: schema.RequestPermissionOutcome{Outcome: schema.RequestPermissionOutcomeOutcomeSelected, OptionID: &optionID}}
+	return schema.RequestPermissionResponse{Outcome: schema.RequestPermissionOutcome{Variant: &schema.SelectedPermissionOutcome{OptionID: optionID}}}
 }
 
 func cancelledPermissionResponse() schema.RequestPermissionResponse {
-	return schema.RequestPermissionResponse{Outcome: schema.RequestPermissionOutcome{Outcome: schema.RequestPermissionOutcomeOutcomeCancelled}}
+	return schema.RequestPermissionResponse{Outcome: schema.RequestPermissionOutcome{Variant: &schema.RequestPermissionOutcomeCancelled{}}}
 }
 
 func permissionRequestFromACP(message string, options []schema.PermissionOption) provider.Request {
@@ -198,74 +195,40 @@ func stopReasonFromACP(reason schema.StopReason) provider.StopReason {
 	}
 }
 
-func attachmentsFromACPContent(update schema.SessionUpdate) []provider.Attachment {
-	block, ok := update.ContentBlock()
-	if !ok {
-		return nil
-	}
-	attachment, ok := attachmentFromACPBlock(block)
-	if !ok {
-		return nil
-	}
-	return []provider.Attachment{attachment}
-}
-
-func attachmentFromACPBlock(block schema.ContentBlock) (provider.Attachment, bool) {
-	attachment := provider.Attachment{
-		Annotations: annotationsFromACP(block.Annotations),
-		Metadata:    cloneMetadata(block.Meta),
-	}
-	if block.Title != nil {
-		attachment.Title = *block.Title
-	}
-	if block.Description != nil {
-		attachment.Description = *block.Description
-	}
-	if block.Size != nil {
-		attachment.Size = *block.Size
-	}
-	if block.URI != nil {
-		attachment.URI = *block.URI
-	}
-	switch block.Type {
-	case schema.ContentBlockTypeImage, schema.ContentBlockTypeAudio:
-		attachment.Kind = provider.AttachmentImage
-		if block.Type == schema.ContentBlockTypeAudio {
-			attachment.Kind = provider.AttachmentAudio
+func attachmentsFromACPBlock(block schema.ContentBlock) []provider.Attachment {
+	switch content := block.Variant.(type) {
+	case *schema.ImageContent:
+		return []provider.Attachment{{
+			Kind: provider.AttachmentImage, Data: content.Data, MimeType: content.MimeType, URI: stringValue(content.URI),
+			Annotations: annotationsFromACP(content.Annotations), Metadata: cloneMetadata(content.Meta),
+		}}
+	case *schema.AudioContent:
+		return []provider.Attachment{{
+			Kind: provider.AttachmentAudio, Data: content.Data, MimeType: content.MimeType,
+			Annotations: annotationsFromACP(content.Annotations), Metadata: cloneMetadata(content.Meta),
+		}}
+	case *schema.ResourceLink:
+		attachment := provider.Attachment{
+			Kind: provider.AttachmentResourceLink, Name: content.Name, URI: content.URI, MimeType: stringValue(content.MimeType),
+			Title: stringValue(content.Title), Description: stringValue(content.Description),
+			Annotations: annotationsFromACP(content.Annotations), Metadata: cloneMetadata(content.Meta),
 		}
-		if block.Data != nil {
-			attachment.Data = *block.Data
+		if content.Size != nil {
+			attachment.Size = *content.Size
 		}
-		if block.MimeType != nil {
-			attachment.MimeType = *block.MimeType
+		return []provider.Attachment{attachment}
+	case *schema.EmbeddedResource:
+		attachment := provider.Attachment{
+			Kind: provider.AttachmentResource, URI: content.Resource.URI, MimeType: stringValue(content.Resource.MimeType),
+			Data: stringValue(content.Resource.Text), ResourceMetadata: cloneMetadata(content.Resource.Meta),
+			Annotations: annotationsFromACP(content.Annotations), Metadata: cloneMetadata(content.Meta),
 		}
-	case schema.ContentBlockTypeResourceLink:
-		attachment.Kind = provider.AttachmentResourceLink
-		if block.Name != nil {
-			attachment.Name = *block.Name
+		if content.Resource.Text == nil {
+			attachment.Data = stringValue(content.Resource.Blob)
 		}
-		if block.MimeType != nil {
-			attachment.MimeType = *block.MimeType
-		}
-	case schema.ContentBlockTypeResource:
-		if block.Resource == nil {
-			return provider.Attachment{}, false
-		}
-		attachment.Kind = provider.AttachmentResource
-		attachment.URI = block.Resource.URI
-		attachment.ResourceMetadata = cloneMetadata(block.Resource.Meta)
-		if block.Resource.MimeType != nil {
-			attachment.MimeType = *block.Resource.MimeType
-		}
-		if block.Resource.Text != nil {
-			attachment.Data = *block.Resource.Text
-		} else if block.Resource.Blob != nil {
-			attachment.Data = *block.Resource.Blob
-		}
-	default:
-		return provider.Attachment{}, false
+		return []provider.Attachment{attachment}
 	}
-	return attachment, true
+	return nil
 }
 
 func annotationsFromACP(value *schema.Annotations) *provider.ContentAnnotations {
@@ -377,14 +340,15 @@ type toolCallPatch struct {
 	exitCode *int
 }
 
-// toolCallPatchFromUpdate extracts the sparse patch a tool_call or
-// tool_call_update carried; any other session update yields nil.
-func toolCallPatchFromUpdate(u schema.SessionUpdate) *toolCallPatch {
-	switch u.SessionUpdate {
-	case schema.SessionUpdateToolCall, schema.SessionUpdateToolCallUpdate:
-	default:
-		return nil
+// updateFromToolCall is the update that says all a tool_call does.
+func updateFromToolCall(call *schema.ToolCall) *schema.ToolCallUpdate {
+	return &schema.ToolCallUpdate{
+		ToolCallID: call.ToolCallID, Title: &call.Title, Name: call.Name, Kind: call.Kind, Status: call.Status, Content: call.Content,
+		Locations: call.Locations, RawInput: call.RawInput, RawOutput: call.RawOutput, Meta: call.Meta,
 	}
+}
+
+func toolCallPatchFromUpdate(u *schema.ToolCallUpdate) *toolCallPatch {
 	output, exitCode := terminalMeta(u.Meta)
 	return &toolCallPatch{
 		title:          u.Title,
@@ -392,34 +356,12 @@ func toolCallPatchFromUpdate(u schema.SessionUpdate) *toolCallPatch {
 		terminalOutput: output,
 		exitCode:       exitCode,
 		kind:           u.Kind,
-		status:         toolCallStatus(u.Status),
-		content:        toolCallContentFromAny(u.Content),
+		status:         u.Status,
+		content:        u.Content,
 		locations:      u.Locations,
 		rawInput:       u.RawInput,
 		rawOutput:      u.RawOutput,
 	}
-}
-
-// toolCallContentFromAny converts the transport's generically decoded content
-// collection into typed ACP content, preserving the present-but-empty versus
-// absent distinction. One bounded re-encode of the patch's own content is the
-// only conversion cost; accumulated state is never re-encoded.
-func toolCallContentFromAny(value any) []schema.ToolCallContent {
-	if value == nil {
-		return nil
-	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	var content []schema.ToolCallContent
-	if err := json.Unmarshal(raw, &content); err != nil {
-		return nil
-	}
-	if content == nil {
-		content = []schema.ToolCallContent{}
-	}
-	return content
 }
 
 // overlay lays a sparse patch over the accumulated snapshot. It is a shallow,
@@ -588,11 +530,8 @@ func toolAttachmentsFromACP(content []schema.ToolCallContent) []provider.Attachm
 	}
 	attachments := make([]provider.Attachment, 0)
 	for _, entry := range content {
-		if entry.Type != schema.ToolCallContentTypeContent || entry.Content == nil {
-			continue
-		}
-		if attachment, ok := attachmentFromACPBlock(*entry.Content); ok {
-			attachments = append(attachments, attachment)
+		if content, ok := entry.Variant.(*schema.Content); ok {
+			attachments = append(attachments, attachmentsFromACPBlock(content.Content)...)
 		}
 	}
 	return attachments
@@ -601,9 +540,10 @@ func toolAttachmentsFromACP(content []schema.ToolCallContent) []provider.Attachm
 func toolTextFromACP(content []schema.ToolCallContent) string {
 	var parts []string
 	for _, entry := range content {
-		if entry.Type == schema.ToolCallContentTypeContent && entry.Content != nil &&
-			entry.Content.Type == schema.ContentBlockTypeText && entry.Content.Text != nil {
-			parts = append(parts, *entry.Content.Text)
+		if content, ok := entry.Variant.(*schema.Content); ok {
+			if text, ok := content.Content.TextValue(); ok {
+				parts = append(parts, text)
+			}
 		}
 	}
 	return strings.Join(parts, "\n")
@@ -615,20 +555,9 @@ func toolChangesFromACP(content []schema.ToolCallContent, kind string) []provide
 	}
 	changes := make([]provider.FileChange, 0)
 	for _, entry := range content {
-		if entry.Type != schema.ToolCallContentTypeDiff {
-			continue
+		if diff, ok := entry.Variant.(*schema.Diff); ok {
+			changes = append(changes, provider.FileChange{Kind: fileChangeKindFromACP(kind), Path: diff.Path, OldText: stringValue(diff.OldText), NewText: diff.NewText})
 		}
-		change := provider.FileChange{Kind: fileChangeKindFromACP(kind)}
-		if entry.Path != nil {
-			change.Path = *entry.Path
-		}
-		if entry.OldText != nil {
-			change.OldText = *entry.OldText
-		}
-		if entry.NewText != nil {
-			change.NewText = *entry.NewText
-		}
-		changes = append(changes, change)
 	}
 	return changes
 }
@@ -698,28 +627,11 @@ func toolKindString(kind *schema.ToolKind) string {
 	return strings.ToLower(string(*kind))
 }
 
-// toolCallStatus types a session update's status, which the schema shares
-// between tool calls and compactions.
-func toolCallStatus(status *string) *schema.ToolCallStatus {
-	if status == nil {
-		return nil
-	}
-	typed := schema.ToolCallStatus(*status)
-	return &typed
-}
-
 func toolStatusString(status *schema.ToolCallStatus) string {
 	if status == nil {
 		return ""
 	}
 	return string(*status)
-}
-
-func toolCallIDValue(id *schema.ToolCallId) string {
-	if id == nil {
-		return ""
-	}
-	return string(*id)
 }
 
 func stringValue(value *string) string {
@@ -740,7 +652,7 @@ func acpRequestError(err error) error {
 }
 
 // configOptionsFromACP maps ACP session config options into the generic
-// provider vocabulary. Malformed and unsupported descriptors are skipped.
+// provider vocabulary. Kinds that maiD doesn't know are skipped.
 func configOptionsFromACP(options []schema.SessionConfigOption) []provider.ConfigOption {
 	if options == nil {
 		return nil
@@ -749,32 +661,22 @@ func configOptionsFromACP(options []schema.SessionConfigOption) []provider.Confi
 	for _, option := range options {
 		convertedOption := provider.ConfigOption{
 			ID:          string(option.ID),
-			Type:        provider.ConfigOptionType(option.Type),
 			Category:    configOptionCategory(option.Category),
 			Label:       option.Name,
 			Description: stringValue(option.Description),
 		}
-		switch option.Type {
-		case schema.SessionConfigOptionTypeSelect:
-			current, ok := configStringValue(option.CurrentValue)
-			if !ok {
-				continue
-			}
-			convertedOption.CurrentValue = current
-			convertedOption.Choices = configChoices(option.Options)
-		case schema.SessionConfigOptionTypeBoolean:
-			current, ok := option.CurrentValue.(bool)
-			if !ok {
-				continue
-			}
-			convertedOption.CurrentValue = current
+		switch kind := option.Variant.(type) {
+		case *schema.SessionConfigSelect:
+			convertedOption.Type = provider.ConfigOptionTypeSelect
+			convertedOption.CurrentValue = string(kind.CurrentValue)
+			convertedOption.Choices = configChoices(kind.Options)
+		case *schema.SessionConfigBoolean:
+			convertedOption.Type = provider.ConfigOptionTypeBoolean
+			convertedOption.CurrentValue = kind.CurrentValue
 		default:
 			continue
 		}
 		converted = append(converted, convertedOption)
-	}
-	if len(converted) == 0 {
-		return []provider.ConfigOption{}
 	}
 	return converted
 }
@@ -791,8 +693,8 @@ func slashCommandsFromACP(commands []schema.AvailableCommand) []provider.SlashCo
 	return converted
 }
 
-func tokenUsageFromACP(u schema.SessionUpdate) *provider.TokenUsage {
-	usage := &provider.TokenUsage{UsedTokens: int(uint64Value(u.Used)), MaxTokens: int(uint64Value(u.Size))}
+func tokenUsageFromACP(u *schema.UsageUpdate) provider.TokenUsage {
+	usage := provider.TokenUsage{UsedTokens: int(u.Used), MaxTokens: int(u.Size)}
 	if u.Cost != nil {
 		usage.Cost = u.Cost.Amount
 		usage.Currency = u.Cost.Currency
@@ -800,43 +702,13 @@ func tokenUsageFromACP(u schema.SessionUpdate) *provider.TokenUsage {
 	return usage
 }
 
-func uint64Value(value *uint64) uint64 {
-	if value == nil {
-		return 0
-	}
-	return *value
-}
-
-// isAgentAuthMethod reports whether the method is the agent-handled variant
-// (type absent or empty), which runs through `authenticate`.
-func isAgentAuthMethod(method schema.AuthMethod) bool {
-	return method.Type == nil || *method.Type == ""
-}
-
-// isSupportedAuthMethod reports whether maiD can run the method: agent-handled
-// ones only.
-func isSupportedAuthMethod(method schema.AuthMethod) bool {
-	return method.ID != "" && isAgentAuthMethod(method)
-}
-
-func hasSupportedAuthMethod(methods []schema.AuthMethod) bool {
-	return slices.ContainsFunc(methods, isSupportedAuthMethod)
-}
-
+// authMethodsFromACP are the methods maiD can run: those the agent handles itself, through authenticate.
 func authMethodsFromACP(methods []schema.AuthMethod) []provider.AuthMethod {
-	converted := make([]provider.AuthMethod, 0, len(methods))
+	var converted []provider.AuthMethod
 	for _, method := range methods {
-		if !isSupportedAuthMethod(method) {
-			continue
+		if agent, ok := method.Variant.(*schema.AuthMethodAgent); ok {
+			converted = append(converted, provider.AuthMethod{ID: string(agent.ID), Name: agent.Name, Description: stringValue(agent.Description)})
 		}
-		am := provider.AuthMethod{ID: string(method.ID), Name: method.Name}
-		if method.Description != nil {
-			am.Description = *method.Description
-		}
-		converted = append(converted, am)
-	}
-	if len(converted) == 0 {
-		return nil
 	}
 	return converted
 }
@@ -884,35 +756,12 @@ func configOptionCategory(category *schema.SessionConfigOptionCategory) provider
 	}
 }
 
-// configChoices decodes the schema's untyped select options: either a flat
-// []SessionConfigSelectOption or grouped []SessionConfigSelectGroup.
 func configChoices(options schema.SessionConfigSelectOptions) []provider.ConfigChoice {
-	raw := marshalRaw(options)
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+	choices := configChoicesFromOptions(options.Ungrouped, "", "")
+	for _, group := range options.Grouped {
+		choices = append(choices, configChoicesFromOptions(group.Options, string(group.Group), group.Name)...)
 	}
-	var grouped []schema.SessionConfigSelectGroup
-	if err := json.Unmarshal(raw, &grouped); err == nil && hasGroupedOptions(grouped) {
-		var choices []provider.ConfigChoice
-		for _, group := range grouped {
-			choices = append(choices, configChoicesFromOptions(group.Options, string(group.Group), group.Name)...)
-		}
-		return choices
-	}
-	var ungrouped []schema.SessionConfigSelectOption
-	if err := json.Unmarshal(raw, &ungrouped); err != nil {
-		return nil
-	}
-	return configChoicesFromOptions(ungrouped, "", "")
-}
-
-func hasGroupedOptions(groups []schema.SessionConfigSelectGroup) bool {
-	for _, group := range groups {
-		if len(group.Options) > 0 || group.Group != "" {
-			return true
-		}
-	}
-	return false
+	return choices
 }
 
 func configChoicesFromOptions(options []schema.SessionConfigSelectOption, group, groupLabel string) []provider.ConfigChoice {
@@ -928,21 +777,6 @@ func configChoicesFromOptions(options []schema.SessionConfigSelectOption, group,
 		choices = append(choices, provider.ConfigChoice{Value: string(option.Value), Label: option.Name, Description: description, Group: group, GroupLabel: groupLabel})
 	}
 	return choices
-}
-
-func configStringValue(value any) (string, bool) {
-	switch v := value.(type) {
-	case nil:
-		// An agent may omit currentValue entirely; keep the option with no
-		// selection instead of hiding the whole control.
-		return "", true
-	case string:
-		return v, true
-	case schema.SessionConfigValueId:
-		return string(v), true
-	default:
-		return "", false
-	}
 }
 
 func marshalRaw(value any) json.RawMessage {

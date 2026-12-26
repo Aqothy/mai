@@ -86,7 +86,7 @@ func TestElicitationOutsideTurnIsAnswerable(t *testing.T) {
 	h := newWireTestHandle(t, agent)
 	session := openSession(t, h, provider.OpenInput{}).Session
 	agent.write(map[string]any{"jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": map[string]any{
-		"sessionId": "sess", "mode": "url", "message": "Connect GitHub", "url": "https://example.com/connect",
+		"sessionId": "sess", "mode": "url", "message": "Connect GitHub", "url": "https://example.com/connect", "elicitationId": "connect",
 	}})
 
 	request := h.events.WaitFor(t, "the question outside a turn", func(event provider.Event) bool {

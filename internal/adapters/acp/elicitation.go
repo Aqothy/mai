@@ -26,19 +26,29 @@ func (h *Instance) createElicitation(ctx context.Context, params json.RawMessage
 		return schema.CreateElicitationResponse{}, acp.InvalidParamsError(err)
 	}
 	_ = json.Unmarshal(params, &raw)
-	asked, form, err := elicitation.Parse(req.Message, req.Mode, stringValue(req.URL), raw.RequestedSchema)
+	var mode, link string
+	var sessionID *schema.SessionId
+	switch kind := req.Variant.(type) {
+	case *schema.ElicitationFormMode:
+		mode, sessionID = "form", kind.SessionID
+	case *schema.ElicitationUrlMode:
+		mode, link, sessionID = "url", kind.URL, kind.SessionID
+	case *schema.Unknown:
+		mode = kind.Tag
+	}
+	asked, form, err := elicitation.Parse(req.Message, mode, link, raw.RequestedSchema)
 	if err != nil {
 		return schema.CreateElicitationResponse{}, acp.InvalidParamsError(err)
 	}
-	if req.SessionID == nil {
+	if sessionID == nil {
 		return h.askDuringSignIn(ctx, asked, form), nil
 	}
 	if form.Confirms() {
 		asked.Details = append(json.RawMessage(nil), params...)
 	}
-	response, answered := h.ask(ctx, string(*req.SessionID), "", asked, form, true)
+	response, answered := h.ask(ctx, string(*sessionID), "", asked, form, true)
 	if !answered {
-		return schema.CreateElicitationResponse{Action: string(elicitation.ActionCancel)}, nil
+		return elicitationResponse(elicitation.ActionCancel, nil), nil
 	}
 	return elicitationResponse(response.elicited, response.content), nil
 }
@@ -50,7 +60,7 @@ func (h *Instance) askDuringSignIn(ctx context.Context, asked provider.Request, 
 	h.mu.Lock()
 	ask := h.signInAsk
 	h.mu.Unlock()
-	cancelled := schema.CreateElicitationResponse{Action: string(elicitation.ActionCancel)}
+	cancelled := elicitationResponse(elicitation.ActionCancel, nil)
 	if ask == nil {
 		return cancelled
 	}
@@ -66,12 +76,19 @@ func (h *Instance) askDuringSignIn(ctx context.Context, asked provider.Request, 
 }
 
 func elicitationResponse(action elicitation.Action, content map[string]any) schema.CreateElicitationResponse {
-	resp := schema.CreateElicitationResponse{Action: string(action)}
-	if action == elicitation.ActionAccept && len(content) > 0 {
-		resp.Content = make(map[string]schema.ElicitationContentValue, len(content))
-		for key, value := range content {
-			resp.Content[key] = value
+	switch action {
+	case elicitation.ActionAccept:
+		accepted := &schema.ElicitationAcceptAction{}
+		if len(content) > 0 {
+			accepted.Content = make(map[string]schema.ElicitationContentValue, len(content))
+			for key, value := range content {
+				accepted.Content[key] = value
+			}
 		}
+		return schema.CreateElicitationResponse{Variant: accepted}
+	case elicitation.ActionDecline:
+		return schema.CreateElicitationResponse{Variant: &schema.CreateElicitationResponseDecline{}}
+	default:
+		return schema.CreateElicitationResponse{Variant: &schema.CreateElicitationResponseCancel{}}
 	}
-	return resp
 }

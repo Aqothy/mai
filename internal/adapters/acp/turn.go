@@ -103,19 +103,18 @@ func (h *Instance) settlePrompt(session *acpSession, resp schema.PromptResponse,
 
 // handleUpdate takes one session/update from the session's ordered stream.
 func (h *Instance) handleUpdate(session *acpSession, notification schema.SessionNotification) {
-	u := notification.Update
-	switch u.SessionUpdate {
-	case schema.SessionUpdateConfigOptionUpdate:
+	switch u := notification.Update.Variant.(type) {
+	case *schema.ConfigOptionUpdate:
 		h.cacheSessionState(session.id, u.ConfigOptions, nil)
 		h.emitConfigOptions(session.id)
 		return
-	case schema.SessionUpdateCurrentModeUpdate:
-		if u.CurrentModeID != nil && h.applyCurrentMode(session.id, *u.CurrentModeID) {
+	case *schema.CurrentModeUpdate:
+		if h.applyCurrentMode(session.id, u.CurrentModeID) {
 			h.emitConfigOptions(session.id)
 		}
 		return
 	}
-	raw, err := json.Marshal(u)
+	raw, err := json.Marshal(notification.Update)
 	if err != nil {
 		slog.Debug("dropping ACP session update", "sessionId", session.id, "error", err)
 		return

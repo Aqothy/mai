@@ -517,25 +517,22 @@ func (h *Instance) mcpServers(server *provider.MCPServer) []schema.McpServer {
 		return servers
 	}
 	if server.URL != "" && h.Info().Capabilities.MCP.HTTP {
-		kind := schema.McpServerTypeHTTP
-		url := server.URL
 		headers := []schema.HttpHeader{}
 		for name, value := range server.Headers {
 			headers = append(headers, schema.HttpHeader{Name: name, Value: value})
 		}
 		slices.SortFunc(headers, func(a, b schema.HttpHeader) int { return strings.Compare(a.Name, b.Name) })
-		return append(servers, schema.McpServer{Name: server.Name, Type: &kind, URL: &url, Headers: headers})
+		return append(servers, schema.McpServer{Variant: &schema.McpServerHttp{Name: server.Name, URL: server.URL, Headers: headers}})
 	}
 	if server.Stdio == nil || len(server.Stdio.Argv) == 0 {
 		return servers
 	}
-	command := server.Stdio.Argv[0]
 	env := []schema.EnvVariable{}
 	for _, pair := range server.Stdio.Env {
 		name, value, _ := strings.Cut(pair, "=")
 		env = append(env, schema.EnvVariable{Name: name, Value: value})
 	}
-	return append(servers, schema.McpServer{Name: server.Name, Command: &command, Args: append([]string{}, server.Stdio.Argv[1:]...), Env: env})
+	return append(servers, schema.McpServer{Variant: &schema.McpServerStdio{Name: server.Name, Command: server.Stdio.Argv[0], Args: server.Stdio.Argv[1:], Env: env}})
 }
 
 func (h *Instance) agentCapabilities() schema.AgentCapabilities {
@@ -681,13 +678,12 @@ func (h *Instance) setSessionConfigOptionValue(ctx context.Context, sessionID st
 	request := schema.SetSessionConfigOptionRequest{
 		SessionID: schema.SessionId(sessionID),
 		ConfigID:  schema.SessionConfigId(optionID),
-		Value:     value,
 	}
-	switch value.(type) {
+	switch value := value.(type) {
 	case string:
+		request.Variant = &schema.SetSessionConfigOptionRequestValueID{Value: schema.SessionConfigValueId(value)}
 	case bool:
-		booleanType := schema.SetSessionConfigOptionRequestTypeBoolean
-		request.Type = &booleanType
+		request.Variant = &schema.SetSessionConfigOptionRequestBoolean{Value: value}
 	default:
 		return fmt.Errorf("ACP config option %q requires a string or boolean value", optionID)
 	}

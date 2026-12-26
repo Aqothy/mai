@@ -3,8 +3,8 @@ module github.com/Aqothy/maiD
 go 1.27.5
 
 require (
-	github.com/Aqothy/go-acp v0.0.0-20261027050104-d4180fbb362b
-	github.com/Aqothy/jsonrpc2 v0.0.0-20261027050031-e1508e8f7928
+	github.com/Aqothy/go-acp v0.0.0-20261226031450-41266c1f7374
+	github.com/Aqothy/jsonrpc2 v0.0.0-20261226031425-59fd0edbc1f1
 	github.com/coder/websocket v1.8.14
 	github.com/invopop/jsonschema v0.14.0
 	golang.org/x/sys v0.44.0

@@ -10,27 +10,28 @@ import (
 	"github.com/Aqothy/maiD/internal/provider"
 )
 
-// decodeSessionUpdate mirrors the transport: SessionUpdate fields such as
-// Content and RawInput arrive generically decoded, exactly as production
-// hands them to toolCallPatchFromUpdate.
-func decodeSessionUpdate(t *testing.T, raw string) schema.SessionUpdate {
+// toolCallPatchFromJSON reads a tool_call_update, or a tool_call as one.
+func toolCallPatchFromJSON(t testing.TB, raw string) *toolCallPatch {
 	t.Helper()
 	var update schema.SessionUpdate
 	if err := json.Unmarshal([]byte(raw), &update); err != nil {
 		t.Fatalf("decode session update: %v (%s)", err, raw)
 	}
-	return update
+	if call, ok := update.Variant.(*schema.ToolCall); ok {
+		return toolCallPatchFromUpdate(updateFromToolCall(call))
+	}
+	return toolCallPatchFromUpdate(update.Variant.(*schema.ToolCallUpdate))
 }
 
 // Textual content blocks are the canonical output; rawOutput only backfills
 // when the agent sent none (e.g. command output without terminal support).
 func TestToolCallOutputPrefersContentOverRawOutput(t *testing.T) {
-	patch := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
+	patch := toolCallPatchFromJSON(t, `{
 		"sessionUpdate":"tool_call_update",
 		"toolCallId":"tool-1",
 		"content":[{"type":"content","content":{"type":"text","text":"from content"}}],
 		"rawOutput":{"output":"from raw"}
-	}`))
+	}`)
 	if call := patch.toolCall(); call == nil || call.Output != "from content" || call.OutputFormat != provider.OutputFormatMarkdown {
 		t.Fatalf("output = %#v, want content text preferred, as Markdown", call)
 	}
@@ -71,13 +72,7 @@ func TestRawOutputTextRecognizesCommonShapes(t *testing.T) {
 func TestToolCallOutputIsBoundedOnRuneBoundary(t *testing.T) {
 	oversized := strings.Repeat("é", toolOutputCharacterLimit)
 	patch := &toolCallPatch{
-		content: []schema.ToolCallContent{{
-			Type: schema.ToolCallContentTypeContent,
-			Content: &schema.ContentBlock{
-				Type: schema.ContentBlockTypeText,
-				Text: &oversized,
-			},
-		}},
+		content: []schema.ToolCallContent{{Variant: &schema.Content{Content: schema.TextBlock(oversized)}}},
 	}
 	output := patch.toolCall().Output
 	if len(output) > toolOutputCharacterLimit || len(output) < toolOutputCharacterLimit-1 {
@@ -93,7 +88,7 @@ func TestToolCallOutputIsBoundedOnRuneBoundary(t *testing.T) {
 // collection clears it. Every item event must still carry the COMPLETE
 // neutral snapshot.
 func TestToolCallPatchOverlayAccumulatesSparseUpdates(t *testing.T) {
-	start := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
+	start := toolCallPatchFromJSON(t, `{
 		"sessionUpdate":"tool_call",
 		"toolCallId":"tool-1",
 		"title":"run tests",
@@ -102,17 +97,17 @@ func TestToolCallPatchOverlayAccumulatesSparseUpdates(t *testing.T) {
 		"content":[{"type":"diff","path":"main.go","oldText":"old","newText":"new"}],
 		"locations":[{"path":"main.go"}],
 		"rawInput":{"command":"go test"}
-	}`))
+	}`)
 	if call := start.toolCall(); len(call.Changes) != 1 || len(call.Locations) != 1 {
 		t.Fatalf("start tool call = %#v, want one change and location", call)
 	}
-	update := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
+	update := toolCallPatchFromJSON(t, `{
 		"sessionUpdate":"tool_call_update",
 		"toolCallId":"tool-1",
 		"status":"completed",
 		"content":[],
 		"locations":[]
-	}`))
+	}`)
 
 	merged := start.overlay(update)
 	if merged.status == nil || *merged.status != schema.ToolCallStatusCompleted {
@@ -131,9 +126,10 @@ func TestToolCallPatchOverlayAccumulatesSparseUpdates(t *testing.T) {
 }
 
 func TestToolCallPatchNormalizesDisplayFields(t *testing.T) {
-	patch := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
+	patch := toolCallPatchFromJSON(t, `{
 		"sessionUpdate":"tool_call",
 		"toolCallId":"tool-1",
+		"title":"T",
 		"kind":"execute",
 		"content":[
 			{"type":"content","content":{"type":"text","text":"building"}},
@@ -143,7 +139,7 @@ func TestToolCallPatchNormalizesDisplayFields(t *testing.T) {
 		],
 		"locations":[{"path":"main.go","line":12}],
 		"rawInput":{"executable":"go","args":["test","./..."],"cwd":"/repo"}
-	}`))
+	}`)
 
 	call := patch.toolCall()
 	if call == nil {
@@ -167,12 +163,13 @@ func TestToolCallPatchNormalizesDisplayFields(t *testing.T) {
 }
 
 func TestToolCallPatchNormalizesQuery(t *testing.T) {
-	patch := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
+	patch := toolCallPatchFromJSON(t, `{
 		"sessionUpdate":"tool_call",
 		"toolCallId":"tool-1",
+		"title":"T",
 		"kind":"search",
 		"rawInput":{"query":"needle"}
-	}`))
+	}`)
 	call := patch.toolCall()
 	if call == nil || call.Query != "needle" {
 		t.Fatalf("tool call = %#v", call)
@@ -188,19 +185,10 @@ func TestToolCallPatchActionFromKind(t *testing.T) {
 		"execute":     "",
 		"future_kind": "",
 	} {
-		patch := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{"sessionUpdate":"tool_call","toolCallId":"tool-1","kind":"`+kind+`"}`))
+		patch := toolCallPatchFromJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"T","kind":"`+kind+`"}`)
 		if got := patch.toolCall().Action; got != want {
 			t.Errorf("kind %q action = %q, want %q", kind, got, want)
 		}
-	}
-}
-
-func TestToolCallPatchFromNonToolUpdateIsNil(t *testing.T) {
-	if patch := toolCallPatchFromUpdate(decodeSessionUpdate(t, `{
-		"sessionUpdate":"agent_message_chunk",
-		"content":{"type":"text","text":"hello"}
-	}`)); patch != nil {
-		t.Fatalf("patch = %#v, want nil for non-tool updates", patch)
 	}
 }
 
@@ -210,12 +198,12 @@ func TestToolCallPatchFromNonToolUpdateIsNil(t *testing.T) {
 func TestToolCallAccumulatesCodexTerminalOutputMeta(t *testing.T) {
 	var state *toolCallPatch
 	for _, raw := range []string{
-		`{"sessionUpdate":"tool_call","toolCallId":"cmd","kind":"execute","name":"exec_command","content":[{"type":"terminal","terminalId":"cmd"}]}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"cmd","title":"T","kind":"execute","name":"exec_command","content":[{"type":"terminal","terminalId":"cmd"}]}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"cmd","_meta":{"terminal_output_delta":{"terminal_id":"cmd","data":"line 1\n"}}}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"cmd","_meta":{"terminal_output_delta":{"terminal_id":"cmd","data":"line 2\n"}}}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"cmd","status":"failed","_meta":{"terminal_exit":{"terminal_id":"cmd","exit_code":2,"signal":null}}}`,
 	} {
-		state = state.overlay(toolCallPatchFromUpdate(decodeSessionUpdate(t, raw)))
+		state = state.overlay(toolCallPatchFromJSON(t, raw))
 	}
 	call := state.toolCall()
 	if call.Output != "line 1\nline 2\n" || call.OutputFormat != "" || call.ExitCode == nil || *call.ExitCode != 2 || call.Name != "exec_command" {
