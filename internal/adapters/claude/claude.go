@@ -90,16 +90,17 @@ type chat struct {
 	over    sync.WaitGroup
 	todo    queue // commands to take and lines to write, neither of which may keep anyone else waiting
 
-	mu       sync.Mutex // guards what is below, and has one event come after the other
-	session  model.ParticipantID
-	open     bool
-	waiting  []message                 // sent, and not read yet
-	asked    map[string]func(response) // what to do with the answers to our requests
-	requests map[string]request        // that Claude Code has open
-	tasks    []task                    // that run in the background
-	marks    bool                      // it takes a mark on each question that a person left out
-	mode     string                    // which calls it asks for
-	early    []adapter.ItemUpsert      // notices that came before the session, or the message they are about
+	mu        sync.Mutex // guards what is below, and has one event come after the other
+	session   model.ParticipantID
+	open      bool
+	waiting   []message                 // sent, and not read yet
+	asked     map[string]func(response) // what to do with the answers to our requests
+	requests  map[string]request        // that Claude Code has open
+	tasks     []task                    // that run in the background
+	scheduled bool                      // a turn is to begin by itself later, as for a /loop
+	marks     bool                      // it takes a mark on each question that a person left out
+	mode      string                    // which calls it asks for
+	early     []adapter.ItemUpsert      // notices that came before the session, or the message they are about
 	turnState
 }
 

@@ -507,6 +507,65 @@ func TestResultFirst(t *testing.T) {
 	})
 }
 
+// What Claude Code is to do later ends with its process, so that is kept until none is left. A turn that is stopped or
+// fails has no hook that would say so.
+func TestScheduled(t *testing.T) {
+	const done, fails = `{"type":"result","subtype":"success"}`, `{"type":"result","subtype":"error_during_execution"}`
+	hook := func(crons string) string {
+		return `{"type":"control_request","request_id":"h1","request":{"subtype":"hook_callback","callback_id":"hook_0","input":{"hook_event_name":"Stop","session_crons":` + crons + `}}}`
+	}
+	calls := func(tool, input string, failed bool) []string {
+		return []string{
+			fmt.Sprintf(`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":%q,"input":{%s}}]}}`, tool, input),
+			fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":%v,"content":"r"}]}}`, failed),
+		}
+	}
+	for name, x := range map[string]struct {
+		turns [][]string
+		kept  bool
+	}{
+		"a loop":                {[][]string{{hook(`[{"id":"c"}]`), done}}, true},
+		"none":                  {[][]string{{hook(`[]`), done}}, false},
+		"one that is over":      {[][]string{{hook(`[{"id":"c"}]`), done}, {hook(`[]`), done}}, false},
+		"after a reply without": {[][]string{{hook(`[{"id":"c"}]`), done}, {fails}}, true},
+		"made as it failed":     {[][]string{append(calls("CronCreate", ``, false), fails)}, true},
+		"a wakeup too":          {[][]string{append(calls("ScheduleWakeup", ``, false), fails)}, true},
+		"the end of one":        {[][]string{append(calls("ScheduleWakeup", `"stop":true`, false), fails)}, false},
+		"not made":              {[][]string{append(calls("CronCreate", ``, true), fails)}, false},
+		"another tool":          {[][]string{append(calls("CronList", ``, false), fails)}, false},
+		"taken back":            {[][]string{append(calls("ScheduleWakeup", ``, false), hook(`[]`), done)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := newTyped(t)
+				for _, lines := range x.turns {
+					k.begins()
+					k.writes(lines...)
+					if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "hook_callback") }) {
+						if got := fmt.Sprint(k.gets()["response"]); got != "map[request_id:h1 response:map[] subtype:success]" {
+							t.Errorf("the hook answers %s", got)
+						}
+					}
+				}
+				k.says()
+				for _, why := range []model.Why{model.WhyIdle, model.WhyWarm} {
+					k.do(adapter.Release{Why: why})
+					if _, kept := k.says()[0].Says.(adapter.Failed); kept != x.kept {
+						t.Errorf("it is kept: %v", kept)
+					}
+					if !x.kept {
+						return // it is gone
+					}
+				}
+				k.do(adapter.Release{Why: model.WhyPerson})
+				if got := k.says(); len(got) != 1 || fmt.Sprintf("%T", got[0].Says) != "adapter.Done" {
+					t.Errorf("for a person it says %+v", got)
+				}
+			})
+		})
+	}
+}
+
 func TestNoStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := attached(t)

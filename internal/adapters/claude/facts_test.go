@@ -626,6 +626,47 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// The real Claude Code would forget a /loop with its process, so that stays, though nothing runs.
+func TestLoop(t *testing.T) {
+	wakeup := func(input map[string]any) []reply { return []reply{{blocks: []block{uses("ScheduleWakeup", input)}}} }
+	k := newTalk(t, scripted(map[string][]reply{
+		"begin": wakeup(map[string]any{"delaySeconds": 3600, "reason": "made up", "prompt": "again"}),
+		"end":   wakeup(map[string]any{"stop": true}),
+		"cron": {
+			{blocks: []block{uses("CronCreate", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap", "recurring": true})}},
+			{hangs: true, blocks: []block{says("so far")}},
+		},
+	}))
+	k.opens("")
+	kept := func() {
+		t.Helper()
+		k.do(adapter.Release{Why: model.WhyIdle})
+		heard[adapter.Failed](k)
+	}
+	k.inTurn(1, "begin")
+	kept()
+	k.inTurn(2, "end")
+	k.sends(3, "", "cron")
+	cron, _ := heard[adapter.InputAccepted](k)
+	for {
+		if x, _ := heard[adapter.ItemAppend](k); x.Text == "so far" {
+			break
+		}
+	}
+	k.do(adapter.Interrupt{Turn: cron.Turn})
+	heard[adapter.TurnEnded](k)
+	kept() // though that turn was stopped
+	k.do(adapter.Release{Why: model.WhyPerson})
+	heard[adapter.Done](k)
+	k.instance.Close() // it is gone
+
+	k.opens("")
+	k.inTurn(4, "begin")
+	k.inTurn(5, "end")
+	k.do(adapter.Release{Why: model.WhyIdle})
+	heard[adapter.Done](k)
+}
+
 // Claude Code can't resume a session that it doesn't have, or that has no message, so a new one opens.
 func TestGone(t *testing.T) {
 	t.Parallel()

@@ -51,7 +51,11 @@ type (
 	initialize struct {
 		Subtype string `json:"subtype"`
 		// PerTaskStop says that a person can stop background tasks one by one. Else an interrupt ends those that are agents.
-		PerTaskStop bool `json:"perTaskStopAffordance"`
+		PerTaskStop bool                     `json:"perTaskStopAffordance"`
+		Hooks       map[string][]hookMatcher `json:"hooks"`
+	}
+	hookMatcher struct {
+		Callbacks []string `json:"hookCallbackIds"`
 	}
 	endSession struct {
 		Subtype string `json:"subtype"`
@@ -143,6 +147,10 @@ type (
 		Unchecked bool            `json:"auto_mode_unchecked"`        // it takes nothing that it suggests
 		DefaultNo bool            `json:"default_to_no"`
 	}
+	// stopInput is what a hook gets as the agent ends its reply.
+	stopInput struct {
+		Crons []json.RawMessage `json:"session_crons"` // all that is to start a turn later: /loop, CronCreate and ScheduleWakeup
+	}
 	initialized struct {
 		Mode         string   `json:"permissionMode"`
 		Capabilities []string `json:"capabilities"`
@@ -219,6 +227,10 @@ type (
 		Reason   string `json:"stopReason"`
 		Decision string `json:"decision"`
 		Why      string `json:"reason"` // of that
+	}
+	// wakeup is the input of ScheduleWakeup.
+	wakeup struct {
+		Stop bool `json:"stop"` // it only ends the one there is
 	}
 	block struct {
 		Type     string          `json:"type"`

@@ -143,6 +143,7 @@ var moves = func() (all []func(*alone)) {
 		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"Write","agent_id":"s"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"elicitation"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"made_up"}`,
+		`"control_request","request_id":"<new other>","request":{"subtype":"hook_callback","callback_id":"hook_0","input":{"hook_event_name":"Stop","session_crons":[{"id":"c"}]}}`,
 		`"control_cancel_request","request_id":"<ask>"`,
 		`"made_up","uuid":"<new turn>"`,
 		`"user","message":{"content":[{"type":"tool_result","tool_use_id":"<called>","is_error":true,"content":"no"}]},"tool_result_meta":[{"id":"<called>","refused_by":"rule"}]`,

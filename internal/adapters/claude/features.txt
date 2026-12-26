@@ -54,6 +54,9 @@ used: a goal, and that Claude Code ended a reply before it was met (a notificati
     active_goal
     system/notification
 
+used: a session stays open for what is to begin in it later, such as a /loop (the Stop hook's session_crons)
+    control_request/hook_callback
+
 used: subagents and background tasks, and stopping one
     system/task_started
     system/task_updated
@@ -104,7 +107,6 @@ skipped: the session was replaced, by /clear for example; maiD never sends what 
 skipped: hooks run as set up in Claude Code, and show once they have something to say
     system/hook_started
     system/hook_progress
-    control_request/hook_callback
     control_request/get_hooks_listing
 
 skipped: plugins, MCP servers and permission rules are set up in Claude Code, and work in maiD's chats

@@ -23,6 +23,10 @@ func (c *chat) asks(id string, q asked) {
 	case q.Subtype == "elicitation":
 		c.send(answers(id, elicitResult{"decline"})) // as the SDKs do for a client that has no forms
 		return
+	case q.Subtype == "hook_callback":
+		c.scheduled = len(read[stopInput](q.Input).Crons) > 0
+		c.send(answers(id, struct{}{}))
+		return
 	case q.Subtype != "can_use_tool" || !c.open:
 		c.send(controlResponse{"control_response", failure{"error", id, "Unsupported control request subtype: " + q.Subtype, "unsupported_request"}})
 		return

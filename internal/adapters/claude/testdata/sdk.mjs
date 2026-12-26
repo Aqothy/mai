@@ -32,6 +32,7 @@ const q = query({
     includePartialMessages: true,
     includeHookEvents: true,
     perTaskStopAffordance: true,
+    hooks: { Stop: [{ hooks: [async () => ({})] }] },
     canUseTool: (_, input, { suggestions }) =>
       new Promise(answer =>
         happens("ask", x => {

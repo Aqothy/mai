@@ -70,7 +70,8 @@ func (c *chat) opens(id model.EffectID, do adapter.Open) {
 		}
 	}
 	c.todo.add(func() { _ = c.process.Start(start) })
-	c.ask(initialize{Subtype: "initialize", PerTaskStop: true}, func(r response) {
+	hooks := map[string][]hookMatcher{"Stop": {{Callbacks: []string{"hook_0"}}}} // named as the SDK does
+	c.ask(initialize{Subtype: "initialize", PerTaskStop: true, Hooks: hooks}, func(r response) {
 		if r.Subtype != "success" {
 			c.says(id, adapter.Failed{Why: r.Error})
 			return
@@ -115,7 +116,7 @@ func (c *chat) interrupted(id model.EffectID, do adapter.Interrupt) {
 }
 
 func (c *chat) released(id model.EffectID, why model.Why) {
-	switch busy := c.turn != "" || len(c.tasks) > 0 && why != model.WhyPerson; {
+	switch busy := c.turn != "" || (len(c.tasks) > 0 || c.scheduled) && why != model.WhyPerson; {
 	case why == model.WhyCut: // it voids what came before it
 		clear(c.asked)
 		c.leaves(id)

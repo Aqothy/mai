@@ -407,8 +407,11 @@ func (c *chat) returns(b block, about []toolResult) {
 		c.says(0, adapter.ItemAppend{Item: tool.Item, Text: text})
 	}
 	how := model.ItemDone
-	if b.IsError {
+	switch {
+	case b.IsError:
 		how = model.ItemFailed
+	case tool.has.Name == "CronCreate" || tool.has.Name == "ScheduleWakeup" && !read[wakeup](tool.has.Input).Stop: // no hook tells, if the turn is stopped or fails
+		c.scheduled = true
 	}
 	c.returned(tool, how)
 }
