@@ -364,17 +364,22 @@ func TestSubagent(t *testing.T) {
 
 // A person who is done with a session is so with what still runs in it.
 func TestLeft(t *testing.T) {
+	subagent := uses("Task", map[string]any{
+		"description": "made up", "prompt": "inner", "subagent_type": "general-purpose", "run_in_background": true,
+	})
 	for name, task := range map[string]block{
-		"subagent": uses("Task", map[string]any{
-			"description": "made up", "prompt": "inner", "subagent_type": "general-purpose", "run_in_background": true,
-		}),
-		"command": uses("Bash", map[string]any{"command": "sleep 8; echo 7", "description": "made up", "run_in_background": true}),
+		"subagent":      subagent,
+		"slow subagent": subagent, // it ends only after its session
+		"command":       uses("Bash", map[string]any{"command": "sleep 8; echo 7", "description": "made up", "run_in_background": true}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := newTalk(t, scripted(map[string][]reply{
 				"first": {{blocks: []block{task}}},
 				"inner": {{blocks: []block{bash("sleep 8")}}, {blocks: []block{says("its result")}}},
 			}))
+			if name == "slow subagent" {
+				k.holds = func(line string) bool { return strings.Contains(line, "[Request interrupted by user") }
+			}
 			k.opens("")
 			k.sends(1, "", "first")
 			heard[adapter.TurnEnded](k)
@@ -383,7 +388,7 @@ func TestLeft(t *testing.T) {
 				defer k.model.mu.Unlock()
 				return len(k.model.asked)
 			}
-			for name == "subagent" && asked() < 3 { // the first message, the result of its tool, and the subagent
+			for name != "command" && asked() < 3 { // the first message, the result of its tool, and the subagent
 				time.Sleep(time.Millisecond)
 			}
 			before := asked()

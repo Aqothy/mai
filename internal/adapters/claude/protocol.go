@@ -53,6 +53,9 @@ type (
 		// PerTaskStop says that a person can stop background tasks one by one. Else an interrupt ends those that are agents.
 		PerTaskStop bool `json:"perTaskStopAffordance"`
 	}
+	endSession struct {
+		Subtype string `json:"subtype"`
+	}
 	stopTask struct {
 		Subtype string `json:"subtype"`
 		Task    string `json:"task_id"`

@@ -140,12 +140,13 @@ func (c *chat) released(id model.EffectID, why model.Why) {
 	}
 }
 
-// leaves ends the session, and Claude Code with it. That would first have its agent go on with what came of background
-// tasks, if it isn't told not to.
+// leaves ends the session, and Claude Code with it. At the end of its input alone, that would first have its agent go on with
+// what came of background tasks, also of one that was stopped just now and takes a moment to end. An interrupt only drops
+// what it knows of by then.
 func (c *chat) leaves(id model.EffectID) {
 	c.says(id, adapter.Done{})
 	if c.open { // else Claude Code hasn't started, or has nothing to do
-		c.ask(interrupt{Subtype: "interrupt", CancelQueued: true}, func(response) {})
+		c.ask(endSession{"end_session"}, func(response) {})
 	}
 	c.open, c.turnState = false, turnState{tools: map[string]adapter.ItemUpsert{}}
 	c.todo.add(func() { c.process.Input.Close() })

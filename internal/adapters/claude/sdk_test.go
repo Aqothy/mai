@@ -286,7 +286,7 @@ func compare(t *testing.T, seed uint64, resume bool, ours, theirs recorded) {
 		t.Errorf("it is started in %q, and by the SDK in %q", ours.folder, theirs.folder)
 	}
 	// The SDK's process is killed by whoever wants the agent not to go on as it is left (TestLeft).
-	if last := len(ours.sent) - 1; last == len(theirs.sent) && strings.Contains(fmt.Sprint(ours.sent[last]), "subtype:interrupt") {
+	if last := len(ours.sent) - 1; last == len(theirs.sent) && strings.Contains(fmt.Sprint(ours.sent[last]), "subtype:end_session") {
 		ours.sent = ours.sent[:last]
 	} else {
 		t.Errorf("last it is sent %v", ours.sent[last])

@@ -34,7 +34,8 @@ type talk struct {
 
 	events chan adapter.Event
 	last   model.EffectID
-	now    func(adapter.Event) // sees each event before Claude Code can go on
+	now    func(adapter.Event)    // sees each event before Claude Code can go on
+	holds  func(line string) bool // has the end of its input wait until it has written such a line, or has ended
 
 	mu    sync.Mutex
 	args  []string
@@ -56,6 +57,7 @@ func newTalk(t *testing.T, reply func(apiRequest) reply) *talk {
 // late starts Claude Code once it is told the rest, as the supervisor does.
 type late struct {
 	io.WriteCloser
+	hold  func()
 	start func(adapter.Rest) error
 }
 
@@ -67,6 +69,25 @@ func (l *late) Write(p []byte) (int, error) {
 	err := errors.Join(json.Unmarshal(p, &rest), l.start(rest))
 	l.start = nil
 	return len(p), err
+}
+
+// ending closes w too, once there is no more to read.
+type ending struct {
+	io.Reader
+	w io.Closer
+}
+
+func (e ending) Read(p []byte) (int, error) {
+	n, err := e.Reader.Read(p)
+	if err != nil {
+		_ = e.w.Close()
+	}
+	return n, err
+}
+
+func (l *late) Close() error {
+	l.hold()
+	return l.WriteCloser.Close()
 }
 
 // starts runs another Claude Code, without its session.
@@ -87,7 +108,11 @@ func (k *talk) starts() {
 	cmd.Stdout = w
 	events, now := make(chan adapter.Event, 10_000), k.now
 	k.events = events
-	in := &late{stdin, func(rest adapter.Rest) error {
+	held := make(chan struct{})
+	if k.holds == nil {
+		close(held)
+	}
+	in := &late{stdin, func() { <-held }, func(rest adapter.Rest) error {
 		cmd.Args, cmd.Env = append(cmd.Args, rest.Args...), append(cmd.Env, rest.Env...)
 		k.mu.Lock()
 		k.args = append(rest.Args, rest.Env...)
@@ -99,6 +124,10 @@ func (k *talk) starts() {
 	go func() {
 		for lines := bufio.NewReader(noted); ; {
 			line, err := lines.ReadString('\n')
+			if k.holds != nil && (err != nil || k.holds(line)) {
+				k.holds = nil
+				close(held)
+			}
 			if err != nil {
 				return
 			}
@@ -107,7 +136,7 @@ func (k *talk) starts() {
 			k.mu.Unlock()
 		}
 	}()
-	p := adapter.Process{Env: cmd.Env, Input: in, Output: io.TeeReader(stdout, note), Go: func(do func()) { go do() }}
+	p := adapter.Process{Env: cmd.Env, Input: in, Output: ending{io.TeeReader(stdout, note), note}, Go: func(do func()) { go do() }}
 	k.instance, _, err = Driver{}.Attach(p, stream(func(ev adapter.Event) {
 		if now != nil {
 			now(ev)

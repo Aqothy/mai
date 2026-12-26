@@ -554,7 +554,7 @@ func TestRelease(t *testing.T) {
 		if want := []string{"adapter.TurnStarted", "adapter.TurnEnded", "adapter.Done"}; !slices.Equal(got, want) {
 			t.Errorf("then it says %v, not %v", got, want)
 		}
-		if is := k.gets()["request"].(map[string]any); is["subtype"] != "interrupt" || is["cancel_queued"] != true {
+		if is := k.gets()["request"].(map[string]any); is["subtype"] != "end_session" {
 			t.Errorf("last it is told to %v", is)
 		}
 		if _, err := k.sent.ReadByte(); err != io.EOF {
