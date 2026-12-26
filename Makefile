@@ -104,6 +104,7 @@ acp-newest:
 race: fff
 	nice go test -race ./internal/core/effects
 	nice go test -race -short ./internal/adapter/adaptertest -run '^TestMadeUp$$'
+	nice go test -race -short ./internal/adapters/claude
 
 verify-long: verify acp-newest
 	nice go test ./internal/core/kernel/check -run '^$$' -fuzz FuzzKernel -fuzztime 10m
