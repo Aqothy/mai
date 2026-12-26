@@ -156,6 +156,7 @@ func Redact(segs []Segment) []Segment {
 		s := seg.Snapshot.Clone()
 		for t := range s.Threads {
 			standIn(&s.Threads[t].Title)
+			standIn(&s.Threads[t].Why)
 			standIn(&s.Threads[t].Origin.Key)
 		}
 		for p := range s.Parts {

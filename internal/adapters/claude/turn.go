@@ -33,11 +33,12 @@ type soFar struct {
 	made   map[string][]string           // which of the items each message of Claude Code's made
 	retry  adapter.ItemUpsert            // the notice of it, while Claude Code tries again
 	denied map[string]denied             // the calls that it denied by itself
+	told   map[string]adapter.Level      // what was shown of what failed, by its text
 	hooks
 }
 
 func nothing() soFar {
-	return soFar{tools: map[string]*call{}, items: map[string]adapter.ItemUpsert{}, made: map[string][]string{}, denied: map[string]denied{}, hooks: hooks{failed: map[string]bool{}}}
+	return soFar{tools: map[string]*call{}, items: map[string]adapter.ItemUpsert{}, made: map[string][]string{}, denied: map[string]denied{}, told: map[string]adapter.Level{}}
 }
 
 // call is one of a tool, that runs.
@@ -83,7 +84,7 @@ func (c *chat) hears(line []byte) {
 	default:
 		if f.Type == "result" {
 			if r := read[result](line); r.StartupFailure != "" {
-				log.Printf("Claude Code can't start: %s: %q", r.StartupFailure, r.Errors)
+				c.wontStart(r)
 			}
 		}
 		switch {
@@ -194,7 +195,11 @@ func (c *chat) shows(f frame, line []byte) {
 				if x.Terminal == "hook_stopped" || x.Terminal == "stop_hook_prevented" {
 					c.tells(adapter.Warning, strings.TrimSuffix("A hook stopped the reply: "+strings.Join(c.stops, "\n"), ": "))
 				}
-				c.ends(x.failed(f.Subtype))
+				failed := x.failed(f.Subtype)
+				if failed {
+					c.failed(x)
+				}
+				c.ends(failed)
 			}
 		}
 	}
@@ -306,6 +311,11 @@ func (c *chat) streams(f frame, x streamEvent) {
 // replies has a whole block. It comes before its content_block_stop, and alone for a reply that isn't streamed.
 func (c *chat) replies(f frame, x said) {
 	c.works(f.UUID)
+	if x.APIError {
+		c.finishes(model.ItemFailed)
+		c.tellsOnce(adapter.Error, x.Message.Content.text())
+		return
+	}
 	if x.Message.ID != c.reply {
 		c.finishes(model.ItemFailed)
 		c.reply, c.blocks = x.Message.ID, 0

@@ -190,7 +190,10 @@ type InputRejected struct {
 // Done and Failed are the outcomes of every command without one of its own. Settings is Configure's.
 type (
 	Done   struct{ Settings []model.Setting }
-	Failed struct{ Settings []model.Setting }
+	Failed struct {
+		Settings []model.Setting
+		Why      string // an Open's: what the person is told, in the provider's words if it has some
+	}
 )
 
 // TurnStarted is a turn the agent began by itself.

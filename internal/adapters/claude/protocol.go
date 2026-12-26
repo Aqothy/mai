@@ -153,6 +153,7 @@ type (
 			Content content `json:"content"`
 		} `json:"message"`
 		Replay   bool         `json:"isReplay"`
+		APIError bool         `json:"is_api_error_message"` // Claude Code itself wrote it. The types don't have it
 		Results  []toolResult `json:"tool_result_meta"`
 		Feedback struct {
 			Event string `json:"event"`

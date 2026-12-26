@@ -3,6 +3,7 @@ package claude
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -14,9 +15,8 @@ import (
 
 // hooks is what the person's hooks did in a turn.
 type hooks struct {
-	failed  map[string]bool // what was told of those that did
-	stops   []string        // why some end the reply
-	refuses []string        // what those said that refused something, with exit code 2
+	stops   []string // why some end the reply
+	refuses []string // what those said that refused something, with exit code 2
 }
 
 // tells shows a line that isn't the agent's.
@@ -30,6 +30,48 @@ func (c *chat) tells(level adapter.Level, text string) {
 	// What a hook says of a message comes before that is accepted.
 	if c.open && (c.turn != "" || !slices.ContainsFunc(c.waiting, func(m message) bool { return m.started })) {
 		c.tellsEarly()
+	}
+}
+
+// tellsOnce is tells for what failed, which Claude Code can say more than once in a turn.
+func (c *chat) tellsOnce(level adapter.Level, text string) {
+	if _, told := c.told[text]; !told {
+		c.told[text] = level
+		c.tells(level, text)
+	}
+}
+
+// failed shows why the turn did.
+func (c *chat) failed(r result) {
+	c.goesOn() // no more
+	for _, why := range r.whys() {
+		c.tellsOnce(adapter.Error, why)
+	}
+	if r.Terminal != "" && r.Terminal != "completed" && !slices.Contains(slices.Collect(maps.Values(c.told)), adapter.Error) {
+		c.tells(adapter.Error, "Claude Code ended the reply: "+words(r.Terminal))
+	}
+}
+
+// whys are what Claude Code says of what failed.
+func (r result) whys() []string {
+	return slices.DeleteFunc(r.Errors, func(e string) bool {
+		return strings.HasPrefix(e, "[ede_diagnostic]") // for its makers
+	})
+}
+
+// words are what a name of Claude Code's says.
+func words(name string) string { return strings.ReplaceAll(name, "_", " ") }
+
+// wontStart takes the reason why Claude Code ends before its session is open, for the answer to all it was asked.
+func (c *chat) wontStart(r result) {
+	why := cmp.Or(plain(strings.Join(r.whys(), "\n")), words(r.StartupFailure))
+	if r.StartupFailure == "proxy_invalid" { // versions such as 2.1.326 go on with the proxy's address, and its password (t3code)
+		why, _, _ = strings.Cut(why, ":")
+		why += ". It has to be complete, such as http://proxy.example.com:8080, and special characters in its password percent-encoded."
+	}
+	for id, answered := range c.asked {
+		delete(c.asked, id)
+		answered(response{Subtype: "error", Error: why})
 	}
 }
 
@@ -79,7 +121,7 @@ func (x apiRetry) text() string {
 	if x.Limit.ResetsAt != 0 {
 		return "Usage limit reached. It goes on once that resets, on " + time.Unix(x.Limit.ResetsAt, 0).Format("Jan 2 at 3:04 PM MST")
 	}
-	why := strings.ReplaceAll(cmp.Or(x.Error, x.Category), "_", " ")
+	why := words(cmp.Or(x.Error, x.Category))
 	switch {
 	case why != "unknown":
 	case x.Status == 0:
@@ -146,10 +188,7 @@ func (c *chat) hooked(x hookResponse) {
 	case objects:
 		c.tells(adapter.Warning, strings.TrimSuffix(x.Name+" objects: "+strings.TrimSpace(why), ": "))
 	case x.Outcome == "error":
-		if why = fmt.Sprintf("A hook failed: %s: %s", x.Name, cmp.Or(strings.TrimSpace(why), fmt.Sprint("exit code ", x.Code))); !c.failed[why] {
-			c.failed[why] = true
-			c.tells(adapter.Warning, why)
-		}
+		c.tellsOnce(adapter.Warning, fmt.Sprintf("A hook failed: %s: %s", x.Name, cmp.Or(strings.TrimSpace(why), fmt.Sprint("exit code ", x.Code))))
 	}
 	if says.Continue != nil && !*says.Continue && x.Event != "SubagentStop" && says.Reason != "" {
 		c.stops = append(c.stops, says.Reason)

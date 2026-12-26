@@ -9,7 +9,7 @@ import (
 // procLost applies the crash rule to every session on a process that ended: a crash, a Force
 // stop, a release, or the daemon's own restart (restart). A turn it cut waits for its person. Work a
 // Stop applied to isn't cut.
-func (s *State) procLost(slot int, restart bool) {
+func (s *State) procLost(slot int, restart bool, why string) {
 	p := s.proc(slot)
 	// Only a process that ended on its own says something about the provider.
 	died, starting := !restart && p.State != model.PKilling, p.State == model.PStarting
@@ -27,7 +27,7 @@ func (s *State) procLost(slot int, restart bool) {
 	for _, part := range failed {
 		// It ended with nothing running, and would start again at once, perhaps to end the same
 		// way forever, so its person decides.
-		s.openFailed(part)
+		s.openFailed(part, why)
 	}
 	s.dropInflight(func(e model.Effect) bool { return e.Slot == slot })
 }
@@ -48,7 +48,7 @@ func (s *State) lose(p model.ParticipantID) (idle bool) {
 		idle = false
 		d := s.delivery(id)
 		if !d.Stopping {
-			s.thread(t).Hold = model.HoldCut
+			s.hold(t, model.HoldCut, "")
 		}
 		d.State, d.Stopping, d.Unsure = model.DQueued, false, true
 	}
@@ -74,8 +74,8 @@ func (s *State) arrived(e model.Effect, has []model.Has) {
 		if i < len(has) && has[i] == model.HasNot {
 			continue // it goes like any other
 		}
-		if th := s.thread(e.Thread); th.Queue[0] == id {
-			th.Hold = max(th.Hold, model.HoldCut)
+		if th := s.Threads[e.Thread]; th.Queue[0] == id && th.Hold != model.HoldStopped {
+			s.hold(e.Thread, model.HoldCut, "")
 		}
 		if i >= len(has) || has[i] == model.HasUnknown {
 			s.settle(id, model.DHeld, model.HeldMaybe)

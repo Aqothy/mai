@@ -154,6 +154,7 @@ func (e *Enc) Thread(th Thread) {
 		e.I(int(c))
 	}
 	e.U(uint8(th.Hold))
+	e.S(th.Why)
 	e.I(int(th.Parent))
 	e.I(int(th.By))
 	e.Bool(th.Owes)

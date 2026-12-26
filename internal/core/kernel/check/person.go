@@ -30,7 +30,8 @@ type threadP struct {
 	// can decide: a session ended under a turn or a message on its way in; or a turn failed; or the
 	// agent refused a message, or began it and was cut, or can't tell.
 	MustWait   bool
-	OpenFailed bool // opening a session failed, or its process ended first
+	OpenFailed bool   // opening a session failed, or its process ended first
+	Why        string // what was said of that
 	Archived   bool
 }
 
@@ -557,9 +558,9 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 			pk.Parts[p].Opening = false // the provider can't fork it, so a new session is maiD's to open
 		case e.Kind == model.EOpen && !old.Threads[pt.Thread].Deleted &&
 			(e.Origin.Kind == model.OriginImport && !pk.Threads[pt.Thread].Stop || n.awaited(old, p)):
-			pk.Threads[e.Thread].OpenFailed = true
+			pk.Threads[e.Thread].OpenFailed, pk.Threads[e.Thread].Why = true, in.Text
 			if e.Origin.Kind == model.OriginImport { // an import that fails leaves nothing
-				n.deletedTree(old, e.Thread)
+				n.deletedTree(old, e.Thread, in.Text)
 			}
 		case e.Kind == model.ETitle && e.Text == th.Title:
 			pk.Parts[p].Untold = true
@@ -614,13 +615,13 @@ func (n *Node) noteEvent(old *kstate, in model.Input) {
 	}
 }
 
-func (n *Node) deletedTree(old *kstate, t model.ThreadID) {
+func (n *Node) deletedTree(old *kstate, t model.ThreadID, why string) {
 	for u := range model.ThreadID(len(old.Threads)) {
 		if inTree(&old.State, u, t) {
 			n.deleted(old, u)
 		}
 	}
-	n.PK.Threads[t].OpenFailed = true
+	n.PK.Threads[t].OpenFailed, n.PK.Threads[t].Why = true, why
 }
 
 // noteCuts records what the end of a process, or of a cut thread's sessions, left for the person to
@@ -658,9 +659,12 @@ func (n *Node) noteCuts(old *kstate, in model.Input, cut []model.ThreadID) {
 		}
 		importing := n.PK.Parts[p].Opening && th.Origin.Kind == model.OriginImport
 		if importing || n.awaited(old, p) {
-			tk.OpenFailed = true
+			tk.OpenFailed, tk.Why = true, "" // maiD's own fault, unless
+			if !slices.Contains(cut, pt.Thread) {
+				tk.Why = in.Text
+			}
 			if importing {
-				n.deletedTree(old, pt.Thread)
+				n.deletedTree(old, pt.Thread, tk.Why)
 			}
 		}
 	}
@@ -854,14 +858,14 @@ func (n *Node) untold(p model.ParticipantID) bool {
 // waiting on an answer.
 func (n *Node) stopEnforced() error {
 	for t, th := range n.K.Threads {
-		tk, want := n.PK.Threads[t], model.HoldNone
+		tk, want, why := n.PK.Threads[t], model.HoldNone, ""
 		switch {
 		case tk.Stop:
 			want = model.HoldStopped
 		case tk.MustWait:
 			want = model.HoldCut
 		case tk.OpenFailed:
-			want = model.HoldOpenFailed
+			want, why = model.HoldOpenFailed, tk.Why
 		}
 		if th.Deleted != tk.Deleted {
 			return fmt.Errorf("t%d is deleted: %v, want %v", t, th.Deleted, tk.Deleted)
@@ -871,6 +875,9 @@ func (n *Node) stopEnforced() error {
 		}
 		if th.Hold != want && !th.Deleted {
 			return fmt.Errorf("t%d's hold is to be %d, but it is %d", t, want, th.Hold)
+		}
+		if th.Why != why && !th.Deleted {
+			return fmt.Errorf("t%d is held because of %q, but it says %q", t, why, th.Why)
 		}
 	}
 	for p, pt := range n.K.Parts {

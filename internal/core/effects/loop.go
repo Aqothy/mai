@@ -124,9 +124,10 @@ func (p *Process) Emit(ev adapter.Event) {
 	p.say(input{in: model.Input{Kind: model.IEvent}, ev: ev}, true)
 }
 
-// Exited says the process is gone, or didn't start. It is the last thing said.
-func (p *Process) Exited() {
-	p.say(input{in: model.Input{Kind: model.IProcExited}}, false)
+// Exited says the process is gone, or didn't start, and what a person is told of that if nobody asked for its
+// end. It is the last thing said.
+func (p *Process) Exited(why string) {
+	p.say(input{in: model.Input{Kind: model.IProcExited, Text: why}}, false)
 }
 
 func (p *Process) say(x input, wait bool) {

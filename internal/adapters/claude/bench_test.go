@@ -267,7 +267,7 @@ func session(t *testing.T, transcript []byte) (s adaptertest.Session) {
 	turn := func() *adaptertest.Turn { return &s.Turns[len(s.Turns)-1] }
 	begins := func(id, name string) {
 		prompt = id
-		if len(s.Turns) > 0 && !stopped && turn().Name == "" && len(turn().Items) == 0 {
+		if len(s.Turns) > 0 && !stopped && turn().Name == "" && len(turn().Items) == 0 && !turn().Failed {
 			turn().Name = name // one reply is to all that came before it
 			return
 		}
@@ -319,6 +319,8 @@ func session(t *testing.T, transcript []byte) (s adaptertest.Session) {
 		case e.Type == "assistant" && e.Message.Model == "<synthetic>" && !e.APIError:
 			// It goes on after a turn that it died in, whose message the API is to have an answer to.
 			stopped = true
+		case e.Type == "assistant" && e.APIError: // which isn't the agent's words
+			turn().Failed = true
 		case e.Type == "assistant":
 			for _, b := range e.Message.Content {
 				it := adaptertest.Item{ItemUpsert: adapter.ItemUpsert{
@@ -336,7 +338,7 @@ func session(t *testing.T, transcript []byte) (s adaptertest.Session) {
 					turn().Items = append(turn().Items, it)
 				}
 			}
-			turn().Failed = e.APIError || e.Message.StopReason == "refusal" || e.Message.StopReason == "max_tokens"
+			turn().Failed = e.Message.StopReason == "refusal" || e.Message.StopReason == "max_tokens"
 		}
 	}
 	return s

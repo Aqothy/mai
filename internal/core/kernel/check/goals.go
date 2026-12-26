@@ -143,8 +143,8 @@ func threadGoals(c *Config, n *Node, t model.ThreadID) error {
 	s, tk := &n.D.State, n.PK.Threads[t]
 	th := s.Threads[t]
 	switch {
-	case th.Deleted && tk.OpenFailed && pendingOrigin(th) && th.Origin.Kind == model.OriginImport && th.Hold != model.HoldOpenFailed:
-		return fmt.Errorf("t%d's import failed, but its hold is %d", t, th.Hold)
+	case th.Deleted && tk.OpenFailed && pendingOrigin(th) && th.Origin.Kind == model.OriginImport && (th.Hold != model.HoldOpenFailed || th.Why != tk.Why):
+		return fmt.Errorf("t%d's import failed because of %q, but its hold is %d, because of %q", t, tk.Why, th.Hold, th.Why)
 	case pendingOrigin(th) && !th.Deleted && !tk.OpenFailed && !tk.Stop && th.Origin.Kind == model.OriginImport:
 		return fmt.Errorf("t%d's import never opened", t)
 	case th.Draft && th.Open && !th.Archived && th.Hold == model.HoldNone && s.Parts[th.Address].Session != model.SLive && !tk.OpenFailed:

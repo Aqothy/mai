@@ -10,6 +10,8 @@ package supervisor
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -75,7 +77,7 @@ func (i input) Close() error {
 type reports interface {
 	adapter.Stream
 	Started(adapter.Instance, model.Caps)
-	Exited()
+	Exited(why string)
 }
 
 // New makes a supervisor of the agents that drivers has, by their provider. It keeps in dir what the next
@@ -115,7 +117,7 @@ func (s *Supervisor) start(slot int, gen model.Gen, d adapter.Driver, settings, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		out.Exited()
+		out.Exited("")
 		return
 	}
 	killed, kill := context.WithCancel(context.Background())
@@ -123,12 +125,18 @@ func (s *Supervisor) start(slot int, gen model.Gen, d adapter.Driver, settings, 
 	s.procs[slot] = process{gen, stop, kill}
 	s.running.Go(func() {
 		defer kill()
-		defer out.Exited()
+		var err error
 		if d == nil {
-			log.Print("an agent can't start: there is no adapter for its provider")
-			return
+			err = errors.New("maiD has no adapter for it")
+		} else {
+			err = s.run(d, d.Describe(settings), folder, stopped, killed, stop, out)
 		}
-		s.run(d, d.Describe(settings), folder, stopped, killed, stop, out)
+		why := ""
+		if err != nil {
+			why = err.Error()
+			log.Printf("an agent's process ends: %v", err)
+		}
+		out.Exited(why)
 	})
 }
 
@@ -163,17 +171,20 @@ func (s *Supervisor) Close() {
 	s.host.close()
 }
 
-// run is a process's life. stop ends stopped, as the end of killed does.
-func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string, stopped, killed context.Context, stop func(), out reports) {
+// run is a process's life. It returns why that didn't begin, or ended by itself. stop ends stopped, as the end of
+// killed does.
+func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string, stopped, killed context.Context, stop func(), out reports) (why error) {
 	select {
 	case <-s.ready:
 	case <-stopped.Done():
-		return
+		return nil
 	}
 	a, err := s.launch(stopped, how, folder)
+	if stopped.Err() != nil && err != nil {
+		return nil
+	}
 	if err != nil {
-		log.Printf("%s can't start: %v", how.Command, err)
-		return
+		return err
 	}
 
 	type attached struct {
@@ -187,13 +198,15 @@ func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string
 		attach <- attached{i, caps, err}
 	}()
 	var instance adapter.Instance
+	itself := false // it ended, and nobody asked for that
 	for up := true; up; {
 		select {
 		case x := <-attach:
 			attach = nil
 			if x.err != nil {
-				log.Printf("%s is ended: %v", how.Command, x.err)
-				up = false
+				if up, itself = false, errors.Is(x.err, io.EOF); !itself {
+					why = x.err
+				}
 				break
 			}
 			// An agent may run under others, as Codex does under npm's node script. All of them do by now, and
@@ -202,10 +215,7 @@ func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string
 			instance = x.instance
 			out.Started(instance, x.caps)
 		case <-a.exited:
-			if a.err != nil {
-				log.Printf("%s ended by itself: %v", how.Command, a.err)
-			}
-			up = false
+			up, itself = false, true
 		case <-stopped.Done():
 			up = false
 		}
@@ -218,18 +228,27 @@ func (s *Supervisor) run(d adapter.Driver, how adapter.Descriptor, folder string
 		instance.Close()
 	}
 	a.output.Close()
+	if !itself || stopped.Err() != nil {
+		return why
+	}
+	if <-a.exited; a.err != nil {
+		return fmt.Errorf("%s ended by itself: %w", how.Command, a.err)
+	}
+	return fmt.Errorf("%s ended by itself", how.Command)
 }
 
 // launch starts an agent in folder, or in the person's home.
 func (s *Supervisor) launch(ctx context.Context, how adapter.Descriptor, folder string) (*agent, error) {
 	path, env, err := s.find(ctx, how)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the program %s wasn't found", how.Command)
 	}
 	if folder == "" {
 		folder, err = os.UserHomeDir()
-	} else {
-		_, err = os.Stat(folder) // else it is the program that is said to be missing
+	} else if _, err = os.Stat(folder + "/."); errors.Is(err, os.ErrNotExist) { // else the program is said to be at fault
+		err = fmt.Errorf("the folder %s is missing", folder)
+	} else if err != nil { // it is a file, or may not be entered
+		err = fmt.Errorf("the folder %s can't be used: %w", folder, errors.Unwrap(err))
 	}
 	if err = cmp.Or(err, ctx.Err()); err != nil {
 		return nil, err

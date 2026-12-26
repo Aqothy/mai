@@ -16,7 +16,8 @@ func (s *State) stopped(t model.ThreadID) bool {
 func (s *State) proceed(t model.ThreadID) {
 	th := s.thread(t)
 	s.archive(t, false)
-	th.Hold, th.LastActive = model.HoldNone, s.Now
+	s.hold(t, model.HoldNone, "")
+	th.LastActive = s.Now
 	for _, p := range th.Parts {
 		s.part(p).Refused = false // a session to reopen before the message goes is asked again
 	}
@@ -190,7 +191,7 @@ func (s *State) endTurn(p model.ParticipantID, cut bool) {
 	pt.Running = 0
 	th := s.thread(pt.Thread)
 	if cut && !tu.Stopping {
-		th.Hold = model.HoldCut
+		s.hold(pt.Thread, model.HoldCut, "")
 	}
 	th.Log = append(th.Log, id)
 	s.undo.ended = append(s.undo.ended, p)

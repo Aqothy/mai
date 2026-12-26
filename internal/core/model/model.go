@@ -140,6 +140,7 @@ type Thread struct {
 	Address  ParticipantID   // whom a message goes to unless it names one: the last one added or written to
 	Queue    []DeliveryID    // the messages no agent has taken yet, in order
 	Hold     Hold
+	Why      string // with HoldOpenFailed: what its agent, or maiD, says of it, or ""
 	Parent   ThreadID
 	Children []ThreadID    // the threads its agents spawned, in order
 	By       ParticipantID // the parent's participant that spawned it: its reply goes there
@@ -602,7 +603,7 @@ type Input struct {
 	Archive  bool // CUpdate
 	Pin      bool // CUpdate
 	Fields   Fields
-	Text     string // EvOpened: what the agent calls the session, which the kernel leaves to the host
+	Text     string // EvOpened: what the agent calls the session, which the kernel leaves to the host. EvFailed, IProcExited: why
 	TextLen  int    // EvAppend (redacted journal replay): byte length when Text is omitted
 	Path     string
 	Index    int

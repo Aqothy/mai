@@ -120,7 +120,7 @@ func (s *Supervisor) Start(in model.Instance, p *effects.Process) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		p.Exited()
+		p.Exited("")
 		return
 	}
 	stdin, input := io.Pipe()
@@ -131,7 +131,7 @@ func (s *Supervisor) Start(in model.Instance, p *effects.Process) {
 	}
 	s.procs[p.Slot] = running{p.Gen, end}
 	s.running.Go(func() {
-		defer p.Exited()
+		defer p.Exited("it ended")
 		var program sync.WaitGroup
 		program.Go(func() {
 			defer end()

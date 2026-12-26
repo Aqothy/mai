@@ -193,7 +193,7 @@ func says(in model.Input) adapter.Event {
 	case model.EvDone:
 		ev.Says = adapter.Done{Settings: in.Settings}
 	case model.EvFailed:
-		ev.Says = adapter.Failed{Settings: in.Settings}
+		ev.Says = adapter.Failed{Settings: in.Settings, Why: in.Text}
 	case model.EvItem:
 		x := adapter.ItemUpsert{Item: item, Turn: turn, Kind: in.ItemKind, Status: in.Status, Fields: in.Text}
 		if in.ItemKind == model.ItemNotice {

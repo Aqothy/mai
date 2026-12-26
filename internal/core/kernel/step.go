@@ -53,13 +53,13 @@ func (s *State) step(in model.Input, all bool, cut []model.ThreadID) model.Batch
 		s.dropInflight(func(e model.Effect) bool { return e.Kind == model.EStart && e.Slot == in.Slot })
 		s.touchProc(in.Slot)
 	case model.IProcExited:
-		s.procLost(in.Slot, false)
+		s.procLost(in.Slot, false, in.Text)
 	case model.IRecovered:
 		// Every process that was running died with the last run: the same path as a process
 		// exit, except that it says nothing about the provider.
 		for slot := range s.Procs {
 			if s.Procs[slot].State != model.PDown {
-				s.procLost(slot, true)
+				s.procLost(slot, true, "")
 			}
 		}
 		for t := range s.Threads {
@@ -144,7 +144,7 @@ func (s *State) stop(t model.ThreadID, force bool) {
 			}
 		}
 	}
-	s.thread(t).Hold = model.HoldStopped
+	s.hold(t, model.HoldStopped, "")
 	s.stopWork(t)
 	s.touch(t)
 }
@@ -314,7 +314,7 @@ func (s *State) event(in model.Input) {
 			// The agent refused it (Codex's input_too_large): sent again, it would again.
 			s.settle(e.Delivery, model.DHeld, model.HeldNotArrived)
 			if !stopped { // the person has acted since
-				s.thread(pt.Thread).Hold = model.HoldCut
+				s.hold(pt.Thread, model.HoldCut, "")
 			}
 		}
 	case model.EvTurnStarted:
@@ -364,7 +364,7 @@ func (s *State) outcome(e model.Effect, in model.Input) {
 			// copied turns go with the first message.
 			s.thread(e.Thread).Origin.Via = model.ViaHistory
 		} else {
-			s.openFailed(e.Part)
+			s.openFailed(e.Part, in.Text)
 		}
 	case model.ETitle:
 		if !failed {
@@ -480,7 +480,7 @@ func merge(base, changes []model.Setting) []model.Setting {
 
 // openFailed: opening p's session failed, or its process ended first. Starting it again might
 // end the same way, so if something waits for it, its person decides, by a message.
-func (s *State) openFailed(p model.ParticipantID) {
+func (s *State) openFailed(p model.ParticipantID, why string) {
 	t := s.Parts[p].Thread
 	if !s.wants(p) {
 		return
@@ -490,5 +490,11 @@ func (s *State) openFailed(p model.ParticipantID) {
 		// its hold tells its person why, not the Stop that deleting it makes.
 		s.delete(t)
 	}
-	s.thread(t).Hold = model.HoldOpenFailed
+	s.hold(t, model.HoldOpenFailed, why)
+}
+
+// hold has t's queue wait for its person, or no longer. Why is only for HoldOpenFailed.
+func (s *State) hold(t model.ThreadID, h model.Hold, why string) {
+	th := s.thread(t)
+	th.Hold, th.Why = h, why
 }

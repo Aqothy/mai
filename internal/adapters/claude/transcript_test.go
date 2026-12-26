@@ -52,7 +52,7 @@ func TestUnreadable(t *testing.T) {
 	if len(said) != 1 {
 		t.Fatalf("it says %+v", said)
 	}
-	if _, failed := said[0].(adapter.Failed); !failed || len(c.asked) > 0 {
+	if x, failed := said[0].(adapter.Failed); !failed || !strings.HasPrefix(x.Why, "its session can't be read: ") || len(c.asked) > 0 {
 		t.Errorf("it says %+v", said)
 	}
 }

@@ -118,7 +118,7 @@ func Event(h Host, s *kernel.State, slot int, gen model.Gen, ev adapter.Event) (
 	case adapter.Done:
 		in.Ev, in.Settings = model.EvDone, x.Settings
 	case adapter.Failed:
-		in.Settings = x.Settings
+		in.Settings, in.Text = x.Settings, x.Why
 	case adapter.TurnStarted:
 		in.Ev, in.Turn = model.EvTurnStarted, turn(x.Turn)
 	case adapter.TurnEnded:

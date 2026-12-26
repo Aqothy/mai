@@ -36,6 +36,8 @@ func shown(events []adapter.Event) (all []string) {
 			all = append(all, x.Item+" says "+x.Text)
 		case adapter.TurnEnded:
 			all = append(all, fmt.Sprintf("it ends, failed %v", x.Failed))
+		case adapter.Failed:
+			all = append(all, "it fails: "+x.Why)
 		default:
 			all = append(all, strings.TrimPrefix(fmt.Sprintf("%T", x), "adapter."))
 		}
@@ -305,6 +307,81 @@ func TestHookEnds(t *testing.T) {
 	})
 }
 
+// Why a reply failed is a line of its own, once, and not something that Claude said.
+func TestWhyReplyFailed(t *testing.T) {
+	api := func(text string) string {
+		quoted, _ := json.Marshal(text)
+		return fmt.Sprintf(`{"type":"assistant","uuid":"e","is_api_error_message":true,"message":{"id":"m9","content":[{"type":"text","text":%s}]}}`, quoted)
+	}
+	const half = `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"half"}}}`
+	for name, x := range map[string]struct {
+		lines []string
+		want  []string
+	}{
+		"the API": {[]string{retry(1, `,"error":"overloaded"`), api("API Error: 529 \x1b[1mOverloaded\n"), `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"API Error: 529 Overloaded"}`},
+			[]string{"note in its turn runs: Trying again, attempt 1 of 10 (overloaded)", "note in its turn is hidden: Trying again, attempt 1 of 10 (overloaded)",
+				"error in its turn is done: API Error: 529 Overloaded", "it ends, failed true"}},
+		"amid the reply, which goes on": {[]string{starts, begun("text"), half, api("API Error: Connection lost"), starts, begun("text"), half, `{"type":"result","subtype":"success"}`},
+			[]string{"m1/0 runs", "m1/0 says half", "m1/0 failed", "error in its turn is done: API Error: Connection lost", "m1/0 runs", "m1/0 says half", "m1/0 failed", "it ends, failed false"}},
+		"only the result": {[]string{`{"type":"result","subtype":"error_max_turns","terminal_reason":"max_turns","errors":["[ede_diagnostic] x=1","Reached maximum number of turns (1)","Reached maximum number of turns (1)","\u001b[2mAnd more"]}`},
+			[]string{"error in its turn is done: Reached maximum number of turns (1)", "error in its turn is done: And more", "it ends, failed true"}},
+		"both": {[]string{api("API Error: 500"), api("API Error: 501"), `{"type":"result","subtype":"error_during_execution","errors":["API Error: 500"]}`},
+			[]string{"error in its turn is done: API Error: 500", "error in its turn is done: API Error: 501", "it ends, failed true"}},
+		"without a word": {[]string{retry(2, `,"error":"overloaded"`), `{"type":"result","subtype":"error_during_execution","terminal_reason":"malformed_tool_use_exhausted","errors":["[ede_diagnostic] y"]}`},
+			[]string{"note in its turn runs: Trying again, attempt 2 of 10 (overloaded)", "note in its turn is hidden: Trying again, attempt 2 of 10 (overloaded)",
+				"error in its turn is done: Claude Code ended the reply: malformed tool use exhausted", "it ends, failed true"}},
+		"without even that": {[]string{`{"type":"result","subtype":"error_during_execution"}`}, []string{"it ends, failed true"}},
+		"though it did all": {[]string{`{"type":"result","subtype":"success","is_error":true,"terminal_reason":"completed"}`}, []string{"it ends, failed true"}},
+		"after a hook that did too": {[]string{`{"type":"system","subtype":"hook_response","hook_name":"Stop","outcome":"error","exit_code":3}`, `{"type":"result","subtype":"error_x","terminal_reason":"model_error"}`},
+			[]string{"warning in its turn is done: A hook failed: Stop: exit code 3", "error in its turn is done: Claude Code ended the reply: model error", "it ends, failed true"}},
+		"a Stop": {[]string{`{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","errors":["aborted"]}`}, []string{"it ends, failed false"}},
+		"what auto mode couldn't check": {[]string{`{"type":"result","subtype":"success","is_error":true,"terminal_reason":"completed","errors":["[auto_mode_unchecked] z"],"permission_denials":[{"auto_mode_unchecked":true}]}`},
+			[]string{"it ends, failed false"}},
+		"a subagent's": {[]string{strings.Replace(api("API Error: 500"), `"uuid"`, `"parent_tool_use_id":"t1","uuid"`, 1), `{"type":"result","subtype":"success"}`}, []string{"it ends, failed false"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := newTyped(t)
+				for range 2 { // the next turn tells it again
+					k.begins()
+					k.writes(x.lines...)
+					k.shows(name, x.want...)
+				}
+			})
+		})
+	}
+}
+
+const wrongProxy = "It has to be complete, such as http://proxy.example.com:8080, and special characters in its password percent-encoded."
+
+// Why Claude Code can't start answers the Open, whichever way it says so.
+func TestWhyNoStart(t *testing.T) {
+	fails := func(reason, errors string) string {
+		return fmt.Sprintf(`{"type":"result","subtype":"error_during_execution","is_error":true,"startup_failure_reason":%q,"errors":[%s]}`, reason, errors)
+	}
+	for name, x := range map[string]struct{ line, want string }{
+		"in its result": {fails("cwd_unavailable", `"[ede_diagnostic] a","\u001b[31mThe folder is gone: a/b.\nMake it."`), "it fails: The folder is gone: a/b.\nMake it."},
+		"a proxy, which can have a password": {fails("proxy_invalid", `"Invalid proxy URL in HTTPS_PROXY: http://me:secret@[ cannot be parsed as a URL.\nSet it."`),
+			"it fails: Invalid proxy URL in HTTPS_PROXY. " + wrongProxy},
+		"without a word":  {fails("shell_tool_missing", ""), "it fails: shell tool missing"},
+		"as it is opened": {`{"type":"control_response","response":{"subtype":"error","request_id":%q,"error":"no such setting"}}`, "it fails: no such setting"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := attached(t)
+				k.do(adapter.Open{})
+				k.gets()
+				id := k.gets()["request_id"]
+				if strings.Contains(x.line, "%q") {
+					x.line = fmt.Sprintf(x.line, id)
+				}
+				k.writes(x.line, x.line, fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q}}`, id))
+				k.shows(name, x.want)
+			})
+		})
+	}
+}
+
 // What comes before the message that it is about is shown after it, and what comes before the session once that is open.
 func TestEarly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -430,6 +507,18 @@ func TestSubagentTriesAgain(t *testing.T) {
 	})
 	if at < 0 || slices.ContainsFunc(got[at+1:], func(line string) bool { return strings.Contains(line, `"retry"`) }) {
 		t.Errorf("it shows\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// The real Claude Code can't start with a wrong proxy, whose password nobody gets to see.
+func TestWrongProxy(t *testing.T) {
+	k := newTalk(t, echo)
+	k.env = []string{"HTTPS_PROXY=http://me:secret@[half"}
+	k.starts()
+	k.do(adapter.Open{})
+	_, all := heard[adapter.Failed](k)
+	if got, want := shown(all), []string{"it fails: Invalid proxy URL in HTTPS_PROXY. " + wrongProxy}; !slices.Equal(got, want) {
+		t.Errorf("it shows %q, want %q", got, want)
 	}
 }
 

@@ -1,7 +1,7 @@
 package claude
 
 import (
-	"log"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -52,8 +52,7 @@ func (c *chat) opens(id model.EffectID, do adapter.Open) {
 	start := adapter.Rest{Args: []string{"--resume=" + do.Session}}
 	history, err := readTranscript(c.process.Env, do.Session)
 	if err != nil { // it isn't to be taken for one that is gone
-		log.Printf("Claude Code's session %s can't be read: %v", do.Session, err)
-		c.says(id, adapter.Failed{})
+		c.says(id, adapter.Failed{Why: fmt.Sprintf("its session can't be read: %v", err)})
 		return
 	}
 	if do.How == adapter.OpenNew || !history.resumable {
@@ -73,8 +72,7 @@ func (c *chat) opens(id model.EffectID, do adapter.Open) {
 	c.todo.add(func() { _ = c.process.Start(start) })
 	c.ask(initialize{Subtype: "initialize", PerTaskStop: true}, func(r response) {
 		if r.Subtype != "success" {
-			log.Printf("Claude Code can't start: %s", r.Error)
-			c.says(id, adapter.Failed{})
+			c.says(id, adapter.Failed{Why: r.Error})
 			return
 		}
 		c.open = true

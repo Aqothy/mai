@@ -575,28 +575,28 @@ func TestLeft(t *testing.T) {
 func TestErrors(t *testing.T) {
 	t.Parallel()
 	for name, x := range map[string]struct {
-		reply  func(n int) reply
-		failed bool
+		reply func(n int) reply
+		why   string // it fails, if it does: how that begins
 	}{
-		"refused":  {func(int) reply { return reply{stop: "refusal", blocks: []block{says("I|won't")}} }, true},
-		"bad":      {func(int) reply { return reply{status: http.StatusBadRequest} }, true},
-		"too long": {func(int) reply { return reply{stop: "max_tokens", blocks: []block{says("on and|on")}} }, true},
+		"refused":  {func(int) reply { return reply{stop: "refusal", blocks: []block{says("I|won't")}} }, "API Error: Opus 5.6's safeguards flagged this message"},
+		"bad":      {func(int) reply { return reply{status: http.StatusBadRequest} }, "API Error: 400 made up"},
+		"too long": {func(int) reply { return reply{stop: "max_tokens", blocks: []block{says("on and|on")}} }, "API Error: Claude's response exceeded the 128000 output token maximum"},
 		"overloaded once": {func(n int) reply {
 			if n == 0 {
 				return reply{status: 529}
 			}
 			return reply{blocks: []block{says("here|after all")}}
-		}, false},
+		}, ""},
 		"broken once": {func(n int) reply {
 			return reply{breaks: n == 0, blocks: []block{says(fmt.Sprint("try |", n))}}
-		}, false},
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := newTalk(t, func(asked apiRequest) reply { return x.reply(asked.n) })
 			k.opens("")
 			k.sends(1, "", "first")
 			ended, all := heard[adapter.TurnEnded](k)
-			if ended.Failed != x.failed {
+			if ended.Failed != (x.why != "") {
 				t.Errorf("it ends as %+v", ended)
 			}
 			open := map[string]model.ItemStatus{}
@@ -610,10 +610,18 @@ func TestErrors(t *testing.T) {
 					t.Errorf("%s is still being written", item)
 				}
 			}
-			if texts(all, model.ItemMessage) == "" {
-				t.Error("it says nothing")
+			var failed []string
+			for _, line := range shown(all) {
+				if why, is := strings.CutPrefix(line, "error in its turn is done: "); is {
+					failed = append(failed, why)
+				}
 			}
-			t.Log(texts(all, model.ItemMessage))
+			if len(failed) > 1 || len(failed) == 0 != (x.why == "") || !strings.HasPrefix(strings.Join(failed, ""), x.why) {
+				t.Errorf("it fails as %q, want %q", failed, x.why)
+			}
+			if said := texts(all, model.ItemMessage); strings.Contains(said, "API Error") {
+				t.Errorf("Claude is to have said %q", said)
+			}
 		})
 	}
 }

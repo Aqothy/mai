@@ -494,6 +494,19 @@ func TestRelease(t *testing.T) {
 	})
 }
 
+// A turn's result answers none of our requests.
+func TestResultFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newTyped(t)
+		k.do(adapter.Interrupt{Turn: k.begins()})
+		id := k.gets()["request_id"]
+		k.writes(`{"type":"result","subtype":"success"}`)
+		k.shows("the result", "it ends, failed false")
+		k.writes(fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q}}`, id))
+		k.shows("the answer", "Done")
+	})
+}
+
 func TestNoStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := attached(t)

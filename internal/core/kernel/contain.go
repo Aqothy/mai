@@ -65,7 +65,7 @@ func (s *State) cut(t model.ThreadID) {
 	for _, p := range s.Threads[t].Parts {
 		had := s.Parts[p].Session != model.SNone
 		if s.lose(p) {
-			s.openFailed(p) // or what waits would run into the same bug again, perhaps forever
+			s.openFailed(p, "") // or what waits would run into the same bug again, perhaps forever
 		}
 		s.dropInflight(func(e model.Effect) bool { return e.Part == p })
 		if had {

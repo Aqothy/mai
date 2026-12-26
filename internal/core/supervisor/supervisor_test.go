@@ -135,6 +135,7 @@ type heard struct {
 	mu   sync.Mutex
 	chat *chat
 	told []string
+	why  string // it ended
 }
 
 func (h *heard) Emit(adapter.Event) {}
@@ -147,9 +148,10 @@ func (h *heard) Started(i adapter.Instance, caps model.Caps) {
 	h.started(h.chat)
 }
 
-func (h *heard) Exited() {
+func (h *heard) Exited(why string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.why = why
 	if h.told = append(h.told, "exited"); len(h.told) < 3 && (h.chat == nil || h.chat.closed) {
 		close(h.over) // else the test hangs there, or it panics
 	}
@@ -341,6 +343,9 @@ func TestEnds(t *testing.T) {
 				}
 				if h.chat.err != nil {
 					t.Errorf("its output ends with %v", h.chat.err)
+				}
+				if by := strings.HasPrefix(h.why, "sh ended by itself: signal: killed"); by != (how == "crash") || !by && h.why != "" {
+					t.Errorf("it is said to have ended as %q", h.why)
 				}
 				t.Logf("took %v", took.Round(time.Millisecond))
 			})
@@ -577,12 +582,16 @@ func TestToldOnce(t *testing.T) {
 }
 
 // One that is ended before it runs, that can't run or that never answers has an end all the same, and isn't
-// said to have started.
+// said to have started. What a person hears of that says what to do about it, and nothing if they wanted it.
 func TestNoStart(t *testing.T) {
 	t.Parallel()
 	s := newTest(t)
 	file := filepath.Join(t.TempDir(), "agent")
 	if err := os.WriteFile(file, []byte("no program"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	if err := os.Mkdir(closed, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mark := newMark(t)
@@ -591,6 +600,7 @@ func TestNoStart(t *testing.T) {
 		script string
 		folder string
 		do     func(slot int, gen model.Gen)
+		why    string
 	}{
 		"killed at once":  {d: sh{}, script: "echo ready $$; cat", do: s.Kill},
 		"stopped at once": {d: sh{}, script: "echo ready $$; cat", do: s.Stop},
@@ -598,12 +608,15 @@ func TestNoStart(t *testing.T) {
 			eventually(t, room, "running", func() bool { return len(running(t, "300."+mark)) > 0 })
 			s.Kill(slot, gen)
 		}},
-		"a strange answer":  {d: sh{}, script: "echo ready or not; sleep 300." + mark},
-		"no such command":   {d: other("no-such-agent")},
-		"not a program":     {d: other(file)},
-		"no such folder":    {d: sh{}, script: "echo ready $$; cat", folder: "/no/such/folder"},
-		"exits immediately": {d: other("true")},
-		"no such provider":  {},
+		"a strange answer":  {d: sh{}, script: "echo ready or not; sleep 300." + mark, why: `it said "ready or not\n"`},
+		"no such command":   {d: other("no-such-agent"), why: "the program no-such-agent wasn't found"},
+		"not a program":     {d: other(file), why: file + " ended by itself: exit status 127"},
+		"no such folder":    {d: sh{}, script: "echo ready $$; cat", folder: "/no/such/folder", why: "the folder /no/such/folder is missing"},
+		"a file as folder":  {d: sh{}, folder: file, why: "the folder " + file + " can't be used: not a directory"},
+		"a closed folder":   {d: sh{}, folder: closed, why: "the folder " + closed + " can't be used: permission denied"},
+		"exits immediately": {d: other("true"), why: "true ended by itself"},
+		"fails":             {d: sh{}, script: "exit 3", why: "sh ended by itself: exit status 3"},
+		"no such provider":  {why: "maiD has no adapter for it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &heard{over: make(chan struct{}), started: func(*chat) { t.Error("it has started") }}
@@ -616,6 +629,9 @@ func TestNoStart(t *testing.T) {
 			case <-time.After(3*grace + room):
 				t.Fatal("it isn't over")
 			}
+			if h.why != x.why {
+				t.Errorf("it is said to have ended as %q, want %q", h.why, x.why)
+			}
 			if n := left(t, "300."+mark); n != 0 {
 				t.Errorf("%d processes are left", n)
 			}
@@ -627,6 +643,24 @@ func TestNoStart(t *testing.T) {
 	h := &heard{over: make(chan struct{})}
 	s.start(9, 2, sh{}, "echo ready $$; cat", "", h)
 	<-h.over
+}
+
+// One that ends just as it is stopped has done what it was to.
+func TestStoppedAsItEnds(t *testing.T) {
+	t.Parallel()
+	s := newTest(t)
+	for range 10 { // which of the two is seen first is up to chance
+		h := &heard{over: make(chan struct{})}
+		h.started = func(c *chat) {
+			s.Stop(0, 1)
+			eventually(t, room, "gone", func() bool { return syscall.Kill(c.pid, syscall.SIGKILL) != nil })
+		}
+		s.start(0, 1, sh{}, "echo ready $$; cat", "", h)
+		<-h.over
+		if h.why != "" {
+			t.Fatalf("it is said to have ended as %q", h.why)
+		}
+	}
 }
 
 // other runs a command that isn't a script.

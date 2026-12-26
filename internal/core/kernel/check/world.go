@@ -771,7 +771,12 @@ func (n *Node) die(c *Config, slot int) {
 // exit is die, and the supervisor's word of it.
 func (n *Node) exit(c *Config, slot int) {
 	n.die(c, slot)
-	push(&n.Slots[slot].FromSup, model.Input{Kind: model.IProcExited, Slot: slot, Gen: n.Slots[slot].Gen})
+	push(&n.Slots[slot].FromSup, exited(slot, n.Slots[slot].Gen))
+}
+
+// exited is the supervisor's word of a process that ended, or never started, with why.
+func exited(slot int, gen model.Gen) model.Input {
+	return model.Input{Kind: model.IProcExited, Slot: slot, Gen: gen, Text: fmt.Sprintf("exit %d.%d", slot, gen)}
 }
 
 // reads has p's agent read the first of the messages that wait for it.
@@ -1025,7 +1030,7 @@ func canRefuse(n *Node, e model.Effect) bool {
 
 func worldRefuses(n *Node, e heard) {
 	if e.Kind == model.EStart {
-		push(&n.Slots[e.Slot].FromSup, model.Input{Kind: model.IProcExited, Slot: e.Slot, Gen: e.Gen})
+		push(&n.Slots[e.Slot].FromSup, exited(e.Slot, e.Gen))
 		return
 	}
 	w, ev := &n.Parts[e.Part], model.EvFailed
@@ -1039,7 +1044,11 @@ func worldRefuses(n *Node, e heard) {
 	case model.ERespond:
 		w.closes(e.Request) // the agent withdrew it
 	}
-	n.emit(e.Part, model.Input{Ev: ev, Effect: e.ID})
+	in := model.Input{Ev: ev, Effect: e.ID}
+	if ev == model.EvFailed {
+		in.Text = fmt.Sprint("refused ", e.ID)
+	}
+	n.emit(e.Part, in)
 	if e.Kind == model.ERespond {
 		n.interrupted(e.Part)
 	}
