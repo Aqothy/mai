@@ -244,7 +244,7 @@ func FuzzPieces(f *testing.F) {
 	f.Add("so 😀\\ud83d \\\\😁\"é\n", []byte{4, 1, 1, 9, 2})
 	f.Fuzz(func(t *testing.T, text string, cuts []byte) {
 		text = strings.ToValidUTF8(text, "?")
-		writes := newChat(adapter.Process{})
+		var writes written
 		var got strings.Builder
 		rest := utf16.Encode([]rune(text))
 		for i := 0; len(rest) > 0; i++ {

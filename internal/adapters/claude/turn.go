@@ -22,11 +22,15 @@ type turnState struct {
 
 	reply  string                        // the API's message that is being written
 	blocks int                           // how many of its blocks have begun
-	begun  bool                          // the last of them is being written
-	block  adapter.ItemUpsert            // what shows it, unless it is a tool's
-	shown  bool                          // it has text by now
-	half   string                        // of a character, which the last piece of it ended with
+	block  *written                      // the last of them, until it is whole
 	tools  map[string]adapter.ItemUpsert // the calls that run
+}
+
+// written is a block that is being written.
+type written struct {
+	adapter.ItemUpsert        // what shows it. A tool's is in tools
+	shown              bool   // it has text by now
+	half               string // of a character, which its last piece ended with
 }
 
 // hears deals with a line that Claude Code wrote.
@@ -249,7 +253,9 @@ func (c *chat) streams(f frame, x streamEvent) {
 	case "content_block_start":
 		c.starts(e.Block)
 	case "content_block_delta":
-		c.writes(c.whole(append(e.Delta.Text, e.Delta.Thinking...)))
+		if c.block != nil {
+			c.writes(c.block.whole(append(e.Delta.Text, e.Delta.Thinking...)))
+		}
 	}
 }
 
@@ -261,17 +267,17 @@ func (c *chat) replies(f frame, x said) {
 		c.reply, c.blocks = x.Message.ID, 0
 	}
 	for _, b := range x.Message.Content {
-		if tool, ok := c.tools[b.ID]; ok && c.begun {
+		if tool, ok := c.tools[b.ID]; ok && c.block != nil {
 			tool.Fields = toolFields(b)
 			c.tools[b.ID] = tool
 			c.says(0, tool)
 		}
-		if !c.begun {
+		if c.block == nil {
 			c.starts(b)
 			c.writes(b.Text + b.Thinking)
 		}
 		if c.block.Kind == model.ItemExt {
-			c.block.Fields, c.shown = string(b.raw), true
+			c.block.Fields, c.block.shown = string(b.raw), true
 		}
 		c.finishes(model.ItemDone)
 	}
@@ -280,27 +286,22 @@ func (c *chat) replies(f frame, x said) {
 // starts shows the next block of the reply.
 func (c *chat) starts(b block) {
 	c.finishes(model.ItemFailed) // if the connection to the API broke amid one, and Claude Code tries again
-	it := adapter.ItemUpsert{Item: fmt.Sprintf("%s/%d", c.reply, c.blocks), Turn: c.turn}
+	c.block = &written{ItemUpsert: adapter.ItemUpsert{Item: fmt.Sprintf("%s/%d", c.reply, c.blocks), Turn: c.turn}}
 	c.blocks++
-	c.begun = true
 	switch {
 	case b.Type == "text":
 	case b.Type == "thinking":
-		it.Kind = model.ItemReasoning
+		c.block.Kind = model.ItemReasoning
 	case strings.HasSuffix(b.Type, "tool_use"): // also server_tool_use and mcp_tool_use
-		it.Item, it.Kind, it.Fields = b.ID, model.ItemTool, toolFields(b)
+		it := adapter.ItemUpsert{Item: b.ID, Turn: c.turn, Kind: model.ItemTool, Fields: toolFields(b)}
 		c.tools[b.ID] = it
 		c.says(0, it)
-		return
 	case strings.HasSuffix(b.Type, "tool_result"):
 		c.returns(b)
-		return
 	case b.Type == "redacted_thinking": // only the API can read it
-		return
 	default: // nobody knows it, so it is shown as it is
-		it.Kind = model.ItemExt
+		c.block.Kind = model.ItemExt
 	}
-	c.block = it
 }
 
 // writes adds text to the block. One without any isn't shown.
@@ -308,20 +309,20 @@ func (c *chat) writes(text string) {
 	if text == "" {
 		return
 	}
-	if !c.shown {
-		c.shown = true
-		c.says(0, c.block)
+	if !c.block.shown {
+		c.block.shown = true
+		c.says(0, c.block.ItemUpsert)
 	}
 	c.says(0, adapter.ItemAppend{Item: c.block.Item, Text: text})
 }
 
 // finishes ends the block, if there is one.
 func (c *chat) finishes(how model.ItemStatus) {
-	if c.shown {
+	if c.block != nil && c.block.shown {
 		c.block.Status = how
-		c.says(0, c.block)
+		c.says(0, c.block.ItemUpsert)
 	}
-	c.begun, c.block, c.shown, c.half = false, adapter.ItemUpsert{}, false, ""
+	c.block = nil
 }
 
 func toolFields(b block) string {
@@ -351,15 +352,15 @@ func (c *chat) returns(b block) {
 
 // whole is the text of a piece, a string in JSON. JavaScript's strings can be cut inside a character, and Go's can't
 // have half of one, so that waits for the next piece.
-func (c *chat) whole(piece json.RawMessage) (text string) {
+func (w *written) whole(piece json.RawMessage) (text string) {
 	if len(piece) < 2 {
 		return ""
 	}
-	in := c.half + string(piece[1:len(piece)-1])
-	c.half = ""
+	in := w.half + string(piece[1:len(piece)-1])
+	w.half = ""
 	if at := len(in) - len(`\ud83d`); at >= 0 && in[at] == '\\' && in[at+1] == 'u' && (in[at+2] == 'd' || in[at+2] == 'D') &&
 		strings.ContainsRune("89abAB", rune(in[at+3])) && (at-len(strings.TrimRight(in[:at], `\`)))%2 == 0 {
-		in, c.half = in[:at], in[at:]
+		in, w.half = in[:at], in[at:]
 	}
 	_ = json.Unmarshal([]byte(`"`+in+`"`), &text)
 	return text
