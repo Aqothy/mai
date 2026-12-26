@@ -78,6 +78,7 @@ type (
 		Subtype string `json:"subtype"`
 		ID      string `json:"request_id"`
 		Error   string `json:"error"`
+		Code    string `json:"error_code"`
 	}
 	permissionResult struct {
 		Behavior  string          `json:"behavior"`
@@ -85,6 +86,7 @@ type (
 		Message   string          `json:"message,omitempty"`
 		Interrupt bool            `json:"interrupt,omitempty"`
 		ToolUse   string          `json:"toolUseID"`
+		Decision  string          `json:"decisionClassification,omitempty"` // whose it was, for Claude Code's own record
 	}
 	elicitResult struct {
 		Action string `json:"action"`
@@ -93,19 +95,6 @@ type (
 
 func answers(request string, with any) controlResponse {
 	return controlResponse{"control_response", success{"success", request, with}}
-}
-
-// permission is the answer to a tool's request that a person gave as text.
-func permission(answer string, q request) permissionResult {
-	switch answer {
-	case "allow":
-		return permissionResult{Behavior: "allow", Input: q.input, ToolUse: q.tool}
-	case model.Cancelled:
-		return permissionResult{Behavior: "deny", Message: "The user stopped the turn.", Interrupt: true, ToolUse: q.tool}
-	case "":
-		answer = "The user declined."
-	}
-	return permissionResult{Behavior: "deny", Message: answer, ToolUse: q.tool}
 }
 
 // What comes back.
@@ -131,14 +120,16 @@ type (
 		Message string `json:"command_uuid"`
 		State   string `json:"state"`
 	}
-	asks struct {
-		Request struct {
-			Subtype  string          `json:"subtype"`
-			ToolName string          `json:"tool_name"`
-			ToolUse  string          `json:"tool_use_id"`
-			Agent    string          `json:"agent_id"` // the subagent that asks
-			Input    json.RawMessage `json:"input"`
-		} `json:"request"`
+	// asked is a control_request. The fields are can_use_tool's.
+	asked struct {
+		Subtype   string          `json:"subtype"`
+		Tool      string          `json:"tool_name"`
+		ToolUse   string          `json:"tool_use_id"`
+		Agent     string          `json:"agent_id"` // the subagent that asks
+		Input     json.RawMessage `json:"input"`
+		Title     string          `json:"title"`
+		Reason    string          `json:"decision_reason"`
+		DefaultNo bool            `json:"default_to_no"`
 	}
 	said struct {
 		Message struct {

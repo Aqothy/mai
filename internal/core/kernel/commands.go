@@ -157,10 +157,15 @@ func (s *State) threadCommand(in model.Input, t model.ThreadID, b *model.Batch) 
 		pt := s.part(in.Part)
 		pt.Pending = merge(pt.Pending, in.Settings)
 	case model.CAnswer:
-		if rq := s.Requests[in.Request]; rq.State != model.ReqOpen || !s.reachable(rq.Part) {
+		rq := s.Requests[in.Request]
+		if rq.State != model.ReqOpen || !s.reachable(rq.Part) {
 			return model.RInvalid
 		}
-		s.answer(b, in.Request, in.Text)
+		if in.Stop && rq.Turn != 0 {
+			s.stop(t, false) // which answers it
+		} else {
+			s.answer(b, in.Request, in.Text)
+		}
 	case model.CItemStop:
 		it := s.Items[in.Item]
 		if !runningTask(it) || !s.caps(it.Part).StopTask || !s.reachable(it.Part) {

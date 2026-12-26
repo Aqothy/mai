@@ -174,6 +174,7 @@ func Redact(segs []Segment) []Segment {
 			it.Segs = nil
 		}
 		for r := range s.Requests {
+			standIn(&s.Requests[r].Ask)
 			standIn(&s.Requests[r].Answer)
 		}
 		for j := range s.Projects {

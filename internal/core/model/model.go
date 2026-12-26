@@ -371,6 +371,7 @@ type Request struct {
 	Part   ParticipantID
 	Turn   TurnID
 	Kind   ReqKind
+	Ask    string // what it asks and the answers it offers, which only clients read; "" once it is closed
 	State  ReqState
 	Answer string // set once: the person's, or Cancelled
 	Rev    Rev
@@ -523,7 +524,7 @@ const (
 	CInstanceUpdate // instance.update: Instance's settings (Text)
 	CInstanceRemove // instance.remove: refused while a participant uses it
 	CItemStop       // item.stop: end one background task, where the agent can (Caps.StopTask)
-	CAnswer         // request.answer: Text answers Request, once
+	CAnswer         // request.answer: Text answers Request, once; or, with Stop, a no that is a Stop too
 	CConfig         // participant.config: the person changes Part's Settings
 	CFork           // thread.fork: new thread Thread on Instance, titled Text, from the turns through Turn, with Settings and, if Delivery, its first message
 	CImport         // thread.import: new thread Thread adopts the native session Text of Instance
@@ -559,7 +560,7 @@ const (
 	EvFailed
 	EvItem          // ItemUpsert: Item of turn Turn, of ItemKind, with Status and Fields in Text
 	EvAppend        // ItemAppend: Text extends Item's text
-	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind
+	EvRequest       // RequestOpened: Request of turn Turn, of ReqKind, asks Text
 	EvRequestClosed // RequestClosed: the agent withdrew Request, or its turn ended
 	EvConfig        // ConfigChanged: the agent itself changed some of its session's Settings
 	EvTitle         // the agent named its session Text; the latest name, its or the person's, is the title
@@ -595,6 +596,7 @@ type Input struct {
 	Steer    bool // CSend: the mode
 	Tree     bool // CStop: Stop all
 	Force    bool // CStop: Force stop
+	Stop     bool // CAnswer: the turn that asks is to end by it
 	Archive  bool // CUpdate
 	Pin      bool // CUpdate
 	Fields   Fields

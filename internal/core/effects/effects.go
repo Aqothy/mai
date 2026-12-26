@@ -82,7 +82,7 @@ func Command(h Host, s *kernel.State, e model.Effect) adapter.Command {
 		do = adapter.StopTask{Item: item}
 	case model.ERespond:
 		_, request := h.Name(Request, int(e.Request))
-		do = adapter.Respond{Request: request, Answer: s.Requests[e.Request].Answer}
+		do = adapter.Respond{Request: request, Answer: AnswerOf(s.Requests[e.Request].Answer)}
 	case model.EConfigure:
 		do = adapter.Configure{Settings: e.Settings}
 	case model.ETitle:
@@ -131,7 +131,7 @@ func Event(h Host, s *kernel.State, slot int, gen model.Gen, ev adapter.Event) (
 	case adapter.RequestOpened:
 		// Its agent may have used the name before: Codex counts its requests from 0 in each process.
 		in.Ev, in.Request = model.EvRequest, model.RequestID(h.New(Request, ev.Session, x.Request))
-		in.Turn, in.ReqKind = turn(x.Turn), x.Kind
+		in.Turn, in.ReqKind, in.Text = turn(x.Turn), x.Kind, AskText(x.Ask)
 	case adapter.RequestClosed:
 		in.Ev, in.Request = model.EvRequestClosed, model.RequestID(h.Number(Request, ev.Session, x.Request))
 	case adapter.ConfigChanged:

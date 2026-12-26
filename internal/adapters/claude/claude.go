@@ -107,13 +107,6 @@ type message struct {
 	started  bool   // it is the next that Claude Code runs, or one of them
 }
 
-// request is what Claude Code waits for an answer to.
-type request struct {
-	turn  string          // "" if a subagent asks, which can outlast it
-	tool  string          // the call that it asks for
-	input json.RawMessage // of that
-}
-
 // queue is things to do, in order.
 type queue struct {
 	mu     sync.Mutex

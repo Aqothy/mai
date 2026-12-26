@@ -99,12 +99,14 @@ func Chat(seed uint64, a Agent) *Recording {
 			}))
 	}
 	var task, request atomic.Int64 // the last ones shown, until someone looks
+	var asks sync.Map              // what each request asks
 	l.Commit = func(s *kernel.State, b model.Batch) {
 		for _, c := range b.Changes {
 			switch {
 			case c.Row == model.RowItem && c.Op == model.OpPut && c.Item.Kind == model.ItemTask && c.Item.Status == model.ItemRunning:
 				task.Store(int64(c.Key))
 			case c.Row == model.RowRequest && s.Requests[c.Key].State == model.ReqOpen:
+				asks.Store(model.RequestID(c.Key), s.Requests[c.Key].Ask)
 				request.Store(int64(c.Key))
 			}
 		}
@@ -159,7 +161,17 @@ func Chat(seed uint64, a Agent) *Recording {
 				if x := task.Swap(0); x != 0 && r.IntN(2) == 0 {
 					in = model.Input{Cmd: model.CItemStop, Item: model.ItemID(x)}
 				} else if x := request.Swap(0); x != 0 && r.IntN(2) == 0 {
-					in = model.Input{Cmd: model.CAnswer, Request: model.RequestID(x), Text: []string{"allow", in.Text}[r.IntN(2)]}
+					in = model.Input{Cmd: model.CAnswer, Request: model.RequestID(x), Text: in.Text}
+				}
+				if in.Cmd == model.CAnswer {
+					asked, shown := asks.Load(in.Request)
+					if !shown {
+						continue
+					}
+					var err error
+					if in, err = effects.Answer(in.Request, asked.(string), answer(r, effects.AskOf(asked.(string)), in.Text)); err != nil {
+						panic(err)
+					}
 				}
 				ask(i, in)
 				if r.IntN(3) == 0 {
@@ -269,6 +281,31 @@ func anything(r *rand.Rand, new string) model.Input {
 		in.Text = fmt.Sprintf("import-%d-%d", in.Instance, r.IntN(2)) // each instance has its own
 	}
 	return in
+}
+
+// answer is one that a person may give to a. new is a text no other has.
+func answer(r *rand.Rand, a adapter.Ask, new string) adapter.Answer {
+	c := a.Choices[r.IntN(len(a.Choices))]
+	x := adapter.Answer{Choice: c.ID}
+	if c.Comment && r.IntN(2) == 0 {
+		x.Text = new
+	}
+	if !c.Answers {
+		return x
+	}
+	for i, q := range a.Questions {
+		var g adapter.Given
+		for p := range q.Options {
+			if (q.Many || len(g.Picks) == 0) && r.IntN(2) == 0 {
+				g.Picks = append(g.Picks, p)
+			}
+		}
+		if q.Own && r.IntN(3) == 0 {
+			g.Text = fmt.Sprint(new, "/", i)
+		}
+		x.Answers = append(x.Answers, g)
+	}
+	return x
 }
 
 // listener is a driver that writes down what crosses to and from another.

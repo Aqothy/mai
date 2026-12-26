@@ -136,6 +136,29 @@ func (c *chat) asked(p model.ParticipantID, want adapter.Do) model.EffectID {
 	return id
 }
 
+// asks is what the agents here ask.
+var asks = adapter.Ask{Title: "a title", Text: "a text", Reason: "a reason", Fields: `{"name":"a tool"}`,
+	Questions: []adapter.Question{
+		{Header: "a header", Text: "which?", Options: []adapter.Option{{Label: "a", About: "one", Preview: "A"}, {Label: "b"}}, Own: true},
+		{Text: "which ones?", Many: true},
+	},
+	Choices: []adapter.Choice{{ID: "yes", Label: "Yes", Lasts: true, Answers: true}, {ID: "no", Label: "No", Comment: true, Stops: true}},
+}
+
+// answer has a person answer request r, which is to show that it asks want.
+func (c *chat) answer(r model.RequestID, x adapter.Answer, want adapter.Ask) {
+	c.t.Helper()
+	row := c.s.Requests[r].Ask
+	if got := AskOf(row); !reflect.DeepEqual(got, want) {
+		c.t.Fatalf("request %d asks %+v, want %+v", r, got, want)
+	}
+	in, err := Answer(r, row, x)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.do(in)
+}
+
 // requests checks the state of every request so far.
 func (c *chat) requests(want ...model.ReqState) {
 	c.t.Helper()
@@ -160,9 +183,10 @@ func TestChat(t *testing.T) {
 		adapter.ItemUpsert{Item: "a", Turn: "1", Kind: model.ItemReasoning}, adapter.ItemAppend{Item: "a", Text: "hmm"},
 		adapter.ItemUpsert{Item: "b", Turn: "1"}, adapter.ItemAppend{Item: "b", Text: "hi "}, adapter.ItemAppend{Item: "b", Text: "there"},
 		adapter.ItemUpsert{Item: "b", Turn: "1", Status: model.ItemDone},
-		adapter.RequestOpened{Request: "7", Turn: "1"})
-	c.do(model.Input{Cmd: model.CAnswer, Request: 1, Text: "yes"})
-	c.says(0, c.asked(0, adapter.Respond{Request: "7", Answer: "yes"}), adapter.Done{},
+		adapter.RequestOpened{Request: "7", Turn: "1", Ask: asks})
+	yes := adapter.Answer{Choice: "yes", Answers: []adapter.Given{{Picks: []int{1}, Text: "<b>"}, {}}}
+	c.answer(1, yes, asks)
+	c.says(0, c.asked(0, adapter.Respond{Request: "7", Answer: yes}), adapter.Done{},
 		adapter.RequestOpened{Request: "7", Turn: "1"}, adapter.RequestClosed{Request: "7"}) // the name is free again
 	c.requests(model.ReqClosed, model.ReqClosed)
 	c.send(0, 0, 2, "and")
@@ -182,19 +206,23 @@ func TestChat(t *testing.T) {
 	missed := []adapter.Turn{{Agent: "codex", Asked: []adapter.Message{{Text: "hello"}, {Text: "and"}}, Answer: "hi there\n\nbye"}}
 	c.says(0, c.asked(0, adapter.Prompt{Delivery: 3, Missed: missed, Message: adapter.Message{Text: "again"}}),
 		adapter.InputAccepted{Delivery: 3, Turn: "1"},
-		adapter.RequestOpened{Request: "7", Turn: "1"}) // the new process counts from the start, as Codex's does
-	c.requests(model.ReqClosed, model.ReqClosed, model.ReqOpen)
+		adapter.RequestOpened{Request: "7", Turn: "1", Ask: asks}, // the new process counts from the start, as Codex's does
+		adapter.RequestOpened{Request: "8", Turn: "1", Ask: asks})
+	c.requests(model.ReqClosed, model.ReqClosed, model.ReqOpen, model.ReqOpen)
 	// What the dead process had still said comes late, and takes no name from what lives.
 	for _, late := range []adapter.Says{adapter.RequestOpened{Request: "7", Turn: "1"}, adapter.SessionOpened{Session: "first"}} {
 		if in, ok := Event(c.m, &c.s, slot, old, adapter.Event{Says: late}); ok {
 			t.Fatalf("%v is passed on from a dead process", in)
 		}
 	}
-	c.do(model.Input{Cmd: model.CAnswer, Request: 3, Text: "no"})
-	c.says(0, c.asked(0, adapter.Respond{Request: "7", Answer: "no"}), adapter.RequestClosed{Request: "7"}, adapter.Done{})
-	c.requests(model.ReqClosed, model.ReqClosed, model.ReqClosed)
-	c.do(model.Input{Cmd: model.CStop, Thread: 0})
-	c.says(0, c.asked(0, adapter.Interrupt{Turn: "1"}), adapter.TurnEnded{Turn: "1"})
+	c.answer(3, adapter.Answer{Choice: "no", Text: "not this"}, asks)
+	c.says(0, c.asked(0, adapter.Respond{Request: "7", Answer: adapter.Answer{Choice: "no", Text: "not this"}}), adapter.RequestClosed{Request: "7"}, adapter.Done{})
+	c.requests(model.ReqClosed, model.ReqClosed, model.ReqClosed, model.ReqOpen)
+	c.answer(4, adapter.Answer{Choice: "no"}, asks) // which is a Stop
+	stop := c.cmds[0].ID
+	c.cmds = c.cmds[1:]
+	c.says(0, c.asked(0, adapter.Respond{Request: "8"}), adapter.Done{})
+	c.says(0, stop, adapter.TurnEnded{Turn: "1"})
 
 	// An agent of another provider joins, and is told who said what.
 	c.do(model.Input{Cmd: model.CPartAdd, Thread: 0, Instance: 2})

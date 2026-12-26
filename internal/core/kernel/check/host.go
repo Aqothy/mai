@@ -56,6 +56,13 @@ func sessionName(p model.ParticipantID, n int) string {
 
 func messageText(d model.DeliveryID) string { return "message-" + strconv.Itoa(int(d)) }
 
+// askText is what request r asks, and answerText what a person answers, as rows have them.
+func askText(r model.RequestID) string {
+	return `{"text":"ask-` + strconv.Itoa(int(r)) + `","choices":null}`
+}
+
+func answerText(choice string) string { return `{"choice":"` + choice + `"}` }
+
 func (h *host) Session(p model.ParticipantID) string { return h.pk.Parts[p].Kept }
 
 func (h *host) Number(kind effects.Kind, _ model.ParticipantID, name string) int {
@@ -137,7 +144,7 @@ func (n *Node) hears(c *Config, e model.Effect) (heard, error) {
 	case adapter.StopTask:
 		x.Kind, x.Item = model.EStopTask, numberOf[model.ItemID](effects.Item, do.Item)
 	case adapter.Respond:
-		x.Kind, x.Request, x.Said = model.ERespond, numberOf[model.RequestID](effects.Request, do.Request), do.Answer
+		x.Kind, x.Request, x.Said = model.ERespond, numberOf[model.RequestID](effects.Request, do.Request), effects.AnswerText(do.Answer)
 	case adapter.Configure:
 		x.Kind, x.Settings = model.EConfigure, do.Settings
 	case adapter.Rename:
@@ -184,7 +191,7 @@ func says(in model.Input) adapter.Event {
 	case model.EvAppend:
 		ev.Says = adapter.ItemAppend{Item: item, Text: in.Text}
 	case model.EvRequest:
-		ev.Says = adapter.RequestOpened{Request: request, Turn: turn, Kind: in.ReqKind}
+		ev.Says = adapter.RequestOpened{Request: request, Turn: turn, Kind: in.ReqKind, Ask: effects.AskOf(in.Text)}
 	case model.EvRequestClosed:
 		ev.Says = adapter.RequestClosed{Request: request}
 	case model.EvConfig:

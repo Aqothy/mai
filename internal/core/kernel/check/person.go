@@ -193,7 +193,8 @@ func choices(c *Config, n *Node) []*model.Input {
 	}
 	for r, rq := range s.Requests {
 		if rq.Exists && rq.State == model.ReqOpen && rq.Answer == "" {
-			add(model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
+			add(model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: answerText("yes")})
+			add(model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: answerText("no"), Stop: true})
 		}
 	}
 	for _, i := range slices.Sorted(maps.Keys(s.Items)) {
@@ -250,7 +251,7 @@ func answers(n *Node) []*model.Input {
 	}
 	for r, rq := range s.Requests {
 		if rq.Exists && rq.State == model.ReqOpen && rq.Answer == "" {
-			out = append(out, &model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: "yes"})
+			out = append(out, &model.Input{Cmd: model.CAnswer, Request: model.RequestID(r), Text: answerText("yes")})
 		}
 	}
 	for t, th := range s.Threads {
@@ -476,6 +477,12 @@ func (n *Node) noteCommand(c *Config, old *kstate, in model.Input) {
 			return findTurn(&n.K.State, id).Part != th.Origin.From && !slices.Contains(n.had(th.Origin), id)
 		}
 		pk.Parts[th.Address].Opening = in.Cmd == model.CImport || c.Fork && !slices.ContainsFunc(th.Log, lacks)
+	case model.CAnswer:
+		if stopsBy(&old.State, in) {
+			t := old.Requests[in.Request].Thread
+			n.stopped(old, t)
+			pk.Threads[t].Stop = true
+		}
 	case model.CStop:
 		for u := range model.ThreadID(len(n.K.Threads)) {
 			if u == in.Thread || in.Tree && inTree(&n.K.State, u, in.Thread) {

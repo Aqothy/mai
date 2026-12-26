@@ -14,6 +14,7 @@ import (
 
 	"github.com/Aqothy/maiD/internal/adapter"
 	"github.com/Aqothy/maiD/internal/adapter/adaptertest"
+	"github.com/Aqothy/maiD/internal/core/effects"
 	"github.com/Aqothy/maiD/internal/core/model"
 )
 
@@ -365,7 +366,7 @@ func (p *process) do(s *session, c adapter.Command) {
 			failed()
 			return
 		}
-		s.Requests[s.closes(i).at].Answer = do.Answer
+		s.Requests[s.closes(i).at].Answer = effects.AnswerText(do.Answer)
 		done()
 	case adapter.Configure:
 		var ids []string
@@ -425,8 +426,9 @@ func (p *process) acts() (acts []func()) {
 			q, kind := ask{fmt.Sprint(p.asked), s.turn, len(s.Requests), p.oneIn(2)}, model.ReqKind(p.r.IntN(2))
 			p.asked++
 			s.asks = append(s.asks, q)
-			s.Requests = append(s.Requests, adaptertest.Request{Kind: kind, Open: true})
-			p.say(s, 0, adapter.RequestOpened{Request: q.name, Turn: q.turn, Kind: kind})
+			asks := p.ask(p.name(s, "asks"), q.turn != "")
+			s.Requests = append(s.Requests, adaptertest.Request{Kind: kind, Ask: effects.AskText(asks), Open: true})
+			p.say(s, 0, adapter.RequestOpened{Request: q.name, Turn: q.turn, Kind: kind, Ask: asks})
 		})
 		if s.turn == "" {
 			whim(func() {
@@ -450,6 +452,20 @@ func (p *process) acts() (acts []func()) {
 		}
 	}
 	return acts
+}
+
+// ask is something to ask with text, which a turn waits for if stops.
+func (p *process) ask(text string, stops bool) adapter.Ask {
+	a := adapter.Ask{Text: text, Choices: []adapter.Choice{{ID: "yes", Label: "Yes"}, {ID: "always", Label: "Yes, always", Lasts: true}}}
+	for i := range p.r.IntN(3) {
+		q := adapter.Question{Text: fmt.Sprint(text, "?", i), Many: p.oneIn(2), Own: p.oneIn(2)}
+		for o := range p.r.IntN(4) {
+			q.Options = append(q.Options, adapter.Option{Label: fmt.Sprint(text, "-", i, o)})
+		}
+		a.Questions, a.Choices[0].Answers = append(a.Questions, q), true
+	}
+	a.Choices = append(a.Choices, adapter.Choice{ID: "no", Label: "No", Comment: true, Stops: stops})
+	return a
 }
 
 // name makes up a name that nothing in the session has had.

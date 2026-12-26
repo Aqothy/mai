@@ -78,7 +78,8 @@ type Turn struct {
 
 type Request struct {
 	Kind   model.ReqKind
-	Answer string // as the agent got it
+	Ask    string // as its row is to have it
+	Answer string // as the agent got it, and its row has it; or, of a real program, what it keeps of that (kept)
 	Open   bool   // it still waits
 }
 

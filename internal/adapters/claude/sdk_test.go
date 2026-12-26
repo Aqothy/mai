@@ -34,6 +34,7 @@ func record(folder string) int {
 	if err != nil {
 		panic(err)
 	}
+	fmt.Println(`{"type":"control_request","request_id":"made-up","request":{"subtype":"made_up"}}`) // nobody knows it
 	for name, x := range map[string][]byte{"env": env, "args": args, "folder": []byte(here)} {
 		if err := os.WriteFile(filepath.Join(folder, name), x, 0o600); err != nil {
 			panic(err)
@@ -64,7 +65,8 @@ type recorded struct {
 	sent   []any
 }
 
-func readRecorded(t *testing.T, folder string) (r recorded) {
+// readRecorded leaves out the lines that skip has it.
+func readRecorded(t *testing.T, folder string, skip func(line string) bool) (r recorded) {
 	t.Helper()
 	read := func(name string) []byte {
 		text, err := os.ReadFile(filepath.Join(folder, name))
@@ -115,6 +117,9 @@ func readRecorded(t *testing.T, folder string) (r recorded) {
 		return x
 	}
 	for line := range strings.Lines(string(read("sent"))) {
+		if skip(line) {
+			continue
+		}
 		var x any
 		if err := json.Unmarshal([]byte(line), &x); err != nil {
 			t.Fatal(err)
@@ -132,10 +137,13 @@ type step struct {
 	Interrupt *struct {
 		Answer *permissionResult `json:"answer,omitempty"`
 	} `json:"interrupt,omitempty"`
+	Late *permissionResult `json:"late,omitempty"` // an answer to what an interrupt has taken back
 
-	do   adapter.Prompt // Message
-	text string         // Answer
+	do     adapter.Prompt // Message
+	answer adapter.Answer // Answer
 }
+
+const takenBack = "touch made-up7"
 
 // newScript is a chat at random, and what the model says in it.
 func newScript(r *rand.Rand) (steps []step, replies map[string][]reply) {
@@ -159,20 +167,25 @@ func newScript(r *rand.Rand) (steps []step, replies map[string][]reply) {
 		s.Message = &send
 		return s
 	}
-	for range 5 {
+	for _, kind := range r.Perm(8) {
 		m := message("say", false)
 		text := m.do.Message.Text
 		steps = append(steps, m)
-		switch r.IntN(4) {
-		case 0:
+		uses := func(b block) { replies[text] = []reply{{blocks: []block{b}}} }
+		allows := permissionResult{Behavior: "allow", Decision: "user_temporary"}
+		switch kind {
 		case 1:
-			replies[text] = []reply{{blocks: []block{bash("echo 1 > made-up")}}}
-			answer := step{Answer: &permissionResult{Behavior: "allow"}, text: "allow"}
-			if r.IntN(2) == 0 {
-				answer.text = "not <now> " + fmt.Sprint(r.Uint64())
-				answer.Answer = &permissionResult{Behavior: "deny", Message: answer.text}
-			}
-			steps = append(steps, answer)
+			uses(bash("echo 1 > made-up"))
+			steps = append(steps, step{Answer: &allows, answer: allowed})
+		case 4:
+			uses(bash("echo 4 > made-up"))
+			comment := "not <now> " + fmt.Sprint(r.Uint64())
+			steps = append(steps, step{Answer: &permissionResult{Behavior: "deny", Message: toldTurn + comment, Decision: "user_reject"},
+				answer: adapter.Answer{Choice: no, Text: comment}})
+		case 7:
+			uses(bash(takenBack))
+			steps = append(steps, step{Late: &allows, answer: allowed})
+			continue
 		case 2:
 			replies[text] = []reply{{hangs: true, blocks: []block{says("so far")}}}
 			steps = append(steps, step{Wait: "text"}, message("steer", true), step{Interrupt: &struct {
@@ -182,7 +195,7 @@ func newScript(r *rand.Rand) (steps []step, replies map[string][]reply) {
 			replies[text] = []reply{{blocks: []block{bash("echo 2 > made-up")}}}
 			steps = append(steps, step{Interrupt: &struct {
 				Answer *permissionResult `json:"answer,omitempty"`
-			}{&permissionResult{Behavior: "deny", Message: "The user stopped the turn.", Interrupt: true}}})
+			}{&permissionResult{Behavior: "deny", Message: "The user stopped the turn.", Interrupt: true, Decision: "user_reject"}}})
 		}
 		steps = append(steps, step{Wait: "result"})
 	}
@@ -227,7 +240,7 @@ func TestSDK(t *testing.T) {
 		k.do(adapter.Release{Why: model.WhyPerson})
 		heard[adapter.Done](k)
 		k.instance.Close()
-		ours := readRecorded(t, notes)
+		ours := readRecorded(t, notes, func(string) bool { return false })
 
 		theirs := t.TempDir()
 		id := newUUID()
@@ -251,7 +264,10 @@ func TestSDK(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("seed %d: the SDK fails: %v\n%s", seed, err, out)
 		}
-		compare(t, seed, resume, ours, readRecorded(t, theirs))
+		// It also answers a request that was taken back, which nobody waits for. Here that is Failed.
+		compare(t, seed, resume, ours, readRecorded(t, theirs, func(line string) bool {
+			return strings.Contains(line, `"behavior":"allow"`) && strings.Contains(line, takenBack)
+		}))
 	}
 }
 
@@ -333,14 +349,19 @@ func (k *talk) runs(steps []step) {
 			heard[adapter.TurnEnded](k)
 		case s.Answer != nil:
 			asks()
-			k.do(adapter.Respond{Request: request, Answer: s.text})
+			k.do(adapter.Respond{Request: request, Answer: s.answer})
+		case s.Late != nil:
+			asks()
+			k.do(adapter.Interrupt{Turn: turn})
+			heard[adapter.TurnEnded](k)
+			k.do(adapter.Respond{Request: request, Answer: s.answer})
 		case s.Interrupt != nil:
 			if s.Interrupt.Answer != nil {
 				asks()
 			}
 			k.do(adapter.Interrupt{Turn: turn})
 			if s.Interrupt.Answer != nil {
-				k.do(adapter.Respond{Request: request, Answer: model.Cancelled})
+				k.do(adapter.Respond{Request: request})
 			}
 		}
 	}

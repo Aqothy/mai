@@ -32,6 +32,8 @@ func scripted(replies map[string][]reply) func(apiRequest) reply {
 	}
 }
 
+var allowed = adapter.Answer{Choice: yes}
+
 func TestChat(t *testing.T) {
 	k := newTalk(t, scripted(map[string][]reply{
 		"use it": {{blocks: []block{{Type: "thinking", Thinking: "hm|, 😀."}, says("I will"), bash("echo made > up")}}, {blocks: []block{says("it is|\n\"done\" 😀")}}},
@@ -49,7 +51,7 @@ func TestChat(t *testing.T) {
 	if asked.Turn != accepted.Turn || asked.Kind != model.ReqPermission {
 		t.Errorf("it asks %+v", asked)
 	}
-	k.do(adapter.Respond{Request: asked.Request, Answer: "allow"})
+	k.do(adapter.Respond{Request: asked.Request, Answer: allowed})
 	ended, rest := heard[adapter.TurnEnded](k)
 	if ended != (adapter.TurnEnded{Turn: accepted.Turn}) {
 		t.Errorf("it ends with %+v", ended)
@@ -141,7 +143,7 @@ func TestSteer(t *testing.T) {
 	k.sends(1, "", "first")
 	asked, _ := heard[adapter.RequestOpened](k)
 	k.sends(2, asked.Turn, "while it asks")
-	k.do(adapter.Respond{Request: asked.Request, Answer: "allow"})
+	k.do(adapter.Respond{Request: asked.Request, Answer: allowed})
 	heard[adapter.Done](k)
 	k.sends(3, asked.Turn, "while it runs")
 	steer, _ := heard[adapter.InputAccepted](k)
@@ -178,7 +180,7 @@ func TestStop(t *testing.T) {
 		}},
 		"tool": {reply{blocks: []block{bash("touch made-up; sleep 20")}}, func(k *talk) string {
 			asked, _ := heard[adapter.RequestOpened](k)
-			k.do(adapter.Respond{Request: asked.Request, Answer: "allow"})
+			k.do(adapter.Respond{Request: asked.Request, Answer: allowed})
 			heard[adapter.Done](k)
 			return ""
 		}},
@@ -304,6 +306,63 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// What a person answers reaches the model, and Claude Code does it.
+func TestAnswers(t *testing.T) {
+	t.Parallel()
+	asks := func(k *talk, want string, x adapter.Answer) {
+		k.t.Helper()
+		asked, _ := heard[adapter.RequestOpened](k)
+		var labels []string
+		for _, c := range asked.Ask.Choices {
+			labels = append(labels, c.Label)
+		}
+		if got := strings.Join(labels, " | "); got != want {
+			k.t.Errorf("it offers %s", got)
+		}
+		k.do(adapter.Respond{Request: asked.Request, Answer: x})
+	}
+	// ends is what the model is told of each tool, once the turn is over.
+	ends := func(k *talk) (results []string) {
+		k.t.Helper()
+		if _, before := heard[adapter.TurnEnded](k); slices.ContainsFunc(before, func(ev adapter.Event) bool {
+			_, asks := ev.Says.(adapter.RequestOpened)
+			return asks
+		}) {
+			k.t.Error("it asks once more")
+		}
+		all := k.model.requests()
+		for _, m := range all[len(all)-1].Messages {
+			for _, b := range m.Content {
+				if b.Type == "tool_result" {
+					results = append(results, b.Content.text())
+				}
+			}
+		}
+		return results
+	}
+	begins := func(t *testing.T, blocks ...block) *talk {
+		var replies []reply
+		for _, b := range blocks {
+			replies = append(replies, reply{blocks: []block{b}})
+		}
+		k := newTalk(t, scripted(map[string][]reply{"go": replies}))
+		k.opens("")
+		k.sends(1, "", "go")
+		return k
+	}
+	write := func(name string) block {
+		return uses("Write", map[string]string{"file_path": name, "content": "made up"})
+	}
+
+	t.Run("no, and why", func(t *testing.T) {
+		k := begins(t, write("a.txt"))
+		asks(k, "Yes | No", adapter.Answer{Choice: no, Text: "call it <b>"})
+		if got := ends(k); len(got) != 1 || !strings.HasSuffix(got[0], "the user said:\ncall it <b>") {
+			t.Errorf("the model is told %q", got)
+		}
+	})
+}
+
 // What a subagent does on its own isn't shown as the agent's, but its requests are.
 func TestSubagent(t *testing.T) {
 	t.Parallel()
@@ -338,7 +397,7 @@ func TestSubagent(t *testing.T) {
 		if asked.Turn != "" {
 			t.Errorf("it asks %+v", asked)
 		}
-		k.do(adapter.Respond{Request: asked.Request, Answer: "allow"})
+		k.do(adapter.Respond{Request: asked.Request, Answer: allowed})
 		own, _ := heard[adapter.TurnStarted](k) // Claude Code tells its agent
 		ended, after := heard[adapter.TurnEnded](k)
 		if own.Turn == turn || ended != (adapter.TurnEnded{Turn: own.Turn}) {
@@ -349,6 +408,18 @@ func TestSubagent(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(k.folder, "made-up")); err != nil {
 			t.Error("the subagent's tool didn't run")
+		}
+	})
+	t.Run("declined", func(t *testing.T) { // only that call: it goes on, and so does the turn
+		k, turn := open(t, false)
+		asked, _ := heard[adapter.RequestOpened](k)
+		k.do(adapter.Respond{Request: asked.Request, Answer: adapter.Answer{Choice: no}})
+		if ended, _ := heard[adapter.TurnEnded](k); ended != (adapter.TurnEnded{Turn: turn}) {
+			t.Errorf("then it ends %+v", ended)
+		}
+		all, _ := json.Marshal(k.model.requests())
+		if !strings.Contains(string(all), "say in your report that the user declined this") || !strings.Contains(string(all), "its result") {
+			t.Error("the subagent doesn't go on")
 		}
 	})
 	t.Run("stopped", func(t *testing.T) {
@@ -490,7 +561,7 @@ func TestVariables(t *testing.T) {
 	k.opens("")
 	k.sends(1, "", "first")
 	asked, _ := heard[adapter.RequestOpened](k)
-	k.do(adapter.Respond{Request: asked.Request, Answer: "allow"})
+	k.do(adapter.Respond{Request: asked.Request, Answer: allowed})
 	heard[adapter.TurnEnded](k)
 	env, err := os.ReadFile(filepath.Join(k.folder, "made-up"))
 	if err != nil {

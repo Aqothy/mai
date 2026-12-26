@@ -211,7 +211,7 @@ var breaks = map[string]struct {
 		return x
 	}), "but maiD sent"},
 	"an answer is another": {sends(func(x adapter.Respond) adapter.Do {
-		x.Answer += "!"
+		x.Answer.Text += "!"
 		return x
 	}), "maiD shows request"},
 	"a Stop never arrives":        {keeps[adapter.Interrupt](), "still runs in a stopped thread"},
@@ -219,6 +219,10 @@ var breaks = map[string]struct {
 	"an answer never arrives":     {keeps[adapter.Respond](), "maiD shows request"},
 	"a question is of another kind": {tells(func(x adapter.RequestOpened) adapter.Says {
 		x.Kind = 1 - x.Kind
+		return x
+	}), "maiD shows request"},
+	"a question asks something else": {tells(func(x adapter.RequestOpened) adapter.Says {
+		x.Ask.Choices[0].Label += "!"
 		return x
 	}), "maiD shows request"},
 	"a fork has all": {sends(func(x adapter.Open) adapter.Do {

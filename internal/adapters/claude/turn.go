@@ -49,7 +49,9 @@ func (c *chat) hears(line []byte) {
 			answered(r)
 		}
 	case "control_request":
-		c.asks(f.ID, read[asks](line))
+		c.asks(f.ID, read[struct {
+			Request asked `json:"request"`
+		}](line).Request)
 	default:
 		if f.Type == "result" {
 			if r := read[result](line); r.StartupFailure != "" {
@@ -70,28 +72,6 @@ func (c *chat) hears(line []byte) {
 func read[T any](line []byte) (x T) {
 	_ = json.Unmarshal(line, &x) // a field of another type than its own is left out
 	return x
-}
-
-// asks is for a request of Claude Code. It waits for an answer to each, for good.
-func (c *chat) asks(id string, q asks) {
-	switch {
-	case q.Request.Subtype == "elicitation":
-		c.send(answers(id, elicitResult{"decline"})) // as the SDKs do for a client that has no forms
-		return
-	case q.Request.Subtype != "can_use_tool" || !c.open:
-		c.send(controlResponse{"control_response", failure{"error", id, "Unsupported control request subtype: " + q.Request.Subtype}})
-		return
-	}
-	kind := model.ReqPermission
-	if q.Request.ToolName == "AskUserQuestion" {
-		kind = model.ReqQuestion
-	}
-	turn := c.turn
-	if q.Request.Agent != "" {
-		turn = "" // it goes on in the background, whatever becomes of the turn
-	}
-	c.requests[id] = request{turn, q.Request.ToolUse, q.Request.Input}
-	c.says(0, adapter.RequestOpened{Request: id, Turn: turn, Kind: kind})
 }
 
 func (c *chat) shows(f frame, line []byte) {

@@ -87,6 +87,20 @@ func (n *Node) stepOK(c *Config, old *kstate, in model.Input, cut []model.Thread
 			}
 		}
 	}
+	// What a request asks can be read while it is open, and isn't kept after that.
+	for r, rq := range s.Requests {
+		want := ""
+		switch {
+		case !rq.Exists || rq.State == model.ReqClosed:
+		case r < len(old.Requests) && old.Requests[r].Exists:
+			want = old.Requests[r].Ask
+		default:
+			want = in.Text
+		}
+		if rq.Ask != want {
+			return fmt.Errorf("request %d asks %q, want %q", r, rq.Ask, want)
+		}
+	}
 	return nil
 }
 

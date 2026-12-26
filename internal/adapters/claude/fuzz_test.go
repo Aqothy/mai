@@ -47,6 +47,22 @@ func (a *alone) answers() {
 	}
 }
 
+// presses has a person press a button of the request that came last, if it is still open.
+func (a *alone) presses(button int, comment string) {
+	q, open := a.requests[a.named["ask"]]
+	if !open {
+		a.do(adapter.Respond{Request: a.named["ask"], Answer: allowed})
+		return
+	}
+	ask := q.ask()
+	c := ask.Choices[button%len(ask.Choices)]
+	x := adapter.Answer{Choice: c.ID}
+	if c.Comment {
+		x.Text = comment
+	}
+	a.do(adapter.Respond{Request: a.named["ask"], Answer: x})
+}
+
 // writes has Claude Code write a line, in which <kind> is the last name of that kind, and <new kind> a new one.
 func (a *alone) writes(line string) {
 	for {
@@ -117,7 +133,6 @@ var moves = func() (all []func(*alone)) {
 		`"user","message":{"content":[{"type":"tool_result","tool_use_id":"<called>","content":"done"}]}`,
 		`"user","message":{"content":"[Request interrupted by user]"}`,
 		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"<tool>","input":{"command":"x"}}`,
-		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[]}}`,
 		`"control_request","request_id":"<new ask>","request":{"subtype":"can_use_tool","tool_name":"Write","agent_id":"s"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"elicitation"}`,
 		`"control_request","request_id":"<new other>","request":{"subtype":"made_up"}`,
@@ -177,8 +192,11 @@ var moves = func() (all []func(*alone)) {
 				a.do(adapter.Interrupt{Turn: a.last})
 			}
 		},
-		func(a *alone) { a.do(adapter.Respond{Request: a.named["ask"], Answer: "allow"}) },
-		func(a *alone) { a.do(adapter.Respond{Request: a.named["ask"], Answer: model.Cancelled}) },
+		func(a *alone) { a.do(adapter.Respond{Request: a.named["ask"]}) },
+		func(a *alone) { a.presses(0, "") },
+		func(a *alone) { a.presses(1, "") },
+		func(a *alone) { a.presses(2, "") },
+		func(a *alone) { a.presses(2, "a comment") },
 	)
 }()
 
@@ -198,6 +216,7 @@ func FuzzLines(f *testing.F) {
 		`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":7}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"\ud83d\\ud83d\"é"}}}`,
+		`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Read","input":[],"decision_reason":"\u001b["}}`,
 	} {
 		f.Add([]byte("0\n" + line))
 	}

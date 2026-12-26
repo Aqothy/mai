@@ -139,8 +139,11 @@ type Release struct{ Why model.Why }
 // StopTask ends one background task, whose ItemUpsert comes before or after the outcome.
 type StopTask struct{ Item string }
 
-// Respond answers an open request. The answer model.Cancelled is maiD's own: a Stop.
-type Respond struct{ Request, Answer string }
+// Respond answers an open request, with an Answer that its Ask Takes. The zero Answer is maiD's own: a Stop.
+type Respond struct {
+	Request string
+	Answer  Answer
+}
 
 // Configure's outcome says what the session has for these settings now, changed or not.
 type Configure struct{ Settings []model.Setting }
@@ -217,6 +220,7 @@ type ItemAppend struct{ Item, Text string }
 type RequestOpened struct {
 	Request, Turn string
 	Kind          model.ReqKind
+	Ask           Ask
 }
 
 // RequestClosed: the agent withdrew the request, or its turn is about to end.

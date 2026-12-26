@@ -327,7 +327,7 @@ func (s *State) event(in model.Input) {
 		s.outcome(e, in)
 	case model.EvRequest:
 		grow(&s.Requests, int(in.Request))
-		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind}
+		*s.request(in.Request) = model.Request{Exists: true, Thread: pt.Thread, Part: in.Part, Turn: in.Turn, Kind: in.ReqKind, Ask: in.Text}
 		s.Asking = append(s.Asking, in.Request)
 	case model.EvTitle:
 		if in.Text != pt.SessionTitle && !pt.PendingTitle {
@@ -446,7 +446,8 @@ func (s *State) endSession(p model.ParticipantID) {
 }
 
 func (s *State) closeRequest(r model.RequestID) {
-	s.request(r).State = model.ReqClosed
+	rq := s.request(r)
+	rq.State, rq.Ask = model.ReqClosed, "" // which can be long: a whole file to write
 	s.Asking = slices.DeleteFunc(slices.Clone(s.Asking), func(x model.RequestID) bool { return x == r })
 }
 

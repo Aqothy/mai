@@ -377,7 +377,7 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 	ms.spend(Requests, labelf("p%d's agent asks its person", p), func(m *Node) error {
 		m.NextReq++
 		push(&m.Parts[p].Reqs, reqW{m.NextReq, w.Turn})
-		m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn})
+		m.emit(p, model.Input{Ev: model.EvRequest, Request: m.NextReq, ReqKind: 1, Turn: w.Turn, Text: askText(m.NextReq)})
 		return nil
 	})
 	for _, r := range w.Reqs {

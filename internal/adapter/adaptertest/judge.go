@@ -71,6 +71,7 @@ type judge struct {
 	read     map[model.TurnID][]model.DeliveryID
 	failed   map[model.TurnID]bool        // of those that ended
 	requests map[string][]model.RequestID // by session
+	asks     map[model.RequestID]string
 
 	sent    map[model.DeliveryID][]adapter.Prompt // each time
 	opens   map[model.EffectID]adapter.Open
@@ -93,7 +94,7 @@ func newJudge(r *Recording) *judge {
 		Recording: r, run: check.Follow(&r.Segments[0].Snapshot, r.Caps), host: effects.NewMemory(),
 		commands: map[Process][]adapter.Command{}, events: map[Process][]adapter.Event{}, replies: map[[2]int][]model.Reply{},
 		items: map[model.ItemID]*shown{}, read: map[model.TurnID][]model.DeliveryID{}, failed: map[model.TurnID]bool{},
-		requests: map[string][]model.RequestID{}, sent: map[model.DeliveryID][]adapter.Prompt{},
+		requests: map[string][]model.RequestID{}, asks: map[model.RequestID]string{}, sent: map[model.DeliveryID][]adapter.Prompt{},
 		opens: map[model.EffectID]adapter.Open{}, holds: map[string]model.ParticipantID{}, stops: map[model.EffectID]model.ItemID{},
 		forks: map[string]adapter.Open{}, refused: map[Refused]int{}, broke: map[Process]bool{}, lossy: map[string]bool{},
 	}
@@ -183,7 +184,7 @@ func (j *judge) step(in model.Input, fault bool) error {
 			}
 		case model.EvRequest:
 			session := j.host.Session(in.Part)
-			j.requests[session] = append(j.requests[session], in.Request)
+			j.requests[session], j.asks[in.Request] = append(j.requests[session], in.Request), in.Text
 		}
 	}
 	for p, pt := range s.Parts {
@@ -373,9 +374,9 @@ func (j *judge) asked(has []Request, ids []model.RequestID, lossy, live bool) er
 	}
 	for i, id := range ids {
 		ours, theirs := j.run.State().Requests[id], has[i]
-		if ours.Kind != theirs.Kind || theirs.Answer != "" && ours.Answer != theirs.Answer ||
+		if ours.Kind != theirs.Kind || j.asks[id] != theirs.Ask || theirs.Answer != "" && ours.Answer != theirs.Answer ||
 			live && theirs.Open != (ours.State != model.ReqClosed) {
-			return fmt.Errorf("maiD shows request %d as %+v, but its agent has %+v", id, ours, theirs)
+			return fmt.Errorf("maiD shows request %d as %+v, asking %s, but its agent has %+v", id, ours, j.asks[id], theirs)
 		}
 	}
 	return nil
@@ -392,9 +393,13 @@ func (j *judge) told(has []Request, ids []model.RequestID, lossy bool) error {
 	answers, lost := map[string]int{}, map[string]int{}
 	for _, id := range ids {
 		q := s.Requests[id]
-		answers[q.Answer]++
+		if q.Answer == "" || q.Answer == model.Cancelled {
+			continue
+		}
+		answer := kept(effects.AskOf(j.asks[id]), effects.AnswerOf(q.Answer))
+		answers[answer]++
 		if _, ended := j.failed[q.Turn]; lossy || stopped[q.Turn] || !ended {
-			lost[q.Answer]++
+			lost[answer]++
 		}
 	}
 	for _, q := range has {
@@ -403,11 +408,35 @@ func (j *judge) told(has []Request, ids []model.RequestID, lossy bool) error {
 		}
 	}
 	for answer, left := range answers {
-		if answer != "" && answer != model.Cancelled && left > lost[answer] {
+		if left > lost[answer] {
 			return fmt.Errorf("its agent was never told %q", answer)
 		}
 	}
 	return nil
+}
+
+// kept is what a real program keeps of an answer to a: what its person wrote and picked, or else the first word of the
+// button's label, and whether it lasts. Questions that are all left out are the same with any button.
+func kept(a adapter.Ask, x adapter.Answer) string {
+	said := []string{x.Text}
+	for i, g := range x.Answers {
+		for _, p := range g.Picks {
+			said = append(said, a.Questions[i].Options[p].Label)
+		}
+		said = append(said, g.Text)
+	}
+	if said = slices.DeleteFunc(said, func(s string) bool { return s == "" }); len(said) > 0 {
+		return strings.Join(said, "|")
+	}
+	if len(a.Questions) > 0 {
+		return "nothing"
+	}
+	c := a.Choices[slices.IndexFunc(a.Choices, func(c adapter.Choice) bool { return c.ID == x.Choice })]
+	first, _, _ := strings.Cut(c.Label, ",")
+	if c.Lasts {
+		first += ", for good"
+	}
+	return first
 }
 
 // agrees checks that what maiD shows as a session's turns is what its agent has.

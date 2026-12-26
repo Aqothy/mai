@@ -142,6 +142,9 @@ func valid(s *k.State, in model.Input) bool {
 	return true
 }
 
+// stopsBy reports whether a person's answer is a Stop too: it says so, and a turn waits for it.
+func stopsBy(s *k.State, in model.Input) bool { return in.Stop && s.Requests[in.Request].Turn != 0 }
+
 // importing reports whether t still waits for the session it adopts to open.
 func importing(s *k.State, t model.ThreadID) bool {
 	return s.Threads[t].Origin.Kind == model.OriginImport && pendingOrigin(s.Threads[t])
@@ -197,7 +200,8 @@ func (n *Node) did(old, s *k.State, in model.Input, b model.Batch) bool {
 			return e.Kind == model.ERelease && e.Part == in.Part && e.Why == model.WhyPerson
 		})
 	case model.CAnswer:
-		return s.Requests[in.Request].Answer == in.Text &&
+		answer := pick(stopsBy(old, in), model.Cancelled, in.Text)
+		return s.Requests[in.Request].Answer == answer &&
 			sent(func(e model.Effect) bool { return e.Kind == model.ERespond && e.Request == in.Request })
 	case model.CItemStop:
 		return sent(func(e model.Effect) bool { return e.Kind == model.EStopTask && e.Item == in.Item })

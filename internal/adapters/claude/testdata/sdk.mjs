@@ -32,7 +32,12 @@ const q = query({
     includePartialMessages: true,
     perTaskStopAffordance: true,
     canUseTool: (_, input) =>
-      new Promise(answer => happens("ask", x => answer(x.behavior === "allow" ? { ...x, updatedInput: input } : x))),
+      new Promise(answer =>
+        happens("ask", x => {
+          if (x.behavior === "allow") x = { ...x, updatedInput: x.updatedInput ?? input }
+          answer(x)
+        }),
+      ),
     // It has no options for these.
     extraArgs: { "replay-user-messages": null, "thinking-display": "summarized" },
   },
@@ -51,6 +56,12 @@ for (const s of steps) {
   if (s.message) await send(s.message)
   else if (s.wait) await next(s.wait)
   else if (s.answer) (await next("ask"))(s.answer)
+  else if (s.late) {
+    const answer = await next("ask")
+    await q.interrupt({ cancelQueued: true })
+    await next("result")
+    answer(s.late)
+  }
   else if (s.interrupt) {
     const answer = s.interrupt.answer && (await next("ask"))
     const stopped = q.interrupt({ cancelQueued: true })

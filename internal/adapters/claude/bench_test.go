@@ -187,14 +187,22 @@ func answered(transcript []byte) (all []adaptertest.Request) {
 			if b.Type != "tool_result" || !asks[b.ToolUse] {
 				continue
 			}
-			switch text := b.Content.text(); {
-			case !b.IsError || strings.Contains(text, "Exit code"):
-				all = append(all, adaptertest.Request{Answer: "allow"})
-			case text == "allow":
-				all = append(all, adaptertest.Request{Answer: "a denial that says allow"})
-			case !strings.Contains(text, " "): // else it is Claude Code's, as the turn was stopped
-				all = append(all, adaptertest.Request{Answer: text})
+			text := b.Content.text()
+			comment, commented := strings.CutPrefix(text, toldTurn)
+			if !commented {
+				comment, commented = strings.CutPrefix(text, toldSubagent)
 			}
+			switch {
+			case commented:
+				text = comment
+			case text == refusedToAgent:
+				text = "No"
+			case b.IsError && !strings.Contains(text, "Exit code"):
+				continue // Claude Code's own, as the turn was stopped
+			default:
+				text = "Yes"
+			}
+			all = append(all, adaptertest.Request{Answer: text})
 		}
 	}
 	return all
