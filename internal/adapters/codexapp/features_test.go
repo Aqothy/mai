@@ -28,7 +28,8 @@ func TestFeatures(t *testing.T) {
 			V2                                                                   struct{ ThreadItem variants }
 		}
 	}
-	if err := json.Unmarshal([]byte(adaptertest.Published(t, "codex.json")), &schema); err != nil {
+	_, content := adaptertest.Published(t, "codex.json")
+	if err := json.Unmarshal([]byte(content), &schema); err != nil {
 		t.Fatal(err)
 	}
 	var published []string

@@ -21,7 +21,8 @@ func TestFeatures(t *testing.T) {
 			}
 		} `json:"$defs"`
 	}
-	if err := json.Unmarshal([]byte(adaptertest.Published(t, "acp.json")), &schema); err != nil {
+	_, content := adaptertest.Published(t, "acp.json")
+	if err := json.Unmarshal([]byte(content), &schema); err != nil {
 		t.Fatal(err)
 	}
 	var published []string

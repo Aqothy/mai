@@ -11,16 +11,17 @@ import (
 	"testing"
 )
 
-// Published is what tools/published.sh fetched for an adapter's test: a provider's own description of its protocol.
-func Published(t *testing.T, name string) string {
+// Published is what tools/published.sh fetched for an adapter's test: a provider's own description of its protocol,
+// and which version of it that is.
+func Published(t *testing.T, name string) (version, content string) {
 	data, err := os.ReadFile("../../../build/published/" + name)
 	if errors.Is(err, fs.ErrNotExist) {
 		t.Skip("run `make published`, with the agent installed")
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	_, content, _ := strings.Cut(string(data), "\n") // the first line is its version
-	return content
+	version, content, _ = strings.Cut(string(data), "\n")
+	return version, content
 }
 
 // Features compares an adapter's list of its provider's messages with those the provider publishes, so an update

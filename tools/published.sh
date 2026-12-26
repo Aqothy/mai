@@ -43,18 +43,21 @@ fi
 # Claude Code can't print its protocol. The Agent SDK's types can, and each 2.1.x has its 0.3.x.
 if ! command -v claude >/dev/null; then
 	missing claude.d.ts "Claude Code"
+	rm -f "$out/claude-sdk.mjs"
 else
 	version=$(claude --version)
 	version=${version%% *}
-	if ! has claude.d.ts "$version"; then
+	if ! has claude.d.ts "$version" || ! has claude-sdk.mjs "// $version"; then
 		sdk=0.3.${version##*.}
 		curl -fsSL --max-time 60 -o "$work/sdk.tgz" \
 			"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-$sdk.tgz" ||
 			fail "can't get the types of Claude Code $version (Agent SDK $sdk)"
-		tar -xzf "$work/sdk.tgz" -C "$work" package/sdk.d.ts package/package.json
+		tar -xzf "$work/sdk.tgz" -C "$work" package/sdk.d.ts package/sdk.mjs package/package.json
 		grep -qF "\"claudeCodeVersion\": \"$version\"" "$work/package/package.json" ||
 			fail "Agent SDK $sdk isn't made for Claude Code $version"
 		keep claude.d.ts "$work/package/sdk.d.ts" "$version"
+		sed '1{/^#!/d;}' "$work/package/sdk.mjs" >"$work/sdk.mjs" # that can only be the first line
+		keep claude-sdk.mjs "$work/sdk.mjs" "// $version"
 	fi
 fi
 

@@ -20,6 +20,7 @@ case $3 in
 */claude-agent-sdk-0.3.*.tgz)
 	n=${3##*.3.} n=${n%.tgz} dir=$(mktemp -d) && mkdir "$dir/package"
 	echo "types of $n" >"$dir/package/sdk.d.ts"
+	printf '#!/usr/bin/env node\ncode of %s\n' "$n" >"$dir/package/sdk.mjs"
 	echo "\"claudeCodeVersion\": \"${SDK_FOR:-2.1.$n}\"" >"$dir/package/package.json"
 	tar -czf "$2" -C "$dir" package && rm -r "$dir" ;;
 *) echo "schema at $3" >"$2" ;;
@@ -60,6 +61,7 @@ func TestPublished(t *testing.T) {
 	run(false, "")
 	has("codex.json", "codex 7\nschema of codex 7\n")
 	has("claude.d.ts", "2.1.8\ntypes of 8\n")
+	has("claude-sdk.mjs", "// 2.1.8\ncode of 8\n")
 	has("acp.json", "1.5.0\nschema at https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.5.0/schema.unstable.json\n")
 	run(false, "", "OFFLINE=1") // nothing to fetch
 
@@ -67,8 +69,10 @@ func TestPublished(t *testing.T) {
 	run(true, "can't get the types of Claude Code 2.1.9", "CLAUDE=2.1.9", "OFFLINE=1")
 	run(true, "isn't made for Claude Code 2.1.9", "CLAUDE=2.1.9", "SDK_FOR=2.1.4")
 	has("claude.d.ts", "2.1.8\ntypes of 8\n")
+	has("claude-sdk.mjs", "// 2.1.8\ncode of 8\n")
 	run(false, "", "CLAUDE=2.1.9")
 	has("claude.d.ts", "2.1.9\ntypes of 9\n")
+	has("claude-sdk.mjs", "// 2.1.9\ncode of 9\n")
 
 	run(false, "", "CODEX=codex 10", "CLAUDE=2.1.9")
 	has("codex.json", "codex 10\nschema of codex 10\n")

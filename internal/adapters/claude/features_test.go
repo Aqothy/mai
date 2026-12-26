@@ -1,4 +1,4 @@
-package claudecode_test
+package claude_test
 
 import (
 	_ "embed"
@@ -16,7 +16,8 @@ var features string
 // TestFeatures compares the list with the types of the Agent SDK made for the installed Claude Code: all that it
 // declares Claude Code to write, and the requests that either side sends.
 func TestFeatures(t *testing.T) {
-	published, err := messages(adaptertest.Published(t, "claude.d.ts"), "StdoutMessage")
+	_, types := adaptertest.Published(t, "claude.d.ts")
+	published, err := messages(types, "StdoutMessage")
 	if err != nil {
 		t.Fatal(err)
 	}
