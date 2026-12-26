@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,6 +36,15 @@ type Agent struct {
 	Panics   bool // its adapter does so on purpose. Else that fails the chat, though the daemon would live on
 	// Patience is how long a chat may take by a real clock; 0 is 30 seconds.
 	Patience time.Duration
+	// Real is for an agent that is a real program: the chat isn't in a bubble, and its Sessions are what the agent keeps
+	// of itself (Recording.Real).
+	Real *Real
+}
+
+// Real is how to chat with a real program.
+type Real struct {
+	Folders []string // its projects are there
+	Dies    bool     // some of its processes are killed
 }
 
 type Supervisor interface {
@@ -52,7 +63,7 @@ func Chat(seed uint64, a Agent) *Recording {
 	r := rand.New(rand.NewPCG(seed, 1))
 	may := func() bool { return r.IntN(2) == 0 }
 	const people = 3
-	s := kernel.New(2, 0, people, may())
+	s := kernel.New(2, 0, people, a.Real == nil && may())
 	s.IdleAfter, s.WarmMax = 200, r.IntN(3)
 
 	listens := &listener{Driver: a.Driver, panics: a.Panics}
@@ -60,6 +71,7 @@ func Chat(seed uint64, a Agent) *Recording {
 	watched <- func() { watch = time.AfterFunc(cmp.Or(a.Patience, 30*time.Second), listens.stuck) }
 	defer func() { watched <- func() { watch.Stop() } }()
 	defer time.AfterFunc(100*time.Hour, listens.stuck).Stop() // at once in a bubble in which nothing moves
+	listens.moved()
 	agents := a.Run(listens)
 	l := effects.New(&s, agents)
 	recorder := journal.Record(&s)
@@ -70,7 +82,22 @@ func Chat(seed uint64, a Agent) *Recording {
 		}
 		return s.Asserts(b)
 	}
-	l.Record = recorder.Stepped
+	var untaken atomic.Int64 // commands of people
+	l.Record = func(in model.Input, s *kernel.State, err error) {
+		recorder.Stepped(in, s, err)
+		listens.moved()
+		if in.Kind == model.ICommand {
+			untaken.Add(-1)
+		}
+	}
+	var moving atomic.Bool // something goes on that ends by itself
+	l.Publish = func(s *kernel.State, b model.Batch) {
+		moving.Store(b.Wake != 0 || // an idle session is yet to be released
+			slices.ContainsFunc(s.Procs, func(p model.Proc) bool { return p.State != model.PDown && p.State != model.PUp }) ||
+			slices.ContainsFunc(s.Inflight, func(e model.Effect) bool {
+				return e.Kind != model.EPrompt || s.Parts[e.Part].Running == 0 // else it can wait for what that turn asks
+			}))
+	}
 	var task, request atomic.Int64 // the last ones shown, until someone looks
 	l.Commit = func(s *kernel.State, b model.Batch) {
 		for _, c := range b.Changes {
@@ -86,10 +113,14 @@ func Chat(seed uint64, a Agent) *Recording {
 		}
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	rec := &Recording{Caps: a.Caps, Panics: a.Panics}
+	rec := &Recording{Caps: a.Caps, Panics: a.Panics, Real: a.Real != nil}
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
+		defer func() { // nobody would say so any more
+			untaken.Store(math.MinInt64)
+			moving.Store(false)
+		}()
 		defer func() {
 			if x := recover(); x != nil {
 				rec.Crash = fmt.Sprintf("%v\n%s", x, debug.Stack())
@@ -108,6 +139,7 @@ func Chat(seed uint64, a Agent) *Recording {
 			messages++
 			in.Delivery = messages
 		}
+		untaken.Add(1)
 		in.Client, in.Seq = i, len(answers[i])+1
 		answers[i] = append(answers[i], l.Command(in, message(in)))
 	}
@@ -116,10 +148,18 @@ func Chat(seed uint64, a Agent) *Recording {
 		go func() {
 			for n := range r.IntN(40) {
 				in := anything(r, fmt.Sprintf("p%d-%d", i, n))
+				if a.Real != nil {
+					in.Path, in.Scope = a.Real.Folders[r.IntN(len(a.Real.Folders))], model.ScopeSession
+					if a.Real.Dies && r.IntN(10) == 0 {
+						if p, ok := listens.last(); ok {
+							agents.Kill(p.Slot, p.Gen)
+						}
+					}
+				}
 				if x := task.Swap(0); x != 0 && r.IntN(2) == 0 {
 					in = model.Input{Cmd: model.CItemStop, Item: model.ItemID(x)}
 				} else if x := request.Swap(0); x != 0 && r.IntN(2) == 0 {
-					in = model.Input{Cmd: model.CAnswer, Request: model.RequestID(x), Text: in.Text}
+					in = model.Input{Cmd: model.CAnswer, Request: model.RequestID(x), Text: []string{"allow", in.Text}[r.IntN(2)]}
 				}
 				ask(i, in)
 				if r.IntN(3) == 0 {
@@ -131,6 +171,14 @@ func Chat(seed uint64, a Agent) *Recording {
 	rest := func() {
 		time.Sleep(time.Hour)
 		synctest.Wait()
+	}
+	if a.Real != nil {
+		// A turn that is silent for longer than this, and not over, is stopped too early, which is no harm.
+		rest = func() {
+			for untaken.Load() > 0 || moving.Load() || listens.still() < 2*time.Duration(s.IdleAfter)*time.Millisecond {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 	}
 	rest()
 	calm = true // a Stop that fails stops nothing
@@ -229,7 +277,31 @@ type listener struct {
 	panics  bool
 	mu      sync.Mutex
 	crossed []Crossing
-	running int // calls into the adapter, and goroutines of it
+	running int       // calls into the adapter, and goroutines of it
+	movedAt time.Time // when something crossed, or the kernel took a step
+}
+
+func (l *listener) moved() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.movedAt = time.Now()
+}
+
+// still is for how long nothing has moved.
+func (l *listener) still() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Since(l.movedAt)
+}
+
+// last is the process that something crossed to or from last.
+func (l *listener) last() (p Process, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.crossed) == 0 {
+		return p, false
+	}
+	return l.crossed[len(l.crossed)-1].Process, true
 }
 
 // stuck ends the program: what hangs can't be ended, nor the rest be judged meanwhile.
@@ -278,7 +350,7 @@ type listened struct {
 func (x *listened) crosses(c Crossing) int {
 	x.l.mu.Lock()
 	defer x.l.mu.Unlock()
-	c.Process = x.process
+	c.Process, x.l.movedAt = x.process, time.Now()
 	x.l.crossed = append(x.l.crossed, c)
 	return len(x.l.crossed) - 1
 }
@@ -314,6 +386,7 @@ func (x *listened) runs(do func()) {
 func (x *listened) Emit(ev adapter.Event) {
 	x.l.mu.Lock()
 	x.emitting++
+	x.l.movedAt = time.Now()
 	at, before := len(x.l.crossed), x.read
 	x.l.crossed = append(x.l.crossed, Crossing{Process: x.process, Event: &ev, Amid: x.emitting > 1})
 	x.l.mu.Unlock()
@@ -345,4 +418,30 @@ func Test(t *testing.T, seed uint64, a Agent) *Recording {
 		t.Error(r.keep(err))
 	}
 	return r
+}
+
+// Outcomes counts how often each command had each outcome in the chats of t that it is given, and fails t if one of
+// these never came: chats in which little happens prove nothing. A short test may have too few.
+func Outcomes(t *testing.T, want ...string) func(*Recording) {
+	var mu sync.Mutex
+	outcomes := map[string]int{}
+	t.Cleanup(func() {
+		for _, x := range want {
+			if outcomes[x] == 0 && !t.Failed() && !testing.Short() {
+				t.Errorf("no %s in any chat, only %v", x, outcomes)
+			}
+		}
+	})
+	return func(r *Recording) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked := map[model.EffectID]adapter.Do{}
+		for _, c := range r.Crossed {
+			if c.Command != nil {
+				asked[c.Command.ID] = c.Command.Do
+			} else if c.Event != nil && c.Event.Command != 0 {
+				outcomes[strings.ReplaceAll(fmt.Sprintf("%T %T", asked[c.Event.Command], c.Event.Says), "adapter.", "")]++
+			}
+		}
+	}
 }

@@ -133,7 +133,7 @@ func (j *judge) step(in model.Input, fault bool) error {
 		}
 	case model.IProcExited:
 		for p, pt := range j.run.State().Parts {
-			if j.broke[Process{in.Slot, in.Gen}] && pt.Slot == in.Slot && pt.Session != model.SNone {
+			if (j.broke[Process{in.Slot, in.Gen}] || j.Real) && pt.Slot == in.Slot && pt.Session != model.SNone {
 				j.lossy[j.host.Session(model.ParticipantID(p))] = true
 			}
 		}
@@ -256,6 +256,7 @@ func (j *judge) said(in model.Input) error {
 
 // rest judges the end, when nothing moves anymore.
 func (j *judge) rest() error {
+	// A program may keep only what it finished, and that not at once.
 	reached, refused, told := map[model.DeliveryID]int{}, map[Refused]int{}, map[Refused]int{}
 	for name, s := range j.Sessions {
 		for _, t := range s.Turns {
@@ -267,6 +268,24 @@ func (j *judge) rest() error {
 			refused[m]++
 			if !j.lossy[name] {
 				told[m]++
+			}
+		}
+	}
+	if j.Real {
+		for _, late := range j.events { // it began a turn by itself as the chat ended
+			for _, ev := range late {
+				j.lossy[j.host.Session(ev.Session)] = true
+			}
+		}
+		for t, read := range j.read {
+			if _, ended := j.failed[t]; !ended {
+				j.read[t] = slices.DeleteFunc(read, func(d model.DeliveryID) bool {
+					if d == read[0] || reached[d] > 0 {
+						return false
+					}
+					reached[d]++ // it died soon after it read this steer
+					return true
+				})
 			}
 		}
 	}
@@ -302,7 +321,7 @@ func (j *judge) rest() error {
 		if live[name] = pt.Session == model.SLive; !live[name] && j.lossy[name] {
 			continue
 		}
-		if !slices.Equal(pt.Settings, has.Settings) {
+		if !j.Real && !slices.Equal(pt.Settings, has.Settings) {
 			return fmt.Errorf("session %q has %v, but maiD shows %v", name, has.Settings, pt.Settings)
 		}
 		if title != has.Title {
@@ -321,6 +340,12 @@ func (j *judge) rest() error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(j.requests)) {
+		if j.Real {
+			if err := j.told(j.Sessions[name].Requests, j.requests[name], j.lossy[name]); err != nil {
+				return fmt.Errorf("session %q: %w", name, err)
+			}
+			continue
+		}
 		if err := j.asked(j.Sessions[name].Requests, j.requests[name], j.lossy[name], live[name]); err != nil {
 			return fmt.Errorf("session %q: %w", name, err)
 		}
@@ -356,21 +381,56 @@ func (j *judge) asked(has []Request, ids []model.RequestID, lossy, live bool) er
 	return nil
 }
 
+// told checks that a real program was told what people answered, and nothing else. It keeps only what was answered, in no
+// order, and not the answers for work that it was stopped amid.
+func (j *judge) told(has []Request, ids []model.RequestID, lossy bool) error {
+	s := j.run.State()
+	stopped := map[model.TurnID]bool{0: true} // which a subagent's has
+	for _, t := range s.Turns {
+		stopped[t.ID] = t.Interrupted
+	}
+	answers, lost := map[string]int{}, map[string]int{}
+	for _, id := range ids {
+		q := s.Requests[id]
+		answers[q.Answer]++
+		if _, ended := j.failed[q.Turn]; lossy || stopped[q.Turn] || !ended {
+			lost[q.Answer]++
+		}
+	}
+	for _, q := range has {
+		if answers[q.Answer]--; answers[q.Answer] < 0 {
+			return fmt.Errorf("its agent was told %q, which nobody answered", q.Answer)
+		}
+	}
+	for answer, left := range answers {
+		if answer != "" && answer != model.Cancelled && left > lost[answer] {
+			return fmt.Errorf("its agent was never told %q", answer)
+		}
+	}
+	return nil
+}
+
 // agrees checks that what maiD shows as a session's turns is what its agent has.
 func (j *judge) agrees(has Session, ids []model.TurnID, lossy bool) error {
 	items := map[string]Item{}
-	began := map[string][]string{} // the items of each turn
 	for _, t := range has.Turns {
 		for _, it := range t.Items {
 			items[it.Item] = it
-			began[t.Name] = append(began[t.Name], it.Item)
 		}
 	}
+	// A real program can begin a turn by itself, and be stopped before it says so.
+	said := func(t Turn) bool { return !j.Real || t.Name != "" || len(t.Items) > 0 }
 	left := has.Turns
 	for _, id := range ids {
 		_, name := j.host.Name(effects.Turn, int(id))
 		i := slices.IndexFunc(left, func(t Turn) bool { return t.Name == name })
-		if i < 0 || i > 0 && !lossy {
+		if i < 0 && j.Real {
+			i = j.unnamed(left, id)
+		}
+		if i < 0 && lossy && len(j.itemsOf(id)) == 0 {
+			continue // it died as that began
+		}
+		if i < 0 || !lossy && slices.ContainsFunc(left[:i], said) {
 			return fmt.Errorf("maiD shows turn %q, but next its agent has %+v", name, left[:min(1, len(left))])
 		}
 		t := left[i]
@@ -378,24 +438,33 @@ func (j *judge) agrees(has Session, ids []model.TurnID, lossy bool) error {
 		var read []model.DeliveryID
 		for _, m := range t.Read {
 			read = append(read, m.Delivery)
-			if !slices.ContainsFunc(j.sent[m.Delivery], func(p adapter.Prompt) bool { return fmt.Sprint(p) == fmt.Sprint(m) }) {
+			if !slices.ContainsFunc(j.sent[m.Delivery], func(p adapter.Prompt) bool {
+				if j.Real {
+					p.Join, p.Missed = "", nil
+				}
+				return fmt.Sprint(p) == fmt.Sprint(m)
+			}) {
 				return fmt.Errorf("turn %q took %+v, but maiD sent %+v", name, m, j.sent[m.Delivery])
 			}
 		}
 		if !alike(j.read[id], read, lossy) {
 			return fmt.Errorf("turn %q took messages %v, but maiD shows %v", name, read, j.read[id])
 		}
-		if failed, ended := j.failed[id]; ended && failed != t.Failed {
+		failed, ended := j.failed[id]
+		if ended && failed != t.Failed {
 			return fmt.Errorf("turn %q failed: %v, but maiD heard %v", name, t.Failed, failed)
 		}
 		var ours []string
 		for _, i := range j.itemsOf(id) {
 			it := j.items[i]
 			_, called := j.host.Name(effects.Item, int(i))
+			theirs, kept := items[called]
+			if !kept && j.Real && (!ended || it.Status == model.ItemFailed) {
+				continue // a program may keep only what it finished, and that not at once
+			}
 			ours = append(ours, called)
-			theirs := items[called]
 			text := it.text.String()
-			same := strings.HasPrefix(theirs.Text, text)
+			same := strings.HasPrefix(theirs.Text, text) || j.Real && !ended && theirs.Status == model.ItemRunning
 			if !lossy { // one that still ran ended with its session
 				same = text == theirs.Text && it.Fields == theirs.Fields && (it.Status == theirs.Status || theirs.Status == model.ItemRunning)
 			}
@@ -403,14 +472,33 @@ func (j *judge) agrees(has Session, ids []model.TurnID, lossy bool) error {
 				return fmt.Errorf("maiD shows item %q as %+v, saying %q, but its agent has %+v", called, it.Item, text, theirs)
 			}
 		}
-		if !alike(ours, began[name], lossy) {
-			return fmt.Errorf("maiD shows turn %q with items %v, but its agent has %v", name, ours, began[name])
+		var began []string
+		for _, it := range t.Items {
+			began = append(began, it.Item)
+		}
+		if !alike(ours, began, lossy) {
+			return fmt.Errorf("maiD shows turn %q with items %v, but its agent has %v", name, ours, began)
 		}
 	}
-	if len(left) > 0 && !lossy {
-		return fmt.Errorf("maiD never showed %+v", left[0])
+	if !lossy && slices.ContainsFunc(left, said) {
+		return fmt.Errorf("maiD never showed all of %+v", left)
 	}
 	return nil
+}
+
+// unnamed finds id among turns whose names their agent doesn't keep: by an item, or else as one that has none.
+func (j *judge) unnamed(turns []Turn, id model.TurnID) int {
+	ours := map[string]bool{}
+	for _, i := range j.itemsOf(id) {
+		_, called := j.host.Name(effects.Item, int(i))
+		ours[called] = true
+	}
+	if i := slices.IndexFunc(turns, func(t Turn) bool {
+		return t.Name == "" && slices.ContainsFunc(t.Items, func(it Item) bool { return ours[it.Item] })
+	}); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(turns, func(t Turn) bool { return t.Name == "" && len(t.Items) == 0 })
 }
 
 func (j *judge) itemsOf(t model.TurnID) (ids []model.ItemID) {

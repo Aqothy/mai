@@ -7,8 +7,6 @@ import (
 	"log"
 	"math/rand/v2"
 	"os"
-	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -48,20 +46,10 @@ func through(d adapter.Driver, a *sim.Agent) adaptertest.Agent {
 }
 
 func TestMadeUp(all *testing.T) {
-	// How often each command had each outcome, so that nobody takes chats in which little happens for a proof.
-	var mu sync.Mutex
-	outcomes := map[string]int{}
-	all.Cleanup(func() {
-		for _, x := range []string{
-			"Open SessionOpened", "Open Failed", "Prompt InputAccepted", "Prompt InputRejected", "Interrupt Done",
-			"Release Done", "StopTask Done", "Respond Done", "Respond Failed", "Configure Done", "Configure Failed",
-			"Rename Done", "Rename Failed",
-		} {
-			if outcomes[x] == 0 && !all.Failed() && !testing.Short() {
-				all.Errorf("no %s in any chat, only %v", x, outcomes)
-			}
-		}
-	})
+	outcomes := adaptertest.Outcomes(all,
+		"Open SessionOpened", "Open Failed", "Prompt InputAccepted", "Prompt InputRejected", "Interrupt Done",
+		"Release Done", "StopTask Done", "Respond Done", "Respond Failed", "Configure Done", "Configure Failed",
+		"Rename Done", "Rename Failed")
 	runs := 400
 	if testing.Short() {
 		runs = 100
@@ -75,16 +63,7 @@ func TestMadeUp(all *testing.T) {
 			}
 			var r *adaptertest.Recording
 			synctest.Test(t, func(t *testing.T) { r = adaptertest.Test(t, seed, madeUp(seed)) })
-			mu.Lock()
-			defer mu.Unlock()
-			asked := map[model.EffectID]adapter.Do{}
-			for _, c := range r.Crossed {
-				if c.Command != nil {
-					asked[c.Command.ID] = c.Command.Do
-				} else if c.Event != nil && c.Event.Command != 0 {
-					outcomes[strings.ReplaceAll(fmt.Sprintf("%T %T", asked[c.Event.Command], c.Event.Says), "adapter.", "")]++
-				}
-			}
+			outcomes(r)
 		})
 	}
 }

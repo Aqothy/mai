@@ -24,7 +24,11 @@ type Recording struct {
 	Crash    string            // what the loop panicked with
 	Replies  []model.Reply
 	Crossed  []Crossing
-	Panics   bool               // as Agent has it
+	Panics   bool // as Agent has it
+	// Real says that Sessions are from what the agent keeps of them for itself. That has no settings, has
+	// only the requests that were answered, and doesn't say which turn a message was sent for, or which turns were told
+	// of with it.
+	Real     bool
 	Stuck    bool               // the chat never ended, so there is nothing else here but Crossed
 	Left     int                // how much of the adapter still ran after all was closed
 	Sessions map[string]Session // by the agent's name for each
@@ -66,7 +70,7 @@ type Refused struct {
 }
 
 type Turn struct {
-	Name   string
+	Name   string           // "" if a real program doesn't keep it, as of a turn that it began by itself
 	Read   []adapter.Prompt // the messages it took
 	Items  []Item           // in the order they began
 	Failed bool
