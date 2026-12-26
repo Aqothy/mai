@@ -125,7 +125,7 @@ func Event(h Host, s *kernel.State, slot int, gen model.Gen, ev adapter.Event) (
 		in.Ev, in.Turn, in.Failed = model.EvTurnEnded, turn(x.Turn), x.Failed
 	case adapter.ItemUpsert:
 		in.Ev, in.Item, in.Turn = model.EvItem, item(x.Item), turn(x.Turn)
-		in.ItemKind, in.Status, in.Text = x.Kind, x.Status, x.Fields
+		in.ItemKind, in.Status, in.Text = x.Kind, x.Status, Fields(x)
 	case adapter.ItemAppend:
 		in.Ev, in.Item, in.Text = model.EvAppend, item(x.Item), x.Text
 	case adapter.RequestOpened:

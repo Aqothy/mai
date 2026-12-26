@@ -26,9 +26,6 @@ used: the output of a command such as /usage
 used: compaction
     system/compact_boundary
 
-used: the session was replaced, by /clear for example
-    conversation_reset
-
 used: questions and permissions
     control_request/can_use_tool
     control_request/elicitation
@@ -38,12 +35,12 @@ used: questions and permissions
 used: what Claude Code decided for the person, and why
     system/permission_denied
 
-used: warnings and notices, as a line in the chat
+used: warnings and notices, as a line in the chat, also what hooks say, and that one failed
     system/api_retry
     tool_progress
     system/informational
     system/model_refusal_fallback
-    system/model_refusal_no_fallback
+    system/hook_response
 
 used: the model, its effort and the mode
     control_request/set_model
@@ -98,10 +95,15 @@ skipped: a summary of tool calls, which the chat shows one by one
 skipped: dialogs for clients that say they can draw them; maiD says it draws none
     control_request/request_user_dialog
 
-skipped: hooks run as set up in Claude Code; one that blocks says so in a notice
+skipped: no other model goes on after a refusal; the reply itself says that
+    system/model_refusal_no_fallback
+
+skipped: the session was replaced, by /clear for example; maiD never sends what causes it
+    conversation_reset
+
+skipped: hooks run as set up in Claude Code, and show once they have something to say
     system/hook_started
     system/hook_progress
-    system/hook_response
     control_request/hook_callback
     control_request/get_hooks_listing
 

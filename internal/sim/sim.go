@@ -62,7 +62,8 @@ type session struct {
 	endless     bool   // it ends only by an interrupt, and reads nothing
 	interrupted bool   // it is about to end
 	unread      []adapter.Command
-	items       []item // those that run
+	items       []item               // those that run
+	ended       []adapter.ItemUpsert // in this process, and not taken back
 	asks        []ask
 }
 
@@ -406,8 +407,19 @@ func (p *process) acts() (acts []func()) {
 			if !it.serves {
 				acts = append(acts, func() { p.endItem(s, i) })
 			}
-			whim(func() { p.write(s, it.Item) })
+			if it.Kind != model.ItemNotice {
+				whim(func() { p.write(s, it.Item) })
+			}
 		}
+		for i, it := range s.ended {
+			whim(func() {
+				s.ended = slices.Delete(s.ended, i, i+1)
+				it.Status = model.ItemHidden
+				s.kept(it.Item).ItemUpsert = it
+				p.say(s, 0, it)
+			})
+		}
+		whim(func() { p.begins(s, model.ItemNotice, "") })
 		for i, q := range s.asks {
 			if !q.waits {
 				acts = append(acts, func() { p.say(s, 0, adapter.RequestClosed{Request: s.closes(i).name}) })
@@ -438,11 +450,7 @@ func (p *process) acts() (acts []func()) {
 			continue
 		}
 		whim(func() {
-			it := adapter.ItemUpsert{Item: p.name(s, "item"), Turn: s.turn, Kind: model.ItemKind(p.r.IntN(int(model.ItemExt) + 1)), Fields: p.name(s, "began")}
-			s.items = append(s.items, item{it, it.Kind == model.ItemTask && p.oneIn(2)})
-			t := &s.Turns[len(s.Turns)-1]
-			t.Items = append(t.Items, adaptertest.Item{ItemUpsert: it})
-			p.say(s, 0, it)
+			p.begins(s, model.ItemKind(p.r.IntN(int(model.ItemNotice)+1)), s.turn)
 		})
 		if len(s.unread) > 0 && !s.interrupted && !s.endless {
 			acts = append(acts, func() { p.readNext(s) })
@@ -486,14 +494,41 @@ func (p *process) start(s *session) {
 
 // kept is what the session's record has of an item.
 func (s *session) kept(item string) *adaptertest.Item {
-	for t := range s.Turns {
-		for i := range s.Turns[t].Items {
-			if it := &s.Turns[t].Items[i]; it.Item == item {
-				return it
+	of := [][]adaptertest.Item{s.Notices}
+	for _, t := range s.Turns {
+		of = append(of, t.Items)
+	}
+	for _, items := range of {
+		for i := range items {
+			if items[i].Item == item {
+				return &items[i]
 			}
 		}
 	}
 	panic("no item " + item)
+}
+
+// begins starts an item.
+func (p *process) begins(s *session, kind model.ItemKind, turn string) {
+	it := adapter.ItemUpsert{Item: p.name(s, "item"), Turn: turn, Kind: kind}
+	p.fills(s, &it, "began")
+	s.items = append(s.items, item{it, kind == model.ItemTask && p.oneIn(2)})
+	items := &s.Notices
+	if turn != "" {
+		items = &s.Turns[len(s.Turns)-1].Items
+	}
+	*items = append(*items, adaptertest.Item{ItemUpsert: it})
+	p.say(s, 0, it)
+}
+
+// fills gives it other fields.
+func (p *process) fills(s *session, it *adapter.ItemUpsert, with string) {
+	if it.Kind == model.ItemNotice {
+		levels := []adapter.Level{adapter.Note, adapter.Warning, adapter.Error}
+		it.Notice = adapter.Notice{Level: levels[p.r.IntN(len(levels))], Text: p.name(s, with)}
+		return
+	}
+	it.Fields = p.name(s, with)
 }
 
 // write streams some text, and sometimes floods.
@@ -513,8 +548,15 @@ func (p *process) write(s *session, item string) {
 func (p *process) endItem(s *session, i int) {
 	it := s.items[i].ItemUpsert
 	s.items = slices.Delete(s.items, i, i+1)
-	it.Status, it.Fields = model.ItemDone+model.ItemStatus(p.r.IntN(2)), p.name(s, "ended")
+	it.Status = model.ItemDone + model.ItemStatus(p.r.IntN(3))
+	if it.Kind == model.ItemNotice && it.Status == model.ItemFailed {
+		it.Status = model.ItemDone
+	}
+	p.fills(s, &it, "ended")
 	s.kept(it.Item).ItemUpsert = it
+	if it.Status != model.ItemHidden {
+		s.ended = append(s.ended, it)
+	}
 	p.say(s, 0, it)
 }
 

@@ -77,6 +77,7 @@ type reply struct {
 	status int // of an error
 	blocks []block
 	stop   string        // "" is end_turn, or tool_use after one
+	why    string        // the category of a refusal, for which there is another model
 	pause  time.Duration // between two pieces
 	hangs  bool          // before the end
 	breaks bool          // the connection, before the end
@@ -176,7 +177,11 @@ func (p reply) write(w http.ResponseWriter, r *http.Request, id, model string) {
 	if p.stop != "" {
 		stop = p.stop
 	}
-	event("message_delta", fmt.Sprintf(`,"delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":5}`, stop))
+	details := "null"
+	if p.why != "" {
+		details = fmt.Sprintf(`{"type":"refusal","category":%q,"explanation":"made up"}`, p.why)
+	}
+	event("message_delta", fmt.Sprintf(`,"delta":{"stop_reason":%q,"stop_sequence":null,"stop_details":%s},"usage":{"output_tokens":5}`, stop, details))
 	event("message_stop", "")
 }
 
@@ -217,7 +222,7 @@ func anything(seed uint64) func(apiRequest) reply {
 		if r.IntN(2) == 0 {
 			p.blocks = append(p.blocks, words())
 		}
-		switch n := r.IntN(21); {
+		switch n := r.IntN(22); {
 		case n < 5 && results < 3:
 			for range 1 + r.IntN(2) {
 				p.blocks = append(p.blocks, bash(fmt.Sprintf("echo %d; sleep 0.0%d; exit %d", r.Uint32(), r.IntN(5), r.IntN(2))))
@@ -243,9 +248,11 @@ func anything(seed uint64) func(apiRequest) reply {
 		case n < 13:
 			p.status = http.StatusBadRequest
 		case n < 14:
-			p.stop, p.blocks = "refusal", append(p.blocks, words())
+			p.stop, p.why, p.blocks = "refusal", []string{"", "cyber"}[r.IntN(2)], append(p.blocks, words())
 		case n < 16 && !strings.HasPrefix(text, "subagent"):
 			p.hangs, p.blocks = true, append(p.blocks, words())
+		case n < 17: // a call that can't be read
+			p.stop, p.blocks = "tool_use", append(p.blocks, words())
 		default:
 			p.blocks = append(p.blocks, words())
 		}

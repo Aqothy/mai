@@ -296,15 +296,17 @@ func (k *talk) checks(command string) {
 // A steer that the person's hook refuses never runs, and the turn goes on.
 func TestRefused(t *testing.T) {
 	k := newTalk(t, scripted(map[string][]reply{"first": {{blocks: []block{bash("sleep 0.2")}}}}))
-	k.checks("if grep -q unwanted; then exit 2; fi")
+	k.checks("if grep -q unwanted; then echo not that >&2; exit 2; fi")
 	k.opens("")
 	k.sends(1, "", "first")
 	first, _ := heard[adapter.InputAccepted](k)
 	k.sends(2, first.Turn, "unwanted")
 	heard[adapter.InputRejected](k)
-	if ended, _ := heard[adapter.TurnEnded](k); ended != (adapter.TurnEnded{Turn: first.Turn}) {
+	ended, all := heard[adapter.TurnEnded](k)
+	if ended != (adapter.TurnEnded{Turn: first.Turn}) {
 		t.Errorf("it ends as %+v", ended)
 	}
+	finds(t, "the hook", shown(all), "warning in its turn is done: A hook refused the message: not that")
 }
 
 // What a person answers reaches the model, and Claude Code does it.

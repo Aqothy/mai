@@ -362,15 +362,32 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		m.emit(p, model.Input{Ev: model.EvTitle, Text: m.Parts[p].Rec.Title})
 		return nil
 	})
-	if w.Item != 0 {
-		// It may outlive its turn, as a command Codex runs on does.
-		ms.spend(Items, labelf("p%d's item %d streams its text", p, w.Item), func(m *Node) error {
-			m.emit(p, model.Input{Ev: model.EvAppend, Item: w.Item, Text: "x"})
+	is := func(m *Node, how model.ItemStatus) {
+		m.emit(p, model.Input{Ev: model.EvItem, Item: w.Item.ID, Turn: w.Item.Turn, ItemKind: w.Item.Kind, Status: how, Text: itemText(w.Item.Kind)})
+	}
+	switch {
+	case w.Item.ID == 0:
+	case w.Item.Ended:
+		ms.spend(Items, labelf("p%d's agent takes item %d back", p, w.Item.ID), func(m *Node) error {
+			m.Parts[p].Item = itemW{}
+			is(m, model.ItemHidden)
 			return nil
 		})
-		ms.ends(labelf("p%d's item %d ends", p, w.Item), func(m *Node) error {
-			m.Parts[p].Item = 0
-			m.emit(p, model.Input{Ev: model.EvItem, Item: w.Item, Turn: w.ItemTurn, Status: model.ItemDone})
+	case w.Item.Kind == model.ItemNotice:
+		ms.ends(labelf("p%d's notice %d is over", p, w.Item.ID), func(m *Node) error {
+			m.Parts[p].Item = itemW{}
+			is(m, model.ItemHidden)
+			return nil
+		})
+	default:
+		// It may outlive its turn, as a command Codex runs on does.
+		ms.spend(Items, labelf("p%d's item %d streams its text", p, w.Item.ID), func(m *Node) error {
+			m.emit(p, model.Input{Ev: model.EvAppend, Item: w.Item.ID, Text: "x"})
+			return nil
+		})
+		ms.ends(labelf("p%d's item %d ends", p, w.Item.ID), func(m *Node) error {
+			m.Parts[p].Item.Ended = true
+			is(m, model.ItemDone)
 			return nil
 		})
 	}
@@ -421,13 +438,15 @@ func (ms *moves) sessionActs(p model.ParticipantID, w partW) {
 		}
 		ms.join = false
 	}
-	if w.Item == 0 {
-		ms.spend(Items, labelf("turn %d starts an item", w.Turn), func(m *Node) error {
-			m.NextItem++
-			m.Parts[p].Item, m.Parts[p].ItemTurn = m.NextItem, w.Turn
-			m.emit(p, model.Input{Ev: model.EvItem, Item: m.NextItem, Turn: w.Turn, Text: "a tool"})
-			return nil
-		})
+	if w.Item.ID == 0 || w.Item.Ended {
+		for _, kind := range []model.ItemKind{model.ItemTool, model.ItemNotice} {
+			ms.spend(Items, labelf("turn %d starts an item of kind %d", w.Turn, kind), func(m *Node) error {
+				m.NextItem++
+				m.Parts[p].Item = itemW{ID: m.NextItem, Turn: w.Turn, Kind: kind}
+				m.emit(p, model.Input{Ev: model.EvItem, Item: m.NextItem, Turn: w.Turn, ItemKind: kind, Text: itemText(kind)})
+				return nil
+			})
+		}
 	}
 	if !w.Hung {
 		if !w.asks() {

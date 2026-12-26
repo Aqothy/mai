@@ -1,6 +1,7 @@
 package effects
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Aqothy/maiD/internal/adapter"
@@ -16,7 +17,7 @@ type Memory struct {
 	messages map[model.DeliveryID]adapter.Message
 	asked    map[model.TurnID][]model.DeliveryID
 	answers  map[model.TurnID][]model.ItemID
-	texts    map[model.ItemID]*strings.Builder // the messages agents wrote
+	texts    map[model.ItemID]*strings.Builder // the messages agents wrote, also those that they took back
 }
 
 // name is what p's agent calls something in one of its sessions.
@@ -91,6 +92,9 @@ func (m *Memory) Took(in model.Input) {
 		if in.ItemKind == model.ItemMessage && m.texts[in.Item] == nil {
 			m.texts[in.Item] = &strings.Builder{}
 			m.answers[in.Turn] = append(m.answers[in.Turn], in.Item)
+		}
+		if in.Status == model.ItemHidden {
+			m.answers[in.Turn] = slices.DeleteFunc(m.answers[in.Turn], func(i model.ItemID) bool { return i == in.Item })
 		}
 	case model.EvAppend:
 		if text := m.texts[in.Item]; text != nil {

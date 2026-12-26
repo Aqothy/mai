@@ -50,6 +50,7 @@ func TestContract(t *testing.T) {
 	otherAnswer := says(3, adapter.Done{})
 	otherAnswer.Event.Session = 1
 	settings := []model.Setting{{ID: "mode", Value: "a"}}
+	notice := adapter.Notice{Level: adapter.Note, Text: "x"}
 	for _, c := range []struct {
 		then crossings
 		says string
@@ -85,6 +86,14 @@ func TestContract(t *testing.T) {
 		{crossings{says(0, adapter.TurnEnded{Turn: "t"}), says(0, adapter.TurnStarted{Turn: "u"}), says(0, adapter.ItemUpsert{Item: "i", Turn: "u"})}, "says ItemUpsert"},
 		{crossings{says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemDone}), says(0, adapter.ItemUpsert{Item: "i", Turn: "t"})}, "says ItemUpsert"},
 		{append(resume[:2:2], again(says(0, adapter.ItemUpsert{Item: "i", Turn: "t"}))...), "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemDone}), says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemFailed})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemHidden}), says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemHidden})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j"})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j", Turn: "t", Notice: notice})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j", Kind: model.ItemNotice})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j", Kind: model.ItemNotice, Notice: notice, Fields: "x"})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j", Kind: model.ItemNotice, Notice: notice, Status: model.ItemFailed})}, "says ItemUpsert"},
+		{crossings{says(0, adapter.ItemUpsert{Item: "j", Kind: model.ItemNotice, Notice: notice}), says(0, adapter.ItemAppend{Item: "j"})}, "says ItemAppend"},
 		{crossings{says(0, adapter.ItemAppend{Item: "j"})}, "says ItemAppend"},
 		{crossings{says(0, adapter.ItemUpsert{Item: "i", Turn: "t", Status: model.ItemDone}), says(0, adapter.ItemAppend{Item: "i"})}, "says ItemAppend"},
 		{crossings{says(0, adapter.RequestOpened{Request: "r"}), says(0, adapter.RequestOpened{Request: "r"})}, "says RequestOpened"},

@@ -74,16 +74,15 @@ type partW struct {
 
 // sessW is what ends with a session.
 type sessW struct {
-	Open     bool
-	Turn     model.TurnID
-	Hung     bool         // this turn ignores interrupt
-	Stale    bool         // a turn ran on this session outside maiD since it opened
-	Told     bool         // maiD knows this session has what its thread lacks: a stale rejection said so
-	Unread   []heard      // the Prompts its running turn hasn't read yet: an agent reads between two steps
-	Item     model.ItemID // the running item that isn't a task, and the turn it began in
-	ItemTurn model.TurnID
-	Tasks    []taskW
-	Reqs     []reqW
+	Open   bool
+	Turn   model.TurnID
+	Hung   bool    // this turn ignores interrupt
+	Stale  bool    // a turn ran on this session outside maiD since it opened
+	Told   bool    // maiD knows this session has what its thread lacks: a stale rejection said so
+	Unread []heard // the Prompts its running turn hasn't read yet: an agent reads between two steps
+	Item   itemW
+	Tasks  []taskW
+	Reqs   []reqW
 	// Interrupted: an interrupt came while the turn waited on its requests; it ends once they are
 	// answered.
 	Interrupted bool
@@ -93,6 +92,14 @@ type sessW struct {
 	Fresh bool
 	// Lost: the provider can't reopen its session, or no longer has it, so the next one is empty.
 	Lost bool
+}
+
+// itemW is the session's last item that isn't a task.
+type itemW struct {
+	ID    model.ItemID
+	Turn  model.TurnID // it began in
+	Kind  model.ItemKind
+	Ended bool
 }
 
 type taskW struct {
@@ -208,10 +215,10 @@ func (n *Node) encode(e *model.Enc) {
 	}
 	for i := range n.Parts {
 		p := &n.Parts[i]
-		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Made, p.Rec.Done, p.Rec.Self} {
+		for _, b := range [...]bool{p.Open, p.Hung, p.Stale, p.Told, p.Interrupted, p.Fresh, p.Lost, p.Made, p.Rec.Done, p.Rec.Self, p.Item.Ended} {
 			e.Bool(b)
 		}
-		for _, x := range [...]int{int(p.Turn), int(p.Item), int(p.ItemTurn), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
+		for _, x := range [...]int{int(p.Turn), int(p.Item.ID), int(p.Item.Turn), int(p.Item.Kind), int(p.Rec.Turn), int(p.Rec.Delivery), p.LostAt, p.Key, len(p.Ctx)} {
 			e.I(x)
 		}
 		e.I(len(p.Unread))

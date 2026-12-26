@@ -20,10 +20,38 @@ type turnState struct {
 	stopped  string // the last one that maiD interrupted
 	idleOwed bool   // the last turn has ended, but its idle hasn't come yet
 
-	reply  string                        // the API's message that is being written
-	blocks int                           // how many of its blocks have begun
-	block  *written                      // the last of them, until it is whole
-	tools  map[string]adapter.ItemUpsert // the calls that run
+	reply  string   // the API's message that is being written
+	blocks int      // how many of its blocks have begun
+	block  *written // the last of them, until it is whole
+	soFar
+}
+
+// soFar is what the turn has.
+type soFar struct {
+	tools  map[string]*call              // the calls that run
+	items  map[string]adapter.ItemUpsert // what the agent said and did, as it was shown last
+	made   map[string][]string           // which of the items each message of Claude Code's made
+	retry  adapter.ItemUpsert            // the notice of it, while Claude Code tries again
+	denied map[string]denied             // the calls that it denied by itself
+	hooks
+}
+
+func nothing() soFar {
+	return soFar{tools: map[string]*call{}, items: map[string]adapter.ItemUpsert{}, made: map[string][]string{}, denied: map[string]denied{}, hooks: hooks{failed: map[string]bool{}}}
+}
+
+// call is one of a tool, that runs.
+type call struct {
+	adapter.ItemUpsert
+	has callFields
+}
+
+// callFields are what its item's row has.
+type callFields struct {
+	Name   string          `json:"name"`
+	Input  json.RawMessage `json:"input,omitempty"`
+	Denied string          `json:"denied,omitempty"` // why Claude Code did, if it did so by itself
+	Retry  string          `json:"retry,omitempty"`  // that the subagent it runs tries something again
 }
 
 // written is a block that is being written.
@@ -59,9 +87,13 @@ func (c *chat) hears(line []byte) {
 			}
 		}
 		switch {
+		case f.name() == "system/hook_response": // one of the session's start comes before that is open
+			c.hooked(read[hookResponse](line))
 		case !c.open:
 		case !known[f.name()] && f.Type != "result":
 			c.notes(f, line)
+		case f.Type == "tool_progress":
+			c.progresses(f.Parent, read[toolProgress](line))
 		case f.Parent == "": // a subagent's own work isn't shown
 			c.shows(f, line)
 		}
@@ -78,6 +110,7 @@ func (c *chat) shows(f frame, line []byte) {
 	for _, uuid := range f.UserMessages {
 		c.accepts(uuid)
 	}
+	c.takesBack(f.Retracted, nil)
 	switch f.name() {
 	case "command_lifecycle":
 		x := read[lifecycle](line)
@@ -89,6 +122,7 @@ func (c *chat) shows(f frame, line []byte) {
 		default: // it is done with one that it never read: a Stop dropped it, or a hook refused it
 			m, _ := c.reads(x.Message)
 			c.says(m.command, adapter.InputRejected{})
+			c.tellsEarly()
 		}
 	case "system/init":
 		x := read[initialized](line)
@@ -115,8 +149,26 @@ func (c *chat) shows(f frame, line []byte) {
 			}
 			return
 		}
+		if m.Feedback.Event != "" {
+			text := m.Message.Content.text()
+			if at := m.Feedback.At; at > 0 && at < len(text) {
+				text = text[at:]
+			}
+			c.tells(adapter.Note, strings.TrimSuffix("A hook had Claude go on: "+c.ofHook(text), ": "))
+		}
 		for _, b := range m.Message.Content {
-			c.returns(b)
+			c.returns(b, m.Results)
+		}
+	case "system/permission_denied":
+		x := read[denied](line)
+		c.denied[x.ToolUse] = x
+	case "system/api_retry":
+		c.retries(read[apiRetry](line))
+	case "system/informational":
+		c.informs(read[informational](line))
+	case "system/model_fallback", "system/model_refusal_fallback":
+		if x := read[modelFallback](line); x.Scope != "local" { // else a subagent's
+			c.tells(adapter.Warning, x.Content)
 		}
 	case "system/session_state_changed":
 		if read[sessionState](line).State != "idle" {
@@ -138,8 +190,11 @@ func (c *chat) shows(f frame, line []byte) {
 	default:
 		if f.Type == "result" {
 			c.idleOwed = true
-			if c.turn != "" {
-				c.ends(read[result](line).failed(f.Subtype))
+			if x := read[result](line); c.turn != "" {
+				if x.Terminal == "hook_stopped" || x.Terminal == "stop_hook_prevented" {
+					c.tells(adapter.Warning, strings.TrimSuffix("A hook stopped the reply: "+strings.Join(c.stops, "\n"), ": "))
+				}
+				c.ends(x.failed(f.Subtype))
 			}
 		}
 	}
@@ -159,6 +214,7 @@ var known = func() map[string]bool {
 	names := map[string]bool{
 		"command_lifecycle":              true, // where a message is in its queue
 		"system/per_turn_effort_changed": true, // whether another effort costs it the API's cache
+		"system/model_fallback":          true, // another model after an error, as model_refusal_fallback after a refusal
 	}
 	for line := range strings.Lines(features) {
 		if name, ok := strings.CutPrefix(line, "    "); ok {
@@ -181,6 +237,7 @@ func (c *chat) accepts(uuid string) {
 		c.turn, c.last = m.uuid, m.uuid
 	}
 	c.says(m.command, adapter.InputAccepted{Delivery: m.delivery, Turn: c.turn})
+	c.tellsEarly()
 }
 
 // begins makes name the turn if none runs: Claude Code began it by itself, as when a background task has ended.
@@ -199,6 +256,7 @@ func (c *chat) works(name string) {
 		c.accepts(c.waiting[i].uuid)
 	}
 	c.begins(name)
+	c.goesOn()
 }
 
 // failed reports whether a turn didn't do what it was to. claude-agent-acp also looks for a refusal and too long an answer
@@ -215,10 +273,10 @@ func (r result) failed(subtype string) bool {
 func (c *chat) ends(failed bool) {
 	c.finishes(model.ItemFailed)
 	for _, tool := range c.tools {
-		tool.Status = model.ItemFailed
-		c.says(0, tool)
+		c.returned(tool, model.ItemFailed)
 	}
-	clear(c.tools)
+	c.goesOn()
+	c.soFar = nothing()
 	for id, q := range c.requests {
 		if q.turn == c.turn {
 			delete(c.requests, id)
@@ -252,11 +310,11 @@ func (c *chat) replies(f frame, x said) {
 		c.finishes(model.ItemFailed)
 		c.reply, c.blocks = x.Message.ID, 0
 	}
+	c.takesBack(f.Supersedes, x.Message.Content)
 	for _, b := range x.Message.Content {
 		if tool, ok := c.tools[b.ID]; ok && c.block != nil {
-			tool.Fields = toolFields(b)
-			c.tools[b.ID] = tool
-			c.says(0, tool)
+			tool.has.Input = b.Input
+			c.calls(tool)
 		}
 		if c.block == nil {
 			c.starts(b)
@@ -265,6 +323,7 @@ func (c *chat) replies(f frame, x said) {
 		if c.block.Kind == model.ItemExt {
 			c.block.Fields, c.block.shown = string(b.raw), true
 		}
+		c.made[f.UUID] = append(c.made[f.UUID], c.block.Item, b.ID)
 		c.finishes(model.ItemDone)
 	}
 }
@@ -279,11 +338,11 @@ func (c *chat) starts(b block) {
 	case b.Type == "thinking":
 		c.block.Kind = model.ItemReasoning
 	case strings.HasSuffix(b.Type, "tool_use"): // also server_tool_use and mcp_tool_use
-		it := adapter.ItemUpsert{Item: b.ID, Turn: c.turn, Kind: model.ItemTool, Fields: toolFields(b)}
-		c.tools[b.ID] = it
-		c.says(0, it)
+		tool := &call{adapter.ItemUpsert{Item: b.ID, Turn: c.turn, Kind: model.ItemTool}, callFields{Name: b.Name, Input: b.Input}}
+		c.tools[b.ID] = tool
+		c.calls(tool)
 	case strings.HasSuffix(b.Type, "tool_result"):
-		c.returns(b)
+		c.returns(b, nil)
 	case b.Type == "redacted_thinking": // only the API can read it
 	default: // nobody knows it, so it is shown as it is
 		c.block.Kind = model.ItemExt
@@ -306,34 +365,68 @@ func (c *chat) writes(text string) {
 func (c *chat) finishes(how model.ItemStatus) {
 	if c.block != nil && c.block.shown {
 		c.block.Status = how
-		c.says(0, c.block.ItemUpsert)
+		c.puts(c.block.ItemUpsert)
 	}
 	c.block = nil
 }
 
-func toolFields(b block) string {
-	fields, _ := json.Marshal(struct {
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input,omitempty"`
-	}{b.Name, b.Input})
+// puts shows an item that Claude Code can take back.
+func (c *chat) puts(it adapter.ItemUpsert) {
+	c.items[it.Item] = it
+	c.says(0, it)
+}
+
+func (c *chat) calls(tool *call) {
+	tool.Fields = tool.has.json()
+	c.puts(tool.ItemUpsert)
+}
+
+func (x callFields) json() string {
+	fields, _ := json.Marshal(x)
 	return string(fields)
 }
 
 // returns ends a tool's call, if b is its result.
-func (c *chat) returns(b block) {
+func (c *chat) returns(b block, about []toolResult) {
 	tool, ok := c.tools[b.ToolUse]
 	if !ok {
 		return
 	}
-	delete(c.tools, b.ToolUse)
-	if text := b.Content.text(); text != "" {
+	text := b.Content.text()
+	if tool.has.Denied = c.why(b.ToolUse, text, about); tool.has.Denied == "" && text != "" {
 		c.says(0, adapter.ItemAppend{Item: tool.Item, Text: text})
 	}
-	tool.Status = model.ItemDone
+	how := model.ItemDone
 	if b.IsError {
-		tool.Status = model.ItemFailed
+		how = model.ItemFailed
 	}
-	c.says(0, tool)
+	c.returned(tool, how)
+}
+
+// returned ends a call.
+func (c *chat) returned(tool *call, how model.ItemStatus) {
+	delete(c.tools, tool.Item)
+	tool.Status, tool.has.Retry = how, ""
+	c.calls(tool)
+}
+
+// takesBack hides what these messages of Claude Code's made. It asked the model again without them, as when that refused
+// to go on, or when a call of a tool in them couldn't be read. A call that instead has is the same one, given anew.
+func (c *chat) takesBack(messages []string, instead []block) {
+	for _, uuid := range messages {
+		for _, item := range c.made[uuid] {
+			it, shown := c.items[item]
+			switch tool := c.tools[item]; {
+			case !shown || slices.ContainsFunc(instead, func(b block) bool { return b.ID == item }):
+			case tool != nil:
+				c.returned(tool, model.ItemHidden)
+			default:
+				it.Status = model.ItemHidden
+				c.puts(it)
+			}
+		}
+		delete(c.made, uuid)
+	}
 }
 
 // whole is the text of a piece, a string in JSON. JavaScript's strings can be cut inside a character, and Go's can't

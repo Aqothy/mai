@@ -427,8 +427,8 @@ func runningTask(it *model.Item) bool {
 	return it.Kind == model.ItemTask && it.Status == model.ItemRunning
 }
 
-// endSession ends what lives in p's session with it: what its items still run, and the
-// requests its agent asked.
+// endSession ends what lives in p's session with it: what its items still run, the notices of what
+// goes on in it, and the requests its agent asked.
 func (s *State) endSession(p model.ParticipantID) {
 	for _, r := range s.Asking {
 		if s.Requests[r].Part == p {
@@ -439,8 +439,13 @@ func (s *State) endSession(p model.ParticipantID) {
 	pt.Refused = false // a refusal speaks for the session that ended
 	pt.Tasks = 0
 	for _, i := range s.index().items[p] {
-		if s.Items[i].Status == model.ItemRunning {
-			s.item(i).Status = model.ItemFailed
+		if s.Items[i].Status != model.ItemRunning {
+			continue
+		}
+		it := s.item(i)
+		it.Status = model.ItemFailed
+		if it.Kind == model.ItemNotice {
+			it.Status = model.ItemHidden
 		}
 	}
 }

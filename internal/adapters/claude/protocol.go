@@ -108,7 +108,9 @@ type (
 		Parent  string `json:"parent_tool_use_id"` // the call of the subagent that says it
 		// UserMessages are the messages that the turn has read so far.
 		UserMessages []string `json:"user_message_uuids"`
-		ID           string   `json:"request_id"` // of a control_request and a control_cancel_request
+		Retracted    []string `json:"retracted_message_uuids"` // messages that Claude Code takes back
+		Supersedes   []string `json:"supersedes"`              // the same, of an assistant message that replaces them
+		ID           string   `json:"request_id"`              // of a control_request and a control_cancel_request
 	}
 	response struct {
 		ID      string `json:"request_id"`
@@ -150,7 +152,72 @@ type (
 			ID      string  `json:"id"`
 			Content content `json:"content"`
 		} `json:"message"`
-		Replay bool `json:"isReplay"`
+		Replay   bool         `json:"isReplay"`
+		Results  []toolResult `json:"tool_result_meta"`
+		Feedback struct {
+			Event string `json:"event"`
+			At    int    `json:"text_at"` // where the hook's own words begin
+		} `json:"hook_feedback"`
+	}
+	// toolResult is what Claude Code says of a tool's result. The types don't have it.
+	toolResult struct {
+		ID        string `json:"id"`
+		RefusedBy string `json:"refused_by"` // "rule", "hook" or "auto_mode". A person's No has none
+		Decision  struct {
+			Type string `json:"reason_type"`
+			Hook struct {
+				Lead string `json:"lead"` // what comes before the hook's own words
+			} `json:"hook_framing"`
+		} `json:"permission_decision"`
+	}
+	denied struct {
+		ToolUse string `json:"tool_use_id"`
+		Type    string `json:"decision_reason_type"`
+		Reason  string `json:"decision_reason"`
+	}
+	apiRetry struct {
+		Attempt  int    `json:"attempt"`
+		Max      int    `json:"max_retries"`
+		Status   int    `json:"error_status"` // null if the API didn't answer
+		Error    string `json:"error"`
+		Category string `json:"error_category"` // the same, of a subagent
+		Limit    struct {
+			ResetsAt int64 `json:"resets_at"`
+		} `json:"usage_limit"`
+	}
+	toolProgress struct {
+		Retry *apiRetry `json:"subagent_retry"`
+	}
+	informational struct {
+		Level   string `json:"level"`
+		Content string `json:"content"`
+		// What a hook made of a message, and why, but for one of the person's own commands. The types have neither.
+		Hook struct {
+			Kind string `json:"kind"`
+		} `json:"prompt_hook_notice"`
+		Outcome struct {
+			Reason string `json:"reason"`
+		} `json:"prompt_submit_outcome"`
+	}
+	modelFallback struct {
+		Content string `json:"content"`
+		Scope   string `json:"scope"`
+	}
+	hookResponse struct {
+		Name    string `json:"hook_name"` // such as PreToolUse:Bash
+		Event   string `json:"hook_event"`
+		Outcome string `json:"outcome"`
+		Code    int    `json:"exit_code"`
+		Stdout  string `json:"stdout"`
+		Stderr  string `json:"stderr"`
+	}
+	// hookSays is a hook's stdout, if that is JSON.
+	hookSays struct {
+		Message  string `json:"systemMessage"`
+		Continue *bool  `json:"continue"`
+		Reason   string `json:"stopReason"`
+		Decision string `json:"decision"`
+		Why      string `json:"reason"` // of that
 	}
 	block struct {
 		Type     string          `json:"type"`

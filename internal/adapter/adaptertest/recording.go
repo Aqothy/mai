@@ -58,6 +58,7 @@ type Session struct {
 	Settings []model.Setting
 	Copied   []string // the turns it was forked with
 	Turns    []Turn
+	Notices  []Item    // those of no turn
 	Requests []Request // in the order it made them
 	Refused  []Refused
 	Lost     bool // it ended before its adapter had read all of this, so maiD may lack the last

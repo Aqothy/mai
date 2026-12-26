@@ -79,6 +79,7 @@ func (c *chat) opens(id model.EffectID, do adapter.Open) {
 		}
 		c.open = true
 		c.says(id, opened)
+		c.tellsEarly()
 	})
 }
 
@@ -148,7 +149,7 @@ func (c *chat) leaves(id model.EffectID) {
 	if c.open { // else Claude Code hasn't started, or has nothing to do
 		c.ask(endSession{"end_session"}, func(response) {})
 	}
-	c.open, c.turnState = false, turnState{tools: map[string]adapter.ItemUpsert{}}
+	c.open, c.turnState = false, turnState{soFar: nothing()}
 	c.todo.add(func() { c.process.Input.Close() })
 }
 

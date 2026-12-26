@@ -312,8 +312,9 @@ const (
 	ItemMessage ItemKind = iota
 	ItemReasoning
 	ItemTool
-	ItemTask // a background task the agent started: it may outlive its turn
-	ItemExt  // a vendor's own, shown generically
+	ItemTask   // a background task the agent started: it may outlive its turn
+	ItemExt    // a vendor's own, shown generically
+	ItemNotice // what its person is told that isn't the agent's words: a text and how much it matters
 )
 
 type ItemStatus uint8
@@ -322,6 +323,7 @@ const (
 	ItemRunning ItemStatus = iota
 	ItemDone
 	ItemFailed
+	ItemHidden // no longer shown: a notice that is over, or what its agent took back
 )
 
 // Item is one thing a turn produced. Its fields are replaced as a whole; its text only grows,

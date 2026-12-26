@@ -361,6 +361,14 @@ func (j *judge) rest() error {
 			return fmt.Errorf("session %q: %w", name, err)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(j.holds)) {
+		if j.Real {
+			break // it keeps no notices
+		}
+		if err := j.notices(name); err != nil {
+			return fmt.Errorf("session %q: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -488,17 +496,15 @@ func (j *judge) agrees(has Session, ids []model.TurnID, lossy bool) error {
 			it := j.items[i]
 			_, called := j.host.Name(effects.Item, int(i))
 			theirs, kept := items[called]
-			if !kept && j.Real && (!ended || it.Status == model.ItemFailed) {
+			if !kept && j.Real && (!ended || it.Status == model.ItemFailed || it.Status == model.ItemHidden || it.Kind == model.ItemNotice) {
 				continue // a program may keep only what it finished, and that not at once
 			}
 			ours = append(ours, called)
-			text := it.text.String()
-			same := strings.HasPrefix(theirs.Text, text) || j.Real && !ended && theirs.Status == model.ItemRunning
-			if !lossy { // one that still ran ended with its session
-				same = text == theirs.Text && it.Fields == theirs.Fields && (it.Status == theirs.Status || theirs.Status == model.ItemRunning)
+			if j.Real && !ended && lossy && theirs.Status == model.ItemRunning {
+				theirs.Text = it.text.String()
 			}
-			if !same || it.Kind != theirs.Kind {
-				return fmt.Errorf("maiD shows item %q as %+v, saying %q, but its agent has %+v", called, it.Item, text, theirs)
+			if err := j.shows(i, theirs, lossy); err != nil {
+				return err
 			}
 		}
 		var began []string
@@ -511,6 +517,43 @@ func (j *judge) agrees(has Session, ids []model.TurnID, lossy bool) error {
 	}
 	if !lossy && slices.ContainsFunc(left, said) {
 		return fmt.Errorf("maiD never showed all of %+v", left)
+	}
+	return nil
+}
+
+// notices checks that what maiD shows of a session between its turns is what its agent has.
+func (j *judge) notices(name string) error {
+	left := j.Sessions[name].Notices
+	for _, i := range j.itemsOf(0) {
+		session, called := j.host.Name(effects.Item, int(i))
+		if session != name {
+			continue
+		}
+		at := slices.IndexFunc(left, func(it Item) bool { return it.Item == called })
+		if at < 0 || at > 0 && !j.lossy[name] { // the last of any of its processes may be lost
+			return fmt.Errorf("maiD shows notice %q of no turn, but next its agent has %+v", called, left[:min(1, len(left))])
+		}
+		if err := j.shows(i, left[at], j.lossy[name]); err != nil {
+			return err
+		}
+		left = left[at+1:]
+	}
+	if len(left) > 0 && !j.lossy[name] {
+		return fmt.Errorf("maiD never showed %+v, of no turn", left)
+	}
+	return nil
+}
+
+// shows checks that item i is as its agent has it, or, if maiD may lack the last, how that begins.
+func (j *judge) shows(i model.ItemID, theirs Item, lossy bool) error {
+	it := j.items[i]
+	text := it.text.String()
+	same := strings.HasPrefix(theirs.Text, text)
+	if !lossy { // one that still ran ended with its session
+		same = text == theirs.Text && it.Fields == effects.Fields(theirs.ItemUpsert) && (it.Status == theirs.Status || theirs.Status == model.ItemRunning)
+	}
+	if !same || it.Kind != theirs.Kind {
+		return fmt.Errorf("maiD shows item %d as %+v, saying %q, but its agent has %+v", i, it.Item, text, theirs)
 	}
 	return nil
 }

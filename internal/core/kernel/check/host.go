@@ -103,6 +103,14 @@ type heard struct {
 	Missed  []model.TurnID // EPrompt: the turns it hands over
 }
 
+// itemText is what the row of an item of kind has for its fields.
+func itemText(kind model.ItemKind) string {
+	if kind == model.ItemNotice {
+		return `{"level":"note","text":"trying again"}`
+	}
+	return "a tool"
+}
+
 // hears returns what the agent hears of e, which has left the kernel: for a session's, what its command
 // says, which has to be all that e does.
 func (n *Node) hears(c *Config, e model.Effect) (heard, error) {
@@ -187,7 +195,11 @@ func says(in model.Input) adapter.Event {
 	case model.EvFailed:
 		ev.Says = adapter.Failed{Settings: in.Settings}
 	case model.EvItem:
-		ev.Says = adapter.ItemUpsert{Item: item, Turn: turn, Kind: in.ItemKind, Status: in.Status, Fields: in.Text}
+		x := adapter.ItemUpsert{Item: item, Turn: turn, Kind: in.ItemKind, Status: in.Status, Fields: in.Text}
+		if in.ItemKind == model.ItemNotice {
+			x.Fields, x.Notice = "", effects.NoticeOf(in.Text)
+		}
+		ev.Says = x
 	case model.EvAppend:
 		ev.Says = adapter.ItemAppend{Item: item, Text: in.Text}
 	case model.EvRequest:

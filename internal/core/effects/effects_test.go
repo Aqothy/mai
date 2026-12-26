@@ -194,7 +194,10 @@ func TestChat(t *testing.T) {
 		adapter.InputAccepted{Delivery: 2, Turn: "1"},
 		adapter.ItemUpsert{Item: "c", Turn: "1", Kind: model.ItemTask},
 		adapter.ItemUpsert{Item: "d", Turn: "1"}, adapter.ItemAppend{Item: "d", Text: "bye"},
-		adapter.TurnEnded{Turn: "1"})
+		adapter.ItemUpsert{Item: "e", Turn: "1"}, adapter.ItemAppend{Item: "e", Text: "taken back"}, adapter.ItemUpsert{Item: "e", Turn: "1", Status: model.ItemHidden},
+		adapter.ItemUpsert{Item: "f", Turn: "1", Status: model.ItemDone},
+		adapter.TurnEnded{Turn: "1"},
+		adapter.ItemUpsert{Item: "f", Turn: "1", Status: model.ItemHidden})
 	c.do(model.Input{Cmd: model.CItemStop, Item: 3})
 	c.says(0, c.asked(0, adapter.StopTask{Item: "c"}), adapter.Done{})
 

@@ -72,7 +72,7 @@ func (q request) ask() adapter.Ask {
 			}](q.Input).Plan,
 		}
 	}
-	a := adapter.Ask{Title: plain(q.Title), Reason: plain(q.Reason), Fields: toolFields(block{Name: q.Tool, Input: q.Input})}
+	a := adapter.Ask{Title: plain(q.Title), Reason: plain(q.Reason), Fields: callFields{Name: q.Tool, Input: q.Input}.json()}
 	a.Choices = append(a.Choices, allow)
 	if label := plain(q.lasting()); label != "" {
 		a.Choices = append(a.Choices, adapter.Choice{ID: always, Label: label, Lasts: true})

@@ -208,12 +208,19 @@ func (s *session) says(x adapter.Says, names used) error {
 	case adapter.ItemUpsert:
 		was, known := s.items[x.Item]
 		name := [3]string{s.name, "item", x.Item}
-		if !names[[3]string{s.name, "turn", x.Turn}] || known && (was.Turn != x.Turn || was.Kind != x.Kind || was.Status != model.ItemRunning) || !known && names[name] {
+		if known && (was.Turn != x.Turn || was.Kind != x.Kind) || !known && names[name] {
+			return wrong
+		}
+		if known && was.Status != model.ItemRunning && (was.Status == model.ItemHidden || x.Status != model.ItemHidden) {
+			return wrong
+		}
+		notice := x.Kind == model.ItemNotice
+		if !names[[3]string{s.name, "turn", x.Turn}] && (x.Turn != "" || !notice) || notice != (x.Notice.Text != "") || notice && (x.Fields != "" || x.Status == model.ItemFailed) {
 			return wrong
 		}
 		s.items[x.Item], names[name] = x, true
 	case adapter.ItemAppend:
-		if it, known := s.items[x.Item]; !known || it.Status != model.ItemRunning {
+		if it, known := s.items[x.Item]; !known || it.Status != model.ItemRunning || it.Kind == model.ItemNotice {
 			return wrong
 		}
 		if !utf8.ValidString(x.Text) {

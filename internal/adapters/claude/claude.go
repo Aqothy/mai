@@ -24,6 +24,7 @@ func (Driver) Describe(string) adapter.Descriptor {
 			"--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
 			"--include-partial-messages",     // text as it is written
 			"--replay-user-messages",         // each message, once it is read
+			"--include-hook-events",          // what a hook said that Claude Code only shows in its own terminal
 			"--permission-prompt-tool=stdio", // it asks us, and doesn't refuse by itself
 			"--thinking-display=summarized",  // else it has no text of its thoughts to show
 		},
@@ -77,7 +78,7 @@ func (Driver) Attach(p adapter.Process, out adapter.Stream) (adapter.Instance, m
 }
 
 func newChat(p adapter.Process) *chat {
-	c := &chat{process: p, asked: map[string]func(response){}, requests: map[string]request{}, turnState: turnState{tools: map[string]adapter.ItemUpsert{}}}
+	c := &chat{process: p, asked: map[string]func(response){}, requests: map[string]request{}, turnState: turnState{soFar: nothing()}}
 	c.todo.more.L = &c.todo.mu
 	return c
 }
@@ -98,6 +99,7 @@ type chat struct {
 	tasks    []task                    // that run in the background
 	marks    bool                      // it takes a mark on each question that a person left out
 	mode     string                    // which calls it asks for
+	early    []adapter.ItemUpsert      // notices that came before the session, or the message they are about
 	turnState
 }
 

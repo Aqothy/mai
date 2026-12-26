@@ -177,7 +177,9 @@ var breaks = map[string]struct {
 		return ok && x.Item == y.Item
 	}), "maiD shows item"},
 	"an item is something else": {tells(func(x adapter.ItemUpsert) adapter.Says {
-		x.Fields = "something else"
+		if x.Kind != model.ItemNotice { // which has none
+			x.Fields = "something else"
+		}
 		return x
 	}), "maiD shows item"},
 	"an item's end is lost": {tells(func(x adapter.ItemUpsert) adapter.Says {
@@ -195,13 +197,33 @@ var breaks = map[string]struct {
 		b.emit(ev)
 	}}, "with items"},
 	"an item is of another kind": {tells(func(x adapter.ItemUpsert) adapter.Says {
-		x.Kind = model.ItemExt
+		if x.Kind != model.ItemNotice { // which has a shape of its own
+			x.Kind = model.ItemExt
+		}
 		return x
 	}), "maiD shows item"},
 	"an item that failed is done": {tells(func(x adapter.ItemUpsert) adapter.Says {
 		x.Status = min(x.Status, model.ItemDone)
 		return x
 	}), "maiD shows item"},
+	"what an agent took back still shows": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		if x.Status == model.ItemHidden {
+			return nil
+		}
+		return x
+	}), "maiD shows item"},
+	"a notice says something else": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		if x.Kind == model.ItemNotice {
+			x.Notice.Text += "!"
+		}
+		return x
+	}), "maiD shows item"},
+	"a notice of no turn is lost": {tells(func(x adapter.ItemUpsert) adapter.Says {
+		if x.Turn == "" {
+			return nil
+		}
+		return x
+	}), "of no turn"},
 	"a message says something else": {sends(func(x adapter.Prompt) adapter.Do {
 		x.Message.Text += "!"
 		return x

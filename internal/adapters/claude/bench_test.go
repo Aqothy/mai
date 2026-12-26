@@ -330,7 +330,7 @@ func session(t *testing.T, transcript []byte) (s adaptertest.Session) {
 					it.Kind = model.ItemReasoning
 				case "tool_use":
 					it.Item, it.Kind, it.Status = b.ID, model.ItemTool, model.ItemFailed
-					it.Fields = toolFields(b)
+					it.Fields = callFields{Name: b.Name, Input: b.Input}.json()
 				}
 				if it.Text != "" || it.Kind == model.ItemTool {
 					turn().Items = append(turn().Items, it)

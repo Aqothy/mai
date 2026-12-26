@@ -110,7 +110,7 @@ var moves = func() (all []func(*alone)) {
 			default:
 				return
 			}
-			a.writes(`{"type":"assistant","uuid":"<new turn>","message":{"id":"<message>","content":[` + blocks + `]}}`)
+			a.writes(`{"type":"assistant","uuid":"<new said>","message":{"id":"<message>","content":[` + blocks + `]}}`)
 			if a.streams = ""; strings.Contains(blocks, "tool>") {
 				a.named["called"] = a.named["tool"]
 			}
@@ -145,6 +145,18 @@ var moves = func() (all []func(*alone)) {
 		`"control_request","request_id":"<new other>","request":{"subtype":"made_up"}`,
 		`"control_cancel_request","request_id":"<ask>"`,
 		`"made_up","uuid":"<new turn>"`,
+		`"user","message":{"content":[{"type":"tool_result","tool_use_id":"<called>","is_error":true,"content":"no"}]},"tool_result_meta":[{"id":"<called>","refused_by":"rule"}]`,
+		`"user","uuid":"<new turn>","hook_feedback":{"event":"Stop","text_at":3},"message":{"content":"go on"}`,
+		`"user","uuid":"<new turn>","hook_feedback":{"event":"Stop","text_at":-1},"message":{"content":"go on"}`,
+		`"system","subtype":"permission_denied","tool_use_id":"<called>","decision_reason":"no"`,
+		`"system","subtype":"api_retry","uuid":"<new turn>","attempt":1,"max_retries":2`,
+		`"tool_progress","parent_tool_use_id":"<called>","subagent_retry":{"attempt":1,"max_retries":2}`,
+		`"tool_progress","parent_tool_use_id":"<called>"`,
+		`"system","subtype":"informational","uuid":"<new turn>","level":"warning","content":"careful"`,
+		`"system","subtype":"hook_response","uuid":"<new turn>","hook_name":"Stop","hook_event":"Stop","outcome":"error","exit_code":1`,
+		`"system","subtype":"hook_response","uuid":"<new turn>","hook_name":"SessionStart:startup","hook_event":"SessionStart","outcome":"success","stdout":"{\"systemMessage\":\"hi\"}"`,
+		`"system","subtype":"model_refusal_fallback","uuid":"<new turn>","content":"another","retracted_message_uuids":["<said>"]`,
+		`"assistant","uuid":"<new turn>","supersedes":["<said>"],"message":{"id":"<message>","content":[]}`,
 	} {
 		line(`{"type":` + more + `}`)
 	}
@@ -153,6 +165,7 @@ var moves = func() (all []func(*alone)) {
 		`{"type":"system","subtype":"session_state_changed","state":"idle"}`,
 		`{"type":"result","subtype":"success"}`,
 		`{"type":"result","subtype":"error_during_execution"}`,
+		`{"type":"result","subtype":"success","terminal_reason":"hook_stopped"}`,
 	} {
 		ends(line)
 	}

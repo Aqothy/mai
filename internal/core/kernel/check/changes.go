@@ -123,7 +123,8 @@ func sameChange(a, b model.Change) bool {
 
 // diffItems expects a put for each item that is new or whose fields changed, and an append
 // from its old length for each whose text grew. One that ended after its turn, or with its
-// session, left memory with a put; one that ended before, without.
+// session, left memory with a put; one that ended before, without. What still ran as its session ended
+// failed, but a notice was only to show until then.
 func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 	ids := slices.AppendSeq(slices.Collect(maps.Keys(before.Items)), maps.Keys(after.Items))
 	upsert := false
@@ -149,6 +150,9 @@ func diffItems(d *rowDiff, before, after *k.State, in model.Input) {
 			it.Status, it.Fields = in.Status, in.Text
 		case pre.Status == model.ItemRunning && after.Parts[pre.Part].Session != model.SLive:
 			it.Status = model.ItemFailed
+			if it.Kind == model.ItemNotice {
+				it.Status = model.ItemHidden
+			}
 		}
 		was, segs := pre.Len, len(pre.Segs)
 		pre.Segs, pre.Len, pre.Rev, pre.MetaRev = it.Segs, it.Len, it.Rev, it.MetaRev

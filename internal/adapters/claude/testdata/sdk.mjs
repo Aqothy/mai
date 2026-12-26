@@ -30,6 +30,7 @@ const q = query({
     ...(resume ? { resume: session } : { sessionId: session }),
     systemPrompt: { type: "preset", preset: "claude_code" },
     includePartialMessages: true,
+    includeHookEvents: true,
     perTaskStopAffordance: true,
     canUseTool: (_, input, { suggestions }) =>
       new Promise(answer =>

@@ -204,15 +204,17 @@ type TurnEnded struct {
 	Failed bool
 }
 
-// ItemUpsert makes an item, or replaces its status and fields. It may end after its turn.
+// ItemUpsert makes an item, or replaces its status and fields. It may end after its turn. One that ended changes
+// no more, but for ItemHidden: its agent took it back, so that it isn't part of the chat for other agents either.
 type ItemUpsert struct {
-	Item, Turn string
+	Item, Turn string // a notice may have no Turn
 	Kind       model.ItemKind
 	Status     model.ItemStatus
 	Fields     string // the item's own, which the core doesn't read
+	Notice     Notice // in place of Fields, of an ItemNotice, which can't fail
 }
 
-// ItemAppend adds to an item's text.
+// ItemAppend adds to an item's text. A notice has none.
 type ItemAppend struct{ Item, Text string }
 
 // RequestOpened has no Turn if something in the background asks, such as a subagent. That one stays open once the turn
