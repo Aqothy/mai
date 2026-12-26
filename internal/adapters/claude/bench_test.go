@@ -200,6 +200,10 @@ func answered(transcript []byte) (all []adaptertest.Request) {
 				text = "No"
 			case b.IsError && !strings.Contains(text, "Exit code"):
 				continue // Claude Code's own, as the turn was stopped
+			case e.Decision.Source == "config":
+				continue // it was allowed for good before
+			case asks.Name == "Bash" && e.Decision.Source == "user_permanent":
+				text = "Yes, for good"
 			case asks.Name == "Bash":
 				text = "Yes"
 			default:
@@ -230,10 +234,11 @@ type entry struct {
 	Type       string
 	UUID       string
 	PromptID   string
-	Merged     []string        `json:"mergedSendUuids"`
-	APIError   bool            `json:"isApiErrorMessage"`
-	Unread     bool            `json:"queueTranscriptOnly"`
-	Result     json.RawMessage `json:"toolUseResult"`
+	Merged     []string                `json:"mergedSendUuids"`
+	APIError   bool                    `json:"isApiErrorMessage"`
+	Unread     bool                    `json:"queueTranscriptOnly"`
+	Result     json.RawMessage         `json:"toolUseResult"`
+	Decision   struct{ Source string } `json:"permissionDecision"`
 	Origin     struct{ Kind string }
 	Attachment struct {
 		Type        string

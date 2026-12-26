@@ -356,9 +356,38 @@ func TestAnswers(t *testing.T) {
 		return uses("Write", map[string]string{"file_path": name, "content": "made up"})
 	}
 
+	t.Run("for good", func(t *testing.T) {
+		k := begins(t, write("a.txt"), write("b.txt"))
+		asks(k, "Yes | Yes, allow all edits during this session | No", adapter.Answer{Choice: always})
+		ends(k)
+		if _, err := os.Stat(filepath.Join(k.folder, "b.txt")); err != nil {
+			t.Error("the second file isn't written")
+		}
+	})
+	t.Run("just once", func(t *testing.T) {
+		k := begins(t, write("a.txt"), write("b.txt"))
+		for range 2 {
+			asks(k, "Yes | Yes, allow all edits during this session | No", allowed)
+		}
+		ends(k)
+	})
+	t.Run("a folder of git's", func(t *testing.T) { // what it suggests doesn't have it ask any less
+		k := begins(t, write(".git/a"), write(".git/b"), bash("echo 1 > .git/c"))
+		for range 3 {
+			asks(k, "Yes | No", allowed)
+		}
+		ends(k)
+	})
+	t.Run("a command that writes", func(t *testing.T) { // a folder for it is no use before it may write at all
+		k := begins(t, bash("echo x > ../a"), write("b.txt"), bash("echo x > ../a"), bash("echo y > ../c"))
+		asks(k, "Yes | No", allowed)
+		asks(k, "Yes | Yes, allow all edits during this session | No", adapter.Answer{Choice: always})
+		asks(k, "Yes | Yes, and allow access to "+filepath.Base(filepath.Dir(k.folder))+"/ and echo x * commands | No", adapter.Answer{Choice: always})
+		ends(k)
+	})
 	t.Run("no, and why", func(t *testing.T) {
 		k := begins(t, write("a.txt"))
-		asks(k, "Yes | No", adapter.Answer{Choice: no, Text: "call it <b>"})
+		asks(k, "Yes | Yes, allow all edits during this session | No", adapter.Answer{Choice: no, Text: "call it <b>"})
 		if got := ends(k); len(got) != 1 || !strings.HasSuffix(got[0], "the user said:\ncall it <b>") {
 			t.Errorf("the model is told %q", got)
 		}
@@ -417,7 +446,7 @@ func TestAnswers(t *testing.T) {
 			t.Errorf("it asks %+v", asked)
 		}
 		asks(k, "Yes | No, keep planning", allowed)
-		asks(k, "Yes | No", allowed) // as before the plan
+		asks(k, "Yes | Yes, allow all edits during this session | No", allowed) // as before the plan
 		got := ends(k)
 		if len(got) != 5 || !strings.HasSuffix(got[2], "the user said:\nmake it <short>") || !strings.Contains(got[3], "approved") {
 			t.Errorf("the model is told %q", got)

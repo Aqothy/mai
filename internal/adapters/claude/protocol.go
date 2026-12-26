@@ -83,6 +83,7 @@ type (
 	permissionResult struct {
 		Behavior  string          `json:"behavior"`
 		Input     json.RawMessage `json:"updatedInput,omitempty"`
+		Updates   json.RawMessage `json:"updatedPermissions,omitempty"`
 		Message   string          `json:"message,omitempty"`
 		Interrupt bool            `json:"interrupt,omitempty"`
 		ToolUse   string          `json:"toolUseID"`
@@ -122,16 +123,26 @@ type (
 	}
 	// asked is a control_request. The fields are can_use_tool's.
 	asked struct {
-		Subtype   string          `json:"subtype"`
-		Tool      string          `json:"tool_name"`
+		Subtype string `json:"subtype"`
+		Tool    string `json:"tool_name"`
+		Display string `json:"display_name"`
+		Server  struct {
+			Name string `json:"name"`
+		} `json:"mcp_server"`
 		ToolUse   string          `json:"tool_use_id"`
 		Agent     string          `json:"agent_id"` // the subagent that asks
 		Input     json.RawMessage `json:"input"`
 		Title     string          `json:"title"`
 		Reason    string          `json:"decision_reason"`
+		Suggests  json.RawMessage `json:"permission_suggestions"`
+		Unsafe    json.RawMessage `json:"classifier_approvable"`      // there if it, or a part of it, is of a kind that is always asked for
+		AskRule   json.RawMessage `json:"matched_ask_rule"`           // one of the person's own has it ask
+		NoRule    bool            `json:"suppress_always_allow_rule"` // what it suggests would allow more than this
+		Unchecked bool            `json:"auto_mode_unchecked"`        // it takes nothing that it suggests
 		DefaultNo bool            `json:"default_to_no"`
 	}
 	initialized struct {
+		Mode         string   `json:"permissionMode"`
 		Capabilities []string `json:"capabilities"`
 	}
 	said struct {
@@ -182,6 +193,7 @@ type (
 	}
 	status struct {
 		Status string `json:"status"`
+		Mode   string `json:"permissionMode"` // only once it has changed
 	}
 	task struct {
 		ID string `json:"task_id"`

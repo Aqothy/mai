@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -43,14 +44,112 @@ func object(t *testing.T, text string) (x map[string]any) {
 	return x
 }
 
-// A person sees what a call is and why it needs them, and Claude Code gets what they chose.
+// The button that lasts says what it would allow, as Claude Code's own does. Without a text for all of it there is none.
+func TestLasting(t *testing.T) {
+	bash := func(rules ...string) string { // one update for all
+		var all []string
+		for _, r := range rules {
+			all = append(all, fmt.Sprintf(`{"toolName":"Bash","ruleContent":%q}`, r))
+		}
+		return `{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[` + strings.Join(all, ",") + `]}`
+	}
+	may := func(tool, content, destination string) string {
+		return fmt.Sprintf(`{"type":"addRules","behavior":"allow","destination":%q,"rules":[{"toolName":%q,"ruleContent":%q}]}`, destination, tool, content)
+	}
+	folders := func(paths ...string) string {
+		all, _ := json.Marshal(paths)
+		return fmt.Sprintf(`{"type":"addDirectories","destination":"session","directories":%s}`, all)
+	}
+	const edits = `{"type":"setMode","mode":"acceptEdits","destination":"session"}`
+	const accepts = " and accepts edits" // the mode it is in
+	const all = `{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":%q}]}`
+	list := func(updates ...string) string {
+		return `,"permission_suggestions":[` + strings.Join(updates, ",") + `]`
+	}
+
+	for _, x := range []struct{ name, tool, more, want string }{
+		// What Claude Code 2.1.358 was seen to suggest.
+		{"a command", "Bash", list(bash("npm install *")), "Yes, and don't ask again for npm install * commands"},
+		{"two commands", "Bash", list(bash("npm install *", "npm test *")), "Yes, and don't ask again for npm install * and npm test * commands"},
+		{"three commands", "Bash", list(bash("a 1 *", "b 2 *", "c 3 *")), "Yes, and don't ask again for a 1 *, b 2 *, and c 3 * commands"},
+		{"a command that writes outside", "Bash", list(bash("echo 1 > ../x"), folders("/work/other")) + accepts, "Yes, and allow access to other/ and echo 1 > ../x commands"},
+		{"a command that writes, and may not yet", "Bash", list(bash("echo 1 *"), folders("/work")), ""},
+		{"a command that writes to a file of git's", "Bash", list(folders("/work/.git")) + `,"decision_reason_type":"safetyCheck","classifier_approvable":true` + accepts, ""},
+		{"commands of which one is not safe", "Bash", list(bash("npm test *")) + `,"decision_reason_type":"subcommandResults","classifier_approvable":false`, ""},
+		{"a command that reads outside", "Bash", list(bash("cd /etc && ls"), may("Read", "//private/etc/**", "session")), "Yes, and allow access to etc/ and cd /etc && ls commands"},
+		{"a command that removes", "Bash", list(bash("rm a"), folders("/work"), edits), ""},
+		{"nothing for a command", "Bash", list(), ""},
+		{"nothing at all", "Bash", "", ""},
+		{"a file of the project", "Write", list(edits), "Yes, allow all edits during this session"},
+		{"a file elsewhere", "Write", list(edits, folders("/work/b/c")), "Yes, allow all edits in c/ during this session"},
+		{"a file of git's", "Write", list(edits) + `,"decision_reason_type":"safetyCheck","classifier_approvable":true`, ""},
+		{"a skill's file", "Edit", list(may("Edit", "/.claude/skills/x/**", "session")) + `,"decision_reason_type":"safetyCheck","classifier_approvable":true`, "Yes, and allow Claude to edit its own settings for this session"},
+		{"a file to read", "Read", list(may("Read", "//etc/**", "session"), may("Read", "//private/etc/**", "session")), "Yes, allow reading from etc/ during this session"},
+		{"a page", "WebFetch", list(may("WebFetch", "domain:example.com", "localSettings")), "Yes, and don't ask again for example.com"},
+		{"a search", "WebSearch", list(fmt.Sprintf(all, "WebSearch")), "Yes, and don't ask again for WebSearch commands"},
+		{"a skill", "Skill", list(may("Skill", "made-up", "localSettings")), "Yes, and don't ask again for made-up"},
+		{"a server's tool", "mcp__a__form", list(fmt.Sprintf(all, "mcp__a__form")) + `,"display_name":"Form","mcp_server":{"name":"a","source":"user"}`, "Yes, and don't ask again for a - Form commands"},
+
+		{"an old rule", "Bash", list(bash("npm:*", "npm")), "Yes, and don't ask again for npm commands"},
+		{"longer commands than a button can say", "Bash", list(bash(strings.Repeat("é", 100), strings.Repeat("b", 96))), ""},
+		{"commands not quite as long", "Bash", list(bash(strings.Repeat("é", 100), strings.Repeat("b", 95))), "Yes, and don't ask again for " + strings.Repeat("é", 100) + " and " + strings.Repeat("b", 95) + " commands"},
+		{"only a folder to read", "Bash", list(may("Read", "~/notes/**", "session")), "Yes, allow reading from notes/ from this project"},
+		{"only a folder", "Bash", list(folders("/a/b")) + accepts, "Yes, and always allow access to b/ from this project"},
+		{"folders of one name", "Bash", list(folders("/a/one/src", "/a/two/src/"), may("Read", "//tmp/**", "session")) + accepts, "Yes, and always allow access to one/src/, two/src/, and tmp/ from this project"},
+		{"folders and a command", "Bash", list(bash("ls"), folders("/", "/a/b")) + accepts, "Yes, and allow / and b/ access and ls commands"},
+		{"any command", "Bash", list(bash("")), ""},
+		{"another tool", "Bash", list(may("Edit", "/x/**", "session")), ""},
+		{"what isn't allowed", "Bash", list(strings.Replace(bash("a"), "allow", "deny", 1)), ""},
+		{"a folder and commands", "Bash", list(bash("ls", "pwd"), folders("/a/b")) + accepts, "Yes, and allow b/ access and ls and pwd commands"},
+		{"a folder twice", "Bash", list(folders("/a/b", "/a/b/")) + accepts, "Yes, and always allow access to b/ from this project"},
+		{"another shell", "PowerShell", list(may("PowerShell", "dir", "localSettings")), "Yes, and don't ask again for dir commands"},
+		{"a notebook", "NotebookEdit", list(edits), "Yes, allow all edits during this session"},
+		{"a mode for all", "Write", list(`{"type":"setMode","mode":"bypassPermissions","destination":"session"}`), ""},
+		{"a folder for good", "Bash", list(strings.Replace(folders("/a"), "session", "userSettings", 1)) + accepts, ""},
+		{"a folder and one in it of its name", "Bash", list(folders("/b", "/a/b/b")) + accepts, "Yes, and always allow access to /b/ and b/b/ from this project"},
+		{"edits for good", "Write", list(strings.Replace(edits, "session", "userSettings", 1)), ""},
+		{"edits of a folder", "Edit", list(may("Edit", "//work/x/**", "session")), "Yes, allow all edits in x/ during this session"},
+		{"edits of a folder and of settings", "Edit", list(may("Edit", "//work/x/**", "session"), may("Edit", "~/.claude/**", "session")), ""},
+		{"edits of settings and all others", "Edit", list(may("Edit", "~/.claude/**", "session"), edits), ""},
+		{"edits, and some for good", "Edit", list(may("Edit", "//work/x/**", "localSettings"), edits), ""},
+		{"any edit", "Edit", list(may("Edit", "", "session")), ""},
+		{"more than an edit", "Edit", list(may("Bash", "x", "session")), ""},
+		{"nothing to edit", "Edit", list(), ""},
+		{"reading an odd folder", "Read", list(may("Read", `//a/\[x\] \\y/**`, "session")), `Yes, allow reading from [x] \y/ during this session`},
+		{"reading for good", "Read", list(may("Read", "//etc/**", "localSettings")), ""},
+		{"reading anything", "Read", list(may("Read", "", "session")), ""},
+		{"nothing to read", "Read", list(), ""},
+		{"reading two of nearly one name", "Read", list(may("Read", "//etc/**", "session"), may("Read", "etc/**", "session")), "Yes, allow reading from /etc/ and etc/ during this session"},
+		{"reading and a folder", "Read", list(may("Read", "//etc/**", "session"), folders("/a")), ""},
+		{"more than reading", "Read", list(may("Edit", "//etc/**", "session")), ""},
+		{"reading and edits", "Read", list(may("Read", "//etc/**", "session"), edits), ""},
+		{"another tool's rule", "WebSearch", list(fmt.Sprintf(all, "WebFetch")), ""},
+		{"two rules", "Skill", list(may("Skill", "a", "localSettings"), may("Skill", "b", "localSettings")), ""},
+		{"a search and edits", "WebSearch", list(fmt.Sprintf(all, "WebSearch"), edits), ""},
+		{"a search in a folder", "WebSearch", list(fmt.Sprintf(all, "WebSearch"), folders("/a")), ""},
+
+		{"the person's own rule", "Bash", list(bash("ls")) + `,"matched_ask_rule":{"source":"userSettings","tool_name":"Bash"}`, ""},
+		{"more than was asked", "Bash", list(bash("ls")) + `,"suppress_always_allow_rule":true`, ""},
+		{"no check by auto mode", "Bash", list(bash("ls")) + `,"auto_mode_unchecked":true`, ""},
+	} {
+		more, writes := strings.CutSuffix(x.more, accepts)
+		q := request{writes: writes, asked: read[asked]([]byte(fmt.Sprintf(`{"tool_name":%q%s}`, x.tool, more)))}
+		if got := q.lasting(); got != x.want {
+			t.Errorf("%s: %q, want %q", x.name, got, x.want)
+		}
+	}
+}
+
+// A person sees what a call is and why it needs them, and Claude Code gets what they chose, with its own suggestion as it
+// came.
 func TestPermission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := newTyped(t)
 		turn := k.begins()
 		const call = `"tool_name":"Bash","input":{"command":"a > <b>","n":1.0}`
-		const more = `,"title":"\u001b[1mRun\u001b[0m it?","decision_reason":" It \u001b[31mwrites\u001b[39m\u0007\u001b[2 q.\n\u001b]8;;http://x\u0007Look\u001b]8;;\u0007\t\u001b]8;;http://y\u001b\\here\u001b]8;;\u001b\\ "`
-		yes := adapter.Choice{ID: "yes", Label: "Yes"}
+		const suggests = `[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"a \u001b[7m*"}],"behavior":"allow","destination":"localSettings","new":[1]}]`
+		const more = `,"title":"\u001b[1mRun\u001b[0m it?","decision_reason":" It \u001b[31mwrites\u001b[39m\u0007\u001b[2 q.\n\u001b]8;;http://x\u0007Look\u001b]8;;\u0007\t\u001b]8;;http://y\u001b\\here\u001b]8;;\u001b\\ ","permission_suggestions":` + suggests
+		yes, lasts := adapter.Choice{ID: "yes", Label: "Yes"}, adapter.Choice{ID: "always", Label: "Yes, and don't ask again for a * commands", Lasts: true}
 		no := adapter.Choice{ID: "no", Label: "No", Comment: true, Stops: true}
 		subagents := no
 		subagents.Stops = false
@@ -64,10 +163,10 @@ func TestPermission(t *testing.T) {
 			answer  adapter.Answer
 			told    string
 		}{
-			{more, turn, want, []adapter.Choice{yes, no}, adapter.Answer{Choice: "yes"},
+			{more, turn, want, []adapter.Choice{yes, lasts, no}, adapter.Answer{Choice: "yes"},
 				`{"behavior":"allow","updatedInput":{"command":"a > <b>","n":1},"decisionClassification":"user_temporary"}`},
-			{more + `,"default_to_no":true`, turn, want, []adapter.Choice{no, yes}, adapter.Answer{Choice: "yes"},
-				`{"behavior":"allow","updatedInput":{"command":"a > <b>","n":1},"decisionClassification":"user_temporary"}`},
+			{more + `,"default_to_no":true`, turn, want, []adapter.Choice{no, yes, lasts}, adapter.Answer{Choice: "always"},
+				`{"behavior":"allow","updatedInput":{"command":"a > <b>","n":1},"updatedPermissions":` + suggests + `,"decisionClassification":"user_permanent"}`},
 			{"", turn, plain, []adapter.Choice{yes, no}, adapter.Answer{Choice: "no", Text: "use <c>"},
 				`{"behavior":"deny","message":"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nuse <c>","decisionClassification":"user_reject"}`},
 			{"", turn, plain, []adapter.Choice{yes, no}, adapter.Answer{},
@@ -88,6 +187,31 @@ func TestPermission(t *testing.T) {
 			if got := k.told(id, x.answer); !reflect.DeepEqual(got, told) {
 				t.Errorf("%d: it is told %v", i, got)
 			}
+		}
+	})
+}
+
+// A folder to write in is only offered while Claude Code writes to files without asking. It would ask again otherwise.
+func TestFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newTyped(t)
+		k.begins()
+		for i, x := range []struct {
+			line   string
+			offers int
+		}{
+			{`{"type":"system","subtype":"init","permissionMode":"acceptEdits"}`, 3},
+			{`{"type":"system","subtype":"status","status":null}`, 3},
+			{`{"type":"system","subtype":"status","status":null,"permissionMode":"plan"}`, 2},
+			{`{"type":"system","subtype":"status","status":null,"permissionMode":"acceptEdits"}`, 3},
+			{`{"type":"system","subtype":"init","permissionMode":"default"}`, 2},
+		} {
+			id := fmt.Sprint("ask", i)
+			k.writes(x.line, asksFor(id, `"tool_name":"Bash","input":{"command":"a > ../b"},"permission_suggestions":[{"type":"addDirectories","directories":["/c"],"destination":"session"}]`))
+			if got := k.opened().Ask.Choices; len(got) != x.offers {
+				t.Errorf("after %s it offers %v", x.line, got)
+			}
+			k.told(id, adapter.Answer{Choice: "yes"})
 		}
 	})
 }

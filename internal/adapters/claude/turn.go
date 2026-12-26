@@ -91,9 +91,13 @@ func (c *chat) shows(f frame, line []byte) {
 			c.says(m.command, adapter.InputRejected{})
 		}
 	case "system/init":
-		c.marks = slices.Contains(read[initialized](line).Capabilities, "ask_user_question_unanswered_v1")
+		x := read[initialized](line)
+		c.mode = x.Mode
+		c.marks = slices.Contains(x.Capabilities, "ask_user_question_unanswered_v1")
 	case "system/status":
-		switch read[status](line).Status {
+		x := read[status](line)
+		c.mode = cmp.Or(x.Mode, c.mode)
+		switch x.Status {
 		case "requesting": // the API, each time. It names the messages that it is for
 			c.begins(f.UUID)
 		case "compacting":

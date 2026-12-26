@@ -31,10 +31,11 @@ const q = query({
     systemPrompt: { type: "preset", preset: "claude_code" },
     includePartialMessages: true,
     perTaskStopAffordance: true,
-    canUseTool: (_, input) =>
+    canUseTool: (_, input, { suggestions }) =>
       new Promise(answer =>
         happens("ask", x => {
           if (x.behavior === "allow") x = { ...x, updatedInput: x.updatedInput ?? input }
+          if (x.updatedPermissions) x.updatedPermissions = suggestions
           answer(x)
         }),
       ),

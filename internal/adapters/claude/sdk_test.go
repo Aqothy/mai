@@ -182,6 +182,10 @@ func newScript(r *rand.Rand) (steps []step, replies map[string][]reply) {
 			comment := "not <now> " + fmt.Sprint(r.Uint64())
 			steps = append(steps, step{Answer: &permissionResult{Behavior: "deny", Message: toldTurn + comment, Decision: "user_reject"},
 				answer: adapter.Answer{Choice: no, Text: comment}})
+		case 5:
+			uses(bash("made-up install it"))
+			steps = append(steps, step{Answer: &permissionResult{Behavior: "allow", Updates: json.RawMessage(`"suggested"`), Decision: "user_permanent"},
+				answer: adapter.Answer{Choice: always}})
 		case 6:
 			const questions = `"questions":[{"question":"Which <one>?","header":"One","multiSelect":false,"options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}]},` +
 				`{"question":"And?","header":"Two","multiSelect":true,"options":[{"label":"Cat","description":"c"},{"label":"Dog","description":"d"}]}]`
@@ -240,6 +244,12 @@ func TestSDK(t *testing.T) {
 	for _, resume := range []bool{false, true} {
 		notes := t.TempDir()
 		k.env = append(k.env, recordIn+"="+notes)
+		forgets := func() { // what it is allowed for good
+			if err := os.RemoveAll(filepath.Join(k.folder, ".claude")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		forgets()
 		opened := k.opens(session)
 		session = opened.Session
 		k.runs(steps)
@@ -248,6 +258,7 @@ func TestSDK(t *testing.T) {
 		k.instance.Close()
 		ours := readRecorded(t, notes, func(string) bool { return false })
 
+		forgets()
 		theirs := t.TempDir()
 		id := newUUID()
 		if resume {

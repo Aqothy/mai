@@ -12,7 +12,8 @@ import (
 
 // request is what Claude Code waits for an answer to.
 type request struct {
-	turn string // "" if a subagent asks, which can outlast it
+	turn   string // "" if a subagent asks, which can outlast it
+	writes bool   // it writes to files in the folders it has without asking
 	asked
 }
 
@@ -26,7 +27,7 @@ func (c *chat) asks(id string, q asked) {
 		c.send(controlResponse{"control_response", failure{"error", id, "Unsupported control request subtype: " + q.Subtype, "unsupported_request"}})
 		return
 	}
-	r := request{c.turn, q}
+	r := request{c.turn, c.mode == "acceptEdits", q}
 	if q.Agent != "" {
 		r.turn = "" // it goes on in the background, whatever becomes of the turn
 	}
@@ -40,10 +41,11 @@ func (c *chat) asks(id string, q asked) {
 
 // The IDs of the buttons.
 const (
-	yes  = "yes"
-	no   = "no"
-	send = "send"
-	skip = "skip"
+	yes    = "yes"
+	always = "always"
+	no     = "no"
+	send   = "send"
+	skip   = "skip"
 )
 
 // ask is what a person is shown. The texts of buttons are claude-agent-acp's (src/permissions/options).
@@ -71,9 +73,14 @@ func (q request) ask() adapter.Ask {
 		}
 	}
 	a := adapter.Ask{Title: plain(q.Title), Reason: plain(q.Reason), Fields: toolFields(block{Name: q.Tool, Input: q.Input})}
-	a.Choices = []adapter.Choice{allow, deny}
+	a.Choices = append(a.Choices, allow)
+	if label := plain(q.lasting()); label != "" {
+		a.Choices = append(a.Choices, adapter.Choice{ID: always, Label: label, Lasts: true})
+	}
 	if q.DefaultNo { // a careless key press may not allow it
-		a.Choices = []adapter.Choice{deny, allow}
+		a.Choices = append([]adapter.Choice{deny}, a.Choices...)
+	} else {
+		a.Choices = append(a.Choices, deny)
 	}
 	return a
 }
@@ -105,6 +112,9 @@ func (q request) answer(x adapter.Answer, marks bool) permissionResult {
 	deny := permissionResult{Behavior: "deny", ToolUse: q.ToolUse, Decision: "user_reject"}
 	switch {
 	case x.Choice == yes:
+		return allow
+	case x.Choice == always:
+		allow.Updates, allow.Decision = q.Suggests, "user_permanent"
 		return allow
 	case x.Choice == send || x.Choice == skip:
 		allow.Input = q.answered(x, marks)
