@@ -1,0 +1,425 @@
+# Every message of Codex's app-server, and every kind of item in a chat (ThreadItem/…).
+# The test beside this file fails when Codex publishes one that isn't here, or stops publishing one that is.
+
+used: starting the program
+    initialize
+    initialized
+
+used: opening, reopening, forking and closing a chat
+    thread/start
+    thread/resume
+    thread/fork
+    thread/unsubscribe
+    thread/closed
+
+used: importing a chat, and adding what was done outside maiD
+    thread/list
+    thread/turns/list
+    thread/items/list
+
+used: handing a chat over as context, not as a message
+    thread/inject_items
+
+used: a reply, from its message to its end
+    turn/start
+    turn/steer
+    turn/interrupt
+    turn/started
+    turn/completed
+    error
+    thread/status/changed
+
+used: what a reply shows
+    item/started
+    item/completed
+    item/agentMessage/delta
+    item/reasoning/summaryTextDelta
+    item/reasoning/summaryPartAdded
+    item/reasoning/textDelta
+    item/plan/delta
+    item/commandExecution/outputDelta
+    item/fileChange/patchUpdated
+    item/mcpToolCall/progress
+    turn/plan/updated
+    ThreadItem/userMessage
+    ThreadItem/agentMessage
+    ThreadItem/reasoning
+    ThreadItem/plan
+    ThreadItem/commandExecution
+    ThreadItem/fileChange
+    ThreadItem/mcpToolCall
+    ThreadItem/functionCallOutput
+    ThreadItem/webSearch
+    ThreadItem/imageView
+    ThreadItem/imageGeneration
+    ThreadItem/sleep
+    ThreadItem/hookPrompt
+    ThreadItem/contextCompaction
+    ThreadItem/enteredReviewMode
+    ThreadItem/exitedReviewMode
+
+used: its subagents, as chats of their own: when one begins, its name, its model and whose it is
+    thread/started
+    thread/read
+    ThreadItem/collabAgentToolCall
+    ThreadItem/subAgentActivity
+
+used: questions and permissions
+    item/commandExecution/requestApproval
+    item/fileChange/requestApproval
+    item/permissions/requestApproval
+    item/tool/requestUserInput
+    mcpServer/elicitation/request
+    serverRequest/resolved
+
+used: what Codex decided for the person, and why
+    item/autoApprovalReview/started
+    item/autoApprovalReview/completed
+    autoApprovalReview/strictReviewRequired
+
+used: warnings and notices, as a line in the chat; one that names no chat shows on Codex's status
+    warning
+    guardianWarning
+    mcpServer/startupStatus/updated
+    model/rerouted
+    model/verification
+    model/safetyBuffering/updated
+    modelProvider/authRecoveryStarted
+    modelProvider/authRecoveryCompleted
+
+used: warnings about Codex's configuration, which never name a chat, on Codex's status
+    configWarning
+    deprecationNotice
+
+used: a hook that is running, warns or stops the reply
+    hook/started
+    hook/completed
+
+used: the model, its effort and the mode
+    model/list
+    config/read
+    configRequirements/read
+    permissionProfile/list
+    collaborationMode/list
+    thread/settings/update
+    thread/settings/updated
+
+used: what / offers: skills, /compact, /review and /shell
+    skills/list
+    skills/changed
+    thread/compact/start
+    review/start
+    thread/shellCommand
+
+used: the chat's name
+    thread/name/set
+    thread/name/updated
+
+used: a goal
+    thread/goal/set
+    thread/goal/get
+    thread/goal/clear
+    thread/goal/updated
+    thread/goal/cleared
+
+used: commands left running, and stopping one
+    thread/backgroundTerminals/list
+    thread/backgroundTerminals/terminate
+
+used: the context window and the plan's limits
+    thread/tokenUsage/updated
+    account/rateLimits/read
+    account/rateLimits/updated
+
+used: signing in and out
+    account/read
+    account/updated
+    account/login/start
+    account/login/cancel
+    account/login/completed
+    account/logout
+
+skipped: after the beta, approving what the automatic review denied; until then a message can say so
+    thread/approveGuardianDeniedAction
+
+skipped: after the beta, a suggested next message
+    thread/sample
+    thread/sample/cancel
+    thread/sample/textDelta
+
+skipped: Codex answers that its own suggestion isn't implemented yet
+    thread/prediction/request
+    thread/prediction/updated
+
+skipped: after the beta, taking replies back
+    thread/revert
+    thread/reverted
+
+skipped: maiD's archive and delete are its own, and leave Codex's session alone
+    thread/archive
+    thread/unarchive
+    thread/delete
+    thread/archived
+    thread/unarchived
+    thread/deleted
+
+skipped: maiD has its own queue, projects, unread marks and order of chats
+    thread/queue/add
+    thread/queue/list
+    thread/queue/update
+    thread/queue/delete
+    thread/queue/reorder
+    thread/queue/start
+    thread/queue/changed
+    project/list
+    project/read
+    project/create
+    project/import
+    project/update
+    project/move
+    project/delete
+    project/changed
+    thread/project/updated
+    threadSection/list
+    threadSection/create
+    threadSection/update
+    threadSection/delete
+    thread/section/move
+    thread/section/changed
+    thread/readState/update
+    thread/readState/changed
+    thread/metadata/update
+    thread/metadata/list
+    thread/attachment/add
+    thread/attachment/list
+    thread/attachment/remove
+    thread/attachment/updated
+    thread/attachmentOwner/list
+
+skipped: after the beta, search in chats, over maiD's own copy
+    thread/search
+    thread/search/stream
+    thread/search/cancel
+    thread/search/stream/cancel
+    thread/search/partial
+    thread/searchOccurrences
+
+skipped: which chats Codex has open; maiD opened each of them
+    thread/loaded/list
+
+skipped: fetching an output or image that a page left out; maiD asks for whole pages
+    thread/items/read
+    thread/images/read
+
+skipped: the whole diff of a reply at every edit; each edit comes with its own, and the Codex CLI doesn't show it either
+    turn/diff/updated
+
+skipped: other settings for a reply that is already running; a change applies from the next message
+    turn/settings/update
+
+skipped: what an agent types into a running command, and that it waits for one; the command itself shows as running
+    item/commandExecution/terminalInteraction
+
+skipped: other wordings that Codex offers for a request it refused, in a new chat; the refusal itself shows
+    turn/moderationMetadata
+
+skipped: stopping every left-over command at once; each has its own stop
+    thread/backgroundTerminals/clean
+
+skipped: starting to carry out a plan in a fresh chat
+    thread/prepareApprovedPlan
+
+skipped: judging a tool call that isn't Codex's own
+    thread/guardianReview
+
+skipped: Codex's memory of earlier chats, set up in the Codex CLI
+    thread/memoryMode/set
+    thread/memory/read
+    memory/status
+    memory/reset
+
+skipped: tools that a client runs for Codex; maiD gives it none
+    item/tool/call
+    ThreadItem/dynamicToolCall
+
+skipped: voice, a product of its own
+    thread/realtime/start
+    thread/realtime/appendAudio
+    thread/realtime/appendText
+    thread/realtime/appendSpeech
+    thread/realtime/stop
+    thread/realtime/list
+    thread/realtime/listVoices
+    thread/realtime/started
+    thread/realtime/itemAdded
+    thread/realtime/item/started
+    thread/realtime/item/transcript/delta
+    thread/realtime/item/completed
+    thread/realtime/transcript/delta
+    thread/realtime/transcript/done
+    thread/realtime/outputAudio/delta
+    thread/realtime/sdp
+    thread/realtime/error
+    thread/realtime/closed
+    thread/timeline/list
+    account/voiceSettings/read
+    account/voiceSettings/write
+
+skipped: OpenAI's remote control, a product of its own
+    remoteControl/enable
+    remoteControl/disable
+    remoteControl/status/read
+    remoteControl/status/changed
+    remoteControl/pairing/start
+    remoteControl/pairing/status
+    remoteControl/client/list
+    remoteControl/client/revoke
+
+skipped: running Codex's commands on other computers
+    environment/add
+    environment/info
+    environment/status
+    thread/environment/attach
+    thread/environment/connected
+    thread/environment/disconnected
+
+skipped: plugins, apps, hooks and MCP servers are set up in the Codex CLI, and work in maiD's chats
+    plugin/list
+    plugin/search
+    plugin/installed
+    plugin/reconcile
+    plugin/read
+    plugin/skill/read
+    plugin/install
+    plugin/uninstall
+    plugin/share/save
+    plugin/share/updateTargets
+    plugin/share/list
+    plugin/share/checkout
+    plugin/share/delete
+    marketplace/add
+    marketplace/remove
+    marketplace/upgrade
+    app/read
+    app/list
+    app/installed
+    app/list/updated
+    skills/config/write
+    skills/extraRoots/set
+    hooks/list
+    mcpServerStatus/list
+    mcpServer/oauth/login
+    mcpServer/oauthLogin/completed
+    config/mcpServer/reload
+
+skipped: after the beta, pages of MCP servers in a chat, which call the server without the agent
+    mcpServer/tool/call
+    mcpServer/resource/read
+    mcpServer/event/stream/start
+    mcpServer/event/stream/stop
+    mcpServer/event/stream/notification
+
+skipped: changing Codex's own configuration, which the Codex CLI does
+    config/value/write
+    config/batchWrite
+    experimentalFeature/list
+    experimentalFeature/enablement/set
+    modelProvider/list
+    modelProvider/config/write
+    modelProvider/default/set
+    modelProvider/capabilities/read
+
+skipped: bringing over another agent's configuration
+    externalAgentConfig/detect
+    externalAgentConfig/import
+    externalAgentConfig/import/recordHistory
+    externalAgentConfig/import/readHistories
+    externalAgentConfig/import/progress
+    externalAgentConfig/import/completed
+
+skipped: signing in through a company's gateway or cloud, or to several accounts; the Codex CLI does
+    account/gatewayOAuth/read
+    account/gatewayOAuth/login
+    account/gatewayOAuth/cancel
+    account/gatewayOAuth/changed
+    account/bedrock/discover
+    account/bedrock/setup
+    account/bedrock/checkGovCloudRequirements
+    account/gcp/setup
+    accountSession/add
+    accountSession/list
+    accountSession/switch
+
+skipped: the account's page: credits, usage by day, messages from the company, security
+    account/rateLimitResetCredit/consume
+    account/sendAddCreditsNudgeEmail
+    account/usage/read
+    account/workspaceMessages/read
+    account/organizationMessages/dismiss
+    account/securitySetup/read
+
+skipped: only for an app that holds the ChatGPT login itself or proves which app it is
+    account/chatgptAuthTokens/refresh
+    attestation/generate
+
+skipped: proving with a fingerprint that the person is there, which Codex offers its own apps only
+    userVerification/status
+    userVerification/enroll
+    userVerification/delete
+    userVerification/verify
+    userVerification/cancel
+
+skipped: files, search and commands on the server; maiD has its own
+    fs/readFile
+    fs/writeFile
+    fs/createDirectory
+    fs/createUniqueDirectory
+    fs/getMetadata
+    fs/readDirectory
+    fs/remove
+    fs/copy
+    fs/watch
+    fs/unwatch
+    fs/changed
+    fuzzyFileSearch
+    fuzzyFileSearch/sessionStart
+    fuzzyFileSearch/sessionUpdate
+    fuzzyFileSearch/sessionStop
+    fuzzyFileSearch/sessionUpdated
+    fuzzyFileSearch/sessionCompleted
+    command/exec
+    command/exec/write
+    command/exec/terminate
+    command/exec/resize
+    command/exec/outputDelta
+    process/spawn
+    process/writeStdin
+    process/kill
+    process/resizePty
+    process/outputDelta
+    process/exited
+
+skipped: feedback to OpenAI, which would send the chat to them
+    feedback/upload
+    feedback/save
+
+skipped: upkeep and diagnosis of Codex itself
+    server/diagnostics
+    rollout/compress
+    mock/experimentalMethod
+
+skipped: stopping a time limit while a helper outside Codex asks the person; all questions come through Codex here
+    thread/increment_elicitation
+    thread/decrement_elicitation
+
+skipped: Windows only
+    windowsSandbox/setupStart
+    windowsSandbox/readiness
+    windowsSandbox/setupCompleted
+    windows/worldWritableWarning
+
+skipped: old forms that Codex no longer sends to a client like maiD
+    applyPatchApproval
+    execCommandApproval
+    item/fileChange/outputDelta
+    thread/compacted

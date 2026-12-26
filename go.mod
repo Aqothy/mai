@@ -1,17 +1,12 @@
 module github.com/Aqothy/maiD
 
-go 1.26.5
-
-require github.com/Aqothy/jsonrpc2 v0.0.0-20260702183250-4711ed453505
-
-require github.com/coder/websocket v1.8.14
+go 1.27.5
 
 require (
-	github.com/Aqothy/go-acp v0.0.0-20260710233715-77db8d3d58be
-	github.com/BurntSushi/toml v1.6.0
-	github.com/creack/pty v1.1.24
+	github.com/Aqothy/go-acp v0.0.0-20261226031450-41266c1f7374
+	github.com/Aqothy/jsonrpc2 v0.0.0-20261226031425-59fd0edbc1f1
+	github.com/coder/websocket v1.8.14
 	github.com/invopop/jsonschema v0.14.0
-	go.mitchellh.com/libghostty v0.0.0-20260803215605-774494360861
 	golang.org/x/sys v0.44.0
 	modernc.org/sqlite v1.53.0
 )

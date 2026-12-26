@@ -1,0 +1,993 @@
+package kernel
+
+import (
+	"errors"
+	"maps"
+	"math"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/Aqothy/maiD/internal/core/model"
+)
+
+// These tests hold what the checker (kernel/check) can't see: exact payloads, IDs no client
+// should send, sizes past its small scopes, and instances it doesn't mix. What the kernel does
+// over time is the checker's.
+
+// rig steps a kernel as its daemon does, self-checking every step.
+type rig struct {
+	*testing.T
+	s *State
+}
+
+func (r rig) step(in model.Input) model.Batch {
+	r.Helper()
+	b, err := r.s.Contained(in, func(s *State, b model.Batch) error { return errors.Join(s.Asserts(b), s.Invariants()) })
+	if err != nil {
+		r.Fatal(err)
+	}
+	return b
+}
+
+// try applies client 0's next command, and do one that must work.
+func (r rig) try(in model.Input) (model.Batch, model.Result) {
+	r.Helper()
+	in.Kind, in.Seq = model.ICommand, r.s.Clients[0].LastSeq+1
+	b := r.step(in)
+	return b, b.Replies[0].Result
+}
+
+func (r rig) do(in model.Input) model.Batch {
+	r.Helper()
+	b, res := r.try(in)
+	if res != model.ROK {
+		r.Fatalf("%v: result %v", in.Cmd, res)
+	}
+	return b
+}
+
+// ev is an event from p's process.
+func (r rig) ev(p model.ParticipantID, in model.Input) model.Batch {
+	r.Helper()
+	slot := r.s.Parts[p].Slot
+	in.Kind, in.Slot, in.Gen, in.Part = model.IEvent, slot, r.s.Procs[slot].Gen, p
+	return r.step(in)
+}
+
+func (r rig) started(p model.ParticipantID, caps model.Caps) model.Batch {
+	r.Helper()
+	slot := r.s.Parts[p].Slot
+	return r.step(model.Input{Kind: model.IProcStarted, Slot: slot, Gen: r.s.Procs[slot].Gen, Caps: caps})
+}
+
+// run sends message d to p, whose process isn't up, and has it taken as turn d.
+func (r rig) run(p model.ParticipantID, d model.DeliveryID, caps model.Caps) {
+	r.Helper()
+	r.do(model.Input{Cmd: model.CSend, Thread: r.s.Parts[p].Thread, Part: p, Delivery: d})
+	b := r.ev(p, model.Input{Ev: model.EvOpened, Effect: r.only(r.started(p, caps), model.EOpen).ID})
+	r.ev(p, model.Input{Ev: model.EvAccepted, Effect: r.only(b, model.EPrompt).ID, Turn: model.TurnID(d)})
+}
+
+// only returns b's one effect, which is of kind.
+func (r rig) only(b model.Batch, kind model.EKind) model.Effect {
+	r.Helper()
+	if len(b.Effects) != 1 || b.Effects[0].Kind != kind {
+		r.Fatalf("effects %v, want one %v", b.Effects, kind)
+	}
+	return b.Effects[0]
+}
+
+func newRig(t *testing.T, threads int) rig {
+	s := New(threads, 0, 1, false)
+	s.IdleAfter = 1 << 40
+	return rig{t, &s}
+}
+
+func TestCommandPayloads(t *testing.T) {
+	r := newRig(t, 0)
+	s := r.s
+	r.do(model.Input{Cmd: model.CProjectAdd, Text: "maiD", Path: "/src/maid"})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstance, Provider: "codex", Text: "codex"})
+	r.do(model.Input{Cmd: model.CCreate, Instance: 1, Project: 0, Text: "Fix", Delivery: 1})
+	if th, p := s.Threads[0], s.Parts[0]; th.Title != "Fix" || th.Project != 0 || th.Draft || s.Deliveries[1].To != 0 ||
+		p.Slot != s.Instances[1].Slot {
+		t.Fatalf("created %+v with %+v", th, p)
+	}
+	if e, want := r.s.Inflight[0], (model.Effect{ID: 1, Kind: model.EStart, Slot: 0, Gen: 1, Part: model.NoPart, Thread: model.NoThread}); !reflect.DeepEqual(e, want) {
+		t.Fatalf("effect %+v, want %+v", e, want)
+	}
+	for d := range model.DeliveryID(3) { // d2..d4 queue behind d1
+		r.do(model.Input{Cmd: model.CSend, Part: model.NoPart, Delivery: d + 2})
+	}
+	r.do(model.Input{Cmd: model.CMove, Delivery: 4, Index: 1})
+	if q := s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{1, 4, 2, 3}) {
+		t.Fatalf("queue %v after moving d4 to index 1", q)
+	}
+	r.do(model.Input{Cmd: model.CMove, Delivery: 4, Index: math.MaxInt})
+	if q := s.Threads[0].Queue; !slices.Equal(q, []model.DeliveryID{1, 2, 3, 4}) {
+		t.Fatalf("queue %v after moving d4 to the end", q)
+	}
+	r.step(model.Input{Kind: model.ITick, At: 1000})
+	r.do(model.Input{Cmd: model.CSend, Part: model.NoPart, Delivery: 5, Steer: true})
+	r.do(model.Input{Cmd: model.CSendNow, Delivery: 3})
+	if th := s.Threads[0]; !slices.Equal(th.Queue, []model.DeliveryID{3, 1, 5, 2, 4}) || th.LastActive != 1000 {
+		t.Fatalf("%+v after steering with d5, then sending d3 now", th)
+	}
+	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldTitle | model.FieldPin, Text: "Fixed", Pin: true})
+	if th := s.Threads[0]; th.Title != "Fixed" || !th.Pinned || th.Archived {
+		t.Fatalf("updated %+v", th)
+	}
+	r.do(model.Input{Cmd: model.CProjectUpdate, Text: "maid", Path: "/src/maid2"})
+	r.do(model.Input{Cmd: model.CInstanceUpdate, Instance: 1, Text: "codex --fast"})
+	if p, in := s.Projects[0], s.Instances[1]; p.Name != "maid" || p.Path != "/src/maid2" || in.Settings != "codex --fast" || in.Provider != "codex" {
+		t.Fatalf("project %+v, instance %+v", p, in)
+	}
+
+	gone := func(b model.Batch, row model.Row, key int) {
+		t.Helper()
+		if !slices.ContainsFunc(b.Changes, func(c model.Change) bool { return c.Row == row && c.Key == key && c.Op == model.OpDelete }) {
+			t.Fatalf("changes %v leave no tombstone for row %v %d", b.Changes, row, key)
+		}
+	}
+	b := r.do(model.Input{Cmd: model.CProjectRemove, Force: true})
+	gone(b, model.RowProject, 0)
+	gone(b, model.RowThread, 0)
+	r.step(model.Input{Kind: model.IProcExited, Slot: s.Instances[1].Slot, Gen: 1})
+	gone(r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 1}), model.RowInstance, 1)
+}
+
+// A client's ID for a row that doesn't exist, or that it may not make, changes nothing.
+func TestInvalidIDs(t *testing.T) {
+	r := newRig(t, 2)
+	r.run(0, 1, model.Caps{})
+	r.ev(0, model.Input{Ev: model.EvRequest, Request: 3, Turn: 1})
+	before := r.s.Clone()
+	for _, in := range []model.Input{
+		{Cmd: model.CSend, Thread: 99, Part: model.NoPart, Delivery: 2},
+		{Cmd: model.CSend, Part: 99, Delivery: 2},
+		{Cmd: model.CSend, Delivery: 1},
+		{Cmd: model.CSend, Delivery: -1},
+		{Cmd: model.CSend},
+		{Cmd: model.CSendNow, Delivery: 99},
+		{Cmd: model.CCancel},
+		{Cmd: model.CMove, Delivery: -1},
+		{Cmd: model.CMove, Delivery: 1}, // its agent has it
+		{Cmd: model.CPartRelease, Part: -1},
+		{Cmd: model.CConfig, Part: 99},
+		{Cmd: model.CSpawn, Part: 99, Thread: 2},
+		{Cmd: model.CSpawn, Thread: 0},
+		{Cmd: model.CSpawn, Thread: 2, Instance: 99},
+		{Cmd: model.CAnswer, Request: 2, Text: "yes"},
+		{Cmd: model.CAnswer, Request: 99, Text: "yes"},
+		{Cmd: model.CItemStop, Item: 99},
+		{Cmd: model.CStop, Thread: 99},
+		{Cmd: model.CUpdate, Thread: -1, Fields: model.FieldPin, Pin: true},
+		{Cmd: model.CDelete, Thread: 99},
+		{Cmd: model.CPartAdd, Instance: 99},
+		{Cmd: model.CProjectAdd, Project: -1},
+		{Cmd: model.CProjectUpdate, Project: 99},
+		{Cmd: model.CProjectRemove, Project: -1, Force: true},
+		{Cmd: model.CInstanceAdd, Instance: 0},
+		{Cmd: model.CInstanceAdd, Instance: -1},
+		{Cmd: model.CInstanceUpdate, Instance: 99},
+		{Cmd: model.CInstanceRemove, Instance: -1},
+		{Cmd: model.CCreate, Thread: -1, Project: model.NoProject},
+		{Cmd: model.CCreate, Thread: 0, Project: model.NoProject},
+		{Cmd: model.CCreate, Thread: 2, Project: 99},
+		{Cmd: model.CCreate, Thread: 2, Project: model.NoProject, Instance: 99},
+		{Cmd: model.CCreate, Thread: 2, Project: model.NoProject, Delivery: 1},
+		{Cmd: model.CFork, Thread: 2, Turn: 99},
+	} {
+		if _, res := r.try(in); res != model.RInvalid {
+			t.Errorf("%+v: result %v, want invalid", in, res)
+		}
+	}
+	r.s.Clients, r.s.Rev = before.Clients, before.Rev
+	if !reflect.DeepEqual(r.s.Clone(), before) {
+		t.Errorf("invalid commands changed the state: %+v, was %+v", r.s, before)
+	}
+}
+
+// The daemon may leave gaps in the IDs it gives out: a row grown for one is no row.
+func TestIDGaps(t *testing.T) {
+	r := newRig(t, 0)
+	changed := func(b model.Batch, row model.Row, key int) {
+		t.Helper()
+		for _, c := range b.Changes {
+			if c.Row == row && c.Key != key {
+				t.Fatalf("changes %v, want of row %v only %d", b.Changes, row, key)
+			}
+		}
+	}
+	changed(r.do(model.Input{Cmd: model.CProjectAdd, Project: 4, Path: "/p"}), model.RowProject, 4)
+	changed(r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 3}), model.RowInstance, 3)
+	b := r.do(model.Input{Cmd: model.CCreate, Thread: 5, Instance: 3, Project: 4, Delivery: 7})
+	changed(b, model.RowThread, 5)
+	changed(b, model.RowDelivery, 7)
+	b = r.ev(0, model.Input{Ev: model.EvOpened, Effect: r.only(r.started(0, model.Caps{}), model.EOpen).ID})
+	r.ev(0, model.Input{Ev: model.EvAccepted, Effect: r.only(b, model.EPrompt).ID, Turn: 9})
+	changed(r.ev(0, model.Input{Ev: model.EvRequest, Request: 6, Turn: 9}), model.RowRequest, 6)
+	changed(r.ev(0, model.Input{Ev: model.EvItem, Item: 8, Turn: 9}), model.RowItem, 8)
+	r.do(model.Input{Cmd: model.CSend, Delivery: 3, Thread: 5}) // a gap's ID, given out before a later one
+	for _, id := range []model.ThreadID{2, 99} {
+		if b := r.step(model.Input{Kind: model.IView, Thread: id, Open: true}); len(b.Changes) != 0 {
+			t.Fatalf("a client showing a thread that isn't there changed %v", b.Changes)
+		}
+	}
+	for _, in := range []model.Input{
+		{Cmd: model.CStop, Thread: 2},
+		{Cmd: model.CCancel, Delivery: 4},
+		{Cmd: model.CMove, Delivery: 4},
+		{Cmd: model.CAnswer, Request: 5},
+		{Cmd: model.CCreate, Thread: 6, Instance: 3, Project: 2},
+		{Cmd: model.CCreate, Thread: 6, Instance: 1, Project: 4},
+		{Cmd: model.CProjectRemove, Project: 4},
+	} {
+		if _, res := r.try(in); res != model.RInvalid {
+			t.Errorf("%+v: result %v, want invalid", in, res)
+		}
+	}
+	r.do(model.Input{Cmd: model.CProjectAdd, Project: 0, Path: "/q"})
+	if b := r.do(model.Input{Cmd: model.CProjectRemove, Project: 0, Force: true}); slices.ContainsFunc(b.Changes, func(c model.Change) bool { return c.Row == model.RowThread }) {
+		t.Fatalf("removing a project no thread is in changed %v", b.Changes)
+	}
+	r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 0})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 2})
+	r.do(model.Input{Cmd: model.CInstanceRemove, Instance: 2})
+	r.do(model.Input{Cmd: model.CDelete, Thread: 5})
+	r.do(model.Input{Cmd: model.CProjectRemove, Project: 4})
+	if b := r.s.Step(model.Input{Kind: model.ICommand, Client: 3, Seq: 1, Cmd: model.CDelete, Thread: 5}); len(b.Changes) != 1 || b.Changes[0].Key != 3 {
+		t.Fatalf("client 3's first command changed %v, want its row alone", b.Changes)
+	}
+}
+
+// Text streams as deltas at their offsets. An item leaves memory once its turn, or a background
+// task, has ended.
+func TestItemText(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{StopTask: true})
+	item := func(id model.ItemID, kind model.ItemKind, st model.ItemStatus) {
+		r.ev(0, model.Input{Ev: model.EvItem, Item: id, Turn: 1, ItemKind: kind, Status: st})
+	}
+	say := func(id model.ItemID, text string, offset int) {
+		t.Helper()
+		b := r.ev(0, model.Input{Ev: model.EvAppend, Item: id, Text: text})
+		if c := b.Changes; len(c) != 1 || c[0].Op != model.OpAppend || c[0].Offset != offset || c[0].Text != text {
+			t.Fatalf("append %q: changes %v", text, c)
+		}
+	}
+	texts := func(want map[model.ItemID]string) {
+		t.Helper()
+		got := map[model.ItemID]string{}
+		for i, it := range r.s.Items {
+			got[i] = it.Text()
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("items %v in memory, want %v", got, want)
+		}
+	}
+	item(3, model.ItemTask, model.ItemRunning)
+	item(4, model.ItemMessage, model.ItemRunning)
+	say(4, "hé", 0)
+	say(4, "llo", 3)
+	say(3, "out", 0)
+	texts(map[model.ItemID]string{3: "out", 4: "héllo"})
+	if turn := r.s.Items[4].Turn; turn != 1 {
+		t.Fatalf("the message is of turn %d", turn)
+	}
+	if _, res := r.try(model.Input{Cmd: model.CItemStop, Item: 4}); res != model.RInvalid {
+		t.Fatal("stopped an item that isn't a task")
+	}
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	say(3, "put", 3)
+	say(4, "!", 6) // it runs on after its turn
+	texts(map[model.ItemID]string{3: "output", 4: "héllo!"})
+	item(4, model.ItemMessage, model.ItemDone)
+	texts(map[model.ItemID]string{3: "output"})
+	item(3, model.ItemTask, model.ItemRunning) // its fields changed; it is still the one task
+	item(3, model.ItemTask, model.ItemDone)
+	item(3, model.ItemTask, model.ItemDone)
+	if n := r.s.Parts[0].Tasks; n != 0 {
+		t.Fatalf("%d tasks run", n)
+	}
+	texts(nil)
+
+	// Text the daemon keeps elsewhere comes as its length alone; an item may belong to no turn.
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 5})
+	if b := r.ev(0, model.Input{Ev: model.EvAppend, Item: 5, TextLen: 7}); b.Changes[0].Text != "" || len(r.s.Items[5].Segs) != 0 || r.s.Items[5].Len != 7 {
+		t.Fatalf("changes %v, item %+v", b.Changes, r.s.Items[5])
+	}
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 5, Status: model.ItemDone})
+	if b := r.ev(0, model.Input{Ev: model.EvAppend, Item: 5, Text: "late"}); len(b.Changes) != 0 {
+		t.Fatalf("text for an item that ended changed %v", b.Changes)
+	}
+	texts(nil)
+
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 6, ItemKind: model.ItemTask})
+	r.do(model.Input{Cmd: model.CStop, Force: true})
+	if _, res := r.try(model.Input{Cmd: model.CPartRelease}); res != model.RInvalid {
+		t.Fatal("asked a process being killed to release its session")
+	}
+	if _, res := r.try(model.Input{Cmd: model.CItemStop, Item: 6}); res != model.RInvalid {
+		t.Fatal("asked a process being killed to stop a task")
+	}
+}
+
+// An agent that changes one setting leaves the others, and the person's pending changes, alone.
+func TestSettingsMerge(t *testing.T) {
+	r := newRig(t, 1)
+	set := func(kv ...string) (out []model.Setting) {
+		for i := 0; i < len(kv); i += 2 {
+			out = append(out, model.Setting{ID: kv[i], Value: kv[i+1]})
+		}
+		return out
+	}
+	r.do(model.Input{Cmd: model.CConfig, Settings: set("model", "opus")})
+	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
+	e := r.only(r.started(0, model.Caps{}), model.EOpen)
+	if !slices.Equal(e.Settings, set("model", "opus")) {
+		t.Fatalf("open %+v", e)
+	}
+	r.ev(0, model.Input{Ev: model.EvOpened, Effect: e.ID, Settings: set("mode", "default", "model", "opus")})
+	e = r.only(r.do(model.Input{Cmd: model.CConfig, Settings: set("effort", "high")}), model.EConfigure)
+	r.ev(0, model.Input{Ev: model.EvConfig, Settings: set("mode", "plan")})
+	r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID, Settings: set("effort", "high")})
+	if pt := r.s.Parts[0]; !slices.Equal(pt.Settings, set("effort", "high", "mode", "plan", "model", "opus")) || len(pt.Pending) != 0 {
+		t.Fatalf("after both changes: %+v", pt)
+	}
+}
+
+// A fork to another provider's agent opens a new session, which its first message hands the
+// copied turns: only the agent that made a session can fork it.
+func TestForkToAnotherProvider(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{Fork: true})
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Provider: "other"})
+	r.do(model.Input{Cmd: model.CFork, Thread: 1, Turn: 1, Instance: 1, Delivery: 2})
+	e := r.only(r.started(1, model.Caps{Fork: true}), model.EOpen)
+	if e.Origin.Kind != model.OriginNew || r.s.Threads[1].Origin.Via != model.ViaHistory {
+		t.Fatalf("opened as %+v, via %v", e.Origin, r.s.Threads[1].Origin.Via)
+	}
+	if e := r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt); e.Lo != 0 || e.Hi != 1 {
+		t.Fatalf("the first message carries turns %d..%d, want 0..1", e.Lo, e.Hi)
+	}
+}
+
+// A retried command gets its first answer, for the last ClientResultWindow commands.
+func TestClientResultWindow(t *testing.T) {
+	r := newRig(t, 1)
+	seqs := 3 * model.ClientResultWindow // past where the results' array is reallocated
+	in := func(seq int) model.Input {    // every other one fails
+		return model.Input{Kind: model.ICommand, Client: 2, Seq: seq, Cmd: model.CUpdate, Thread: model.ThreadID(seq % 2)}
+	}
+	var first []model.Reply
+	for seq := 1; seq <= seqs; seq++ {
+		first = append(first, r.step(in(seq)).Replies[0])
+	}
+	for seq := 1; seq <= seqs; seq++ {
+		want := first[seq-1]
+		want.Replay = true
+		if seq <= seqs-model.ClientResultWindow {
+			want.Result, want.Rev = model.RAlreadyApplied, r.s.Rev
+		}
+		if got := r.step(in(seq)).Replies[0]; got != want {
+			t.Fatalf("retry of command %d: %+v, want %+v", seq, got, want)
+		}
+	}
+}
+
+// once fails a step's first self-check, and runs the kernel's own after it.
+func once(err error) func(*State, model.Batch) error {
+	failed := false
+	return func(s *State, b model.Batch) error {
+		if !failed {
+			failed = true
+			return err
+		}
+		return errors.Join(s.Asserts(b), s.Invariants())
+	}
+}
+
+// A message to a chat whose ID was left out goes nowhere.
+func TestLeftOutThread(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CCreate, Thread: 2, Project: model.NoProject})
+	if _, res := r.try(model.Input{Cmd: model.CSend, Thread: 1, Part: model.NoPart, Delivery: 1}); res != model.RInvalid {
+		t.Fatalf("result %v", res)
+	}
+}
+
+// What was only asked of maiD fails, and changes nothing else.
+func TestContainedAsk(t *testing.T) {
+	seeded := errors.New("seeded")
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	before := r.s.Clone()
+	send := model.Input{Kind: model.ICommand, Seq: r.s.Clients[0].LastSeq + 1, Cmd: model.CSend, Delivery: 2}
+	create := model.Input{Kind: model.ICommand, Seq: send.Seq + 1, Cmd: model.CCreate, Thread: 2, Project: model.NoProject}
+	for _, in := range []model.Input{send, create} {
+		b, err := r.s.Contained(in, once(seeded))
+		if err != seeded || len(b.Replies) != 1 || b.Replies[0].Result != model.RFailed || len(b.Effects) != 0 {
+			t.Fatalf("%v: err %v, batch %+v, want it answered as failed", in.Cmd, err, b)
+		}
+		if b = r.step(in); !b.Replies[0].Replay || b.Replies[0].Result != model.RFailed {
+			t.Fatalf("%v sent again: %+v", in.Cmd, b.Replies)
+		}
+	}
+	call := model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: 1}
+	for _, in := range []model.Input{call, {Kind: model.IView, Open: true}} {
+		if b, err := r.s.Contained(in, once(seeded)); err != seeded || b.Rev == 0 || len(b.Changes)+len(b.Effects) != 0 {
+			t.Fatalf("%v: err %v, batch %+v, want it dropped", in.Kind, err, b)
+		}
+	}
+	if !reflect.DeepEqual(r.s.Threads, before.Threads) || !reflect.DeepEqual(r.s.Parts, before.Parts) {
+		t.Fatalf("threads %+v, want them as they were", r.s.Threads)
+	}
+}
+
+// An event that fails is dropped, and its thread's sessions with it: one with a process of its own
+// is ended with that, one on a process others share alone. A panic is a failure like any other.
+func TestContainedEvent(t *testing.T) {
+	seeded := errors.New("seeded")
+	r := newRig(t, 2)
+	r.run(0, 1, model.Caps{})
+	r.run(1, 2, model.Caps{})
+	other := r.s.Threads[1]
+	ended := model.Input{Kind: model.IEvent, Slot: r.s.Parts[0].Slot, Gen: 1, Ev: model.EvTurnEnded, Turn: 1}
+	b, err := r.s.Contained(ended, once(seeded))
+	r.only(b, model.EKill)
+	if err != seeded || r.s.Threads[0].Hold != model.HoldCut || r.s.Parts[0].Running != 0 || !reflect.DeepEqual(r.s.Threads[1], other) {
+		t.Fatalf("err %v, threads %+v, want t0 cut and t1 as it was", err, r.s.Threads)
+	}
+
+	r = shared(t, resumable)
+	b, err = r.s.Contained(model.Input{Kind: model.IEvent, Slot: r.s.Parts[0].Slot, Gen: 1, Ev: model.EvDone, Effect: 999}, (*State).Asserts)
+	release := r.only(b, model.ERelease)
+	if err == nil || release.Why != model.WhyCut || r.s.Threads[0].Hold != model.HoldCut || r.s.Parts[1].Session != model.SLive {
+		t.Fatalf("err %v, %+v, want p0's session alone ended", err, release)
+	}
+	// So does text that fails.
+	c := shared(t, resumable)
+	c.ev(0, model.Input{Ev: model.EvItem, Item: 1})
+	b, err = c.s.Contained(model.Input{Kind: model.IEvent, Slot: c.s.Parts[0].Slot, Gen: 1, Ev: model.EvAppend, Item: 1, Text: "a"}, once(seeded))
+	if e := c.only(b, model.ERelease); err != seeded || e.Why != model.WhyCut {
+		t.Fatalf("err %v, %+v, want p0's session ended", err, e)
+	}
+	// An answer that fails once its session has closed ends nothing more.
+	c = shared(t, resumable)
+	c.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	release = c.only(c.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}), model.ERelease)
+	interrupt := c.only(c.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 9}), model.EInterrupt)
+	c.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 9})
+	c.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID})
+	b, err = c.s.Contained(model.Input{Kind: model.IEvent, Slot: c.s.Parts[0].Slot, Gen: 1, Ev: model.EvDone, Effect: interrupt.ID}, once(seeded))
+	if err != seeded || len(b.Effects) != 0 {
+		t.Fatalf("err %v, effects %v", err, b.Effects)
+	}
+	// Nothing the old session says is taken, and the next message waits until it has ended.
+	r.ev(0, model.Input{Ev: model.EvItem, Item: 1, Turn: 1})
+	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 5})
+	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Gen: 1, Key: 1, Thread: 2})
+	if b = r.do(model.Input{Cmd: model.CSend, Delivery: 3}); len(b.Effects) != 0 || len(r.s.Items) != 0 || r.s.Parts[0].Running != 0 || len(r.s.Threads) != 2 {
+		t.Fatalf("effects %v, items %v, p0 %+v", b.Effects, r.s.Items, r.s.Parts[0])
+	}
+	r.only(r.ev(0, model.Input{Ev: model.EvDone, Effect: release.ID}), model.EOpen)
+}
+
+// A message that was on its way in when its thread is cut waits for its person, and then goes again if
+// the next session lacks it. One that waits for a session to open waits for its person too.
+func TestCutMessage(t *testing.T) {
+	r := newRig(t, 1)
+	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
+	open := r.only(r.started(0, resumable), model.EOpen)
+	r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
+	r.cut(0)
+	if b := r.exits(0); len(b.Effects) != 0 || r.s.Threads[0].Hold != model.HoldCut {
+		t.Fatalf("effects %v, hold %d", b.Effects, r.s.Threads[0].Hold)
+	}
+	r.do(model.Input{Cmd: model.CSendNow, Delivery: 1})
+	open = r.only(r.started(0, resumable), model.EOpen)
+	if !slices.Equal(open.Asks, []model.DeliveryID{1}) {
+		t.Fatalf("%+v doesn't ask about d1", open)
+	}
+	if e := r.only(r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: []model.Has{model.HasNot}}), model.EPrompt); e.Delivery != 1 {
+		t.Fatalf("%+v, want d1 to go again", e)
+	}
+	r = newRig(t, 1)
+	r.do(model.Input{Cmd: model.CSend, Delivery: 1})
+	r.cut(0)
+	if d := r.s.Deliveries[1]; d.State != model.DQueued || r.s.Threads[0].Hold != model.HoldOpenFailed {
+		t.Fatalf("%+v, hold %d", d, r.s.Threads[0].Hold)
+	}
+	// One sent after a Stop goes on by itself: only what was stopped is cut.
+	r = newRig(t, 1)
+	r.run(0, 1, resumable)
+	r.do(model.Input{Cmd: model.CStop})
+	r.do(model.Input{Cmd: model.CSend, Delivery: 2})
+	r.cut(0)
+	if h := r.s.Threads[0].Hold; h != model.HoldNone {
+		t.Fatalf("hold %d", h)
+	}
+}
+
+// The next session says whether it has the message, which doesn't disturb one that is on its way in
+// to another agent.
+func TestAskedMessage(t *testing.T) {
+	for _, tc := range []struct {
+		has   model.Has
+		state model.DState
+		held  model.HeldWhy
+	}{{model.HasNot, model.DQueued, model.HeldNo}, {model.HasIt, model.DAccepted, model.HeldNo}, {model.HasUnknown, model.DHeld, model.HeldMaybe}} {
+		r := newRig(t, 1)
+		r.do(model.Input{Cmd: model.CPartAdd})
+		r.run(1, 1, resumable)
+		r.end(1)
+		r.do(model.Input{Cmd: model.CSend, Delivery: 2})
+		open := r.only(r.started(0, resumable), model.EOpen)
+		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID})
+		r.exits(0)
+		r.do(model.Input{Cmd: model.CSendNow, Delivery: 2})
+		open = r.only(r.started(0, resumable), model.EOpen)
+		r.do(model.Input{Cmd: model.CSend, Part: 1, Delivery: 3})
+		prompt := r.only(r.do(model.Input{Cmd: model.CMove, Delivery: 3}), model.EPrompt)
+		r.ev(0, model.Input{Ev: model.EvOpened, Effect: open.ID, Has: []model.Has{tc.has}})
+		if d, th := r.s.Deliveries[2], r.s.Threads[0]; d.State != tc.state || d.Held != tc.held || r.s.Deliveries[3].State != model.DDispatching || th.Hold != model.HoldNone {
+			t.Errorf("has %d: %+v, t0 %+v", tc.has, d, th)
+		}
+		r.ev(1, model.Input{Ev: model.EvAccepted, Effect: prompt.ID, Turn: 2})
+	}
+}
+
+// What happened to a process or the clock is taken once the threads it would have changed are cut.
+// If that fails too, nothing is left but to stop.
+func TestContainedFact(t *testing.T) {
+	seeded := errors.New("seeded")
+	r := shared(t, resumable)
+	r.end(0)
+	tick := model.Input{Kind: model.ITick, At: r.s.IdleAfter}
+	b, err := r.s.Contained(tick, once(seeded))
+	if err != seeded || r.s.Now != tick.At || len(b.Effects) != 2 || b.Effects[0].Why != model.WhyCut {
+		t.Fatalf("err %v, now %d, effects %v, want both idle sessions cut", err, r.s.Now, b.Effects)
+	}
+	// An exit concerns no thread whose session had closed.
+	r = newRig(t, 1)
+	r.do(model.Input{Cmd: model.CPartAdd})
+	r.run(0, 1, resumable)
+	r.end(0)
+	r.run(1, 2, resumable)
+	r.s.Parts[0].Session = model.SNone
+	b, err = r.s.Contained(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[0].Slot, Gen: 1}, once(seeded))
+	if err != seeded || len(b.Effects) != 0 || r.s.Parts[1].Running != 2 {
+		t.Fatalf("err %v, effects %v, p1 %+v, want its turn to go on", err, b.Effects, r.s.Parts[1])
+	}
+	r = newRig(t, 1)
+	r.run(0, 1, resumable)
+	r.end(0)
+	before := r.s.Clone()
+	b, err = r.s.Contained(tick, func(*State, model.Batch) error { return seeded })
+	if !errors.Is(err, ErrStop) || !errors.Is(err, seeded) || !reflect.DeepEqual(b, model.Batch{}) || !reflect.DeepEqual(r.s.Clone(), before) {
+		t.Fatalf("err %v, batch %+v, want the step undone", err, b)
+	}
+	if _, err = r.s.Contained(model.Input{Kind: model.IProcExited, Slot: 99}, (*State).Asserts); !errors.Is(err, ErrStop) {
+		t.Fatalf("err %v, want the panic reported", err)
+	}
+}
+
+// Past the warm set's bound the session used least goes, never one a client shows.
+func TestWhichSessionGoes(t *testing.T) {
+	r := newRig(t, 5)
+	r.s.WarmMax = 3
+	for p := range model.ParticipantID(5) {
+		r.run(p, model.DeliveryID(p+1), model.Caps{Resumable: true})
+	}
+	r.step(model.Input{Kind: model.IView, Thread: 3, Open: true})
+	var b model.Batch
+	for i, p := range []model.ParticipantID{3, 2, 1, 0, 4} { // t3 was used first, but is shown
+		r.step(model.Input{Kind: model.ITick, At: int64(10 * (i + 1))})
+		b = r.ev(p, model.Input{Ev: model.EvTurnEnded, Turn: model.TurnID(p + 1)})
+	}
+	if e := r.only(b, model.ERelease); e.Part != 2 {
+		t.Fatalf("p%d was released", e.Part)
+	}
+	if due := 30 + r.s.IdleAfter; b.Wake != due {
+		t.Fatalf("woken at %d, want when t1 has been idle long enough, %d", b.Wake, due)
+	}
+}
+
+// A fork opens natively only if its source's session has every turn copied: here p1's turn ended
+// while p0's ran, so p0 was never given it.
+func TestForkGap(t *testing.T) {
+	caps := model.Caps{Fork: true, Resumable: true, Steer: true}
+	fork := func(r rig, child model.ThreadID, at model.TurnID) model.Effect {
+		p := model.ParticipantID(len(r.s.Parts))
+		r.do(model.Input{Cmd: model.CFork, Thread: child, Turn: at, Delivery: model.DeliveryID(len(r.s.Deliveries))})
+		return r.only(r.started(p, caps), model.EOpen)
+	}
+	chat := func() rig {
+		r := newRig(t, 1)
+		r.do(model.Input{Cmd: model.CPartAdd})
+		r.run(1, 1, caps)
+		r.ev(1, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+		r.run(0, 2, caps)
+		return r
+	}
+	r := chat()
+	r.ev(1, model.Input{Ev: model.EvTurnStarted, Turn: 3})
+	r.ev(1, model.Input{Ev: model.EvTurnEnded, Turn: 3})
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 2})
+	if e := fork(r, 1, 2); e.Origin.Kind != model.OriginNew || r.s.Threads[1].Origin.Via != model.ViaHistory {
+		t.Fatalf("a fork whose source lacks turn 3 opens as %+v", e.Origin)
+	}
+
+	// A turn its agent started by itself has all the agent had seen.
+	r = newRig(t, 1)
+	r.do(model.Input{Cmd: model.CPartAdd})
+	r.run(1, 1, caps)
+	r.ev(1, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	r.run(0, 2, caps)
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 2})
+	r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 3})
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 3})
+	if e := fork(r, 1, 3); e.Origin.Kind != model.OriginFork {
+		t.Fatalf("a fork at a turn its agent started by itself opens as %+v", e.Origin)
+	}
+
+	r.do(model.Input{Cmd: model.CDelete})
+	r.do(model.Input{Cmd: model.CDelete, Thread: 1})
+	if _, res := r.try(model.Input{Cmd: model.CFork, Thread: 2, Turn: 3}); res != model.RInvalid {
+		t.Fatal("forked a turn no thread shows")
+	}
+
+	// A message steered into the turn brings it what it lacked.
+	r = chat()
+	r.ev(1, model.Input{Ev: model.EvTurnStarted, Turn: 3})
+	r.ev(1, model.Input{Ev: model.EvTurnEnded, Turn: 3})
+	b := r.do(model.Input{Cmd: model.CSend, Delivery: 3, Steer: true})
+	r.ev(0, model.Input{Ev: model.EvAccepted, Effect: r.only(b, model.EPrompt).ID, Turn: 2})
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 2})
+	e := fork(r, 1, 2)
+	if e.Origin.Kind != model.OriginFork {
+		t.Fatalf("a fork whose source has every turn opens as %+v", e.Origin)
+	}
+
+	// The provider can't after all: a new session opens, and is handed the copied turns.
+	b = r.ev(e.Part, model.Input{Ev: model.EvFailed, Effect: e.ID})
+	e = r.only(b, model.EOpen)
+	if e.Origin.Kind != model.OriginNew || r.s.Threads[1].Hold != model.HoldNone {
+		t.Fatalf("after the provider refused the fork: open as %+v, hold %d", e.Origin, r.s.Threads[1].Hold)
+	}
+	if e = r.only(r.ev(e.Part, model.Input{Ev: model.EvOpened, Effect: e.ID}), model.EPrompt); e.Lo != 0 || e.Hi != 3 {
+		t.Fatalf("the fork's first message hands over turns %d to %d, want all three", e.Lo, e.Hi)
+	}
+}
+
+// A process serves what its instance's scope says: one session, one folder's, or all of them.
+func TestSlots(t *testing.T) {
+	r := newRig(t, 0)
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeSession, Text: "a"})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 2, Scope: model.ScopeInstanceFolder})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 3, Scope: model.ScopeInstance})
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 4, Scope: model.ScopeInstance})
+	r.do(model.Input{Cmd: model.CProjectAdd, Project: 1})
+	r.do(model.Input{Cmd: model.CProjectAdd, Project: 2})
+	var slots []int
+	for i, on := range []struct {
+		inst    model.InstanceID
+		project model.ProjectID
+	}{{1, 1}, {1, 1}, {2, 1}, {2, 1}, {2, 2}, {3, 1}, {4, 1}, {4, 2}} {
+		r.do(model.Input{Cmd: model.CCreate, Thread: model.ThreadID(i), Instance: on.inst, Project: on.project})
+		slot := r.s.Parts[i].Slot
+		pr := r.s.Procs[slot]
+		if shared := on.inst >= 3; pr.Instance != on.inst || pr.Project != pick(shared, model.NoProject, on.project) {
+			t.Errorf("t%d's process is of instance %d and project %d", i, pr.Instance, pr.Project)
+		}
+		slots = append(slots, slot)
+	}
+	if want := []int{2, 3, 4, 4, 5, 0, 1, 1}; !slices.Equal(slots, want) {
+		t.Errorf("slots %v, want %v", slots, want)
+	}
+	if got := r.s.Instances[1].Settings; got != "a" {
+		t.Errorf("instance 1's settings are %q", got)
+	}
+}
+
+// A session whose release the provider refused is asked again at the next tick, not at once,
+// and one that waits for an answer isn't idle; an archived draft a client shows stays shut.
+func TestReleases(t *testing.T) {
+	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	r.ev(0, model.Input{Ev: model.EvTurnEnded, Turn: 1})
+	r.ev(0, model.Input{Ev: model.EvRequest, Request: 1})
+	if b := r.idle(); len(b.Effects) != 0 {
+		t.Fatalf("released while its agent waits for an answer: %v", b.Effects)
+	}
+	e := r.only(r.do(archive), model.ERelease)
+	if b := r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID}); len(b.Effects) != 0 {
+		t.Fatalf("asked again at once: %v", b.Effects)
+	}
+	r.only(r.step(model.Input{Kind: model.ITick, At: 1}), model.ERelease)
+
+	r = newRig(t, 0)
+	r.do(model.Input{Cmd: model.CCreate, Project: model.NoProject})
+	r.step(model.Input{Kind: model.IView, Open: true})
+	r.ev(0, model.Input{Ev: model.EvOpened, Effect: r.only(r.started(0, model.Caps{}), model.EOpen).ID})
+	e = r.only(r.do(archive), model.ERelease)
+	r.ev(0, model.Input{Ev: model.EvDone, Effect: e.ID}) // its own process ends with it
+	if b := r.step(model.Input{Kind: model.IProcExited, Slot: r.s.Parts[0].Slot}); len(b.Effects) != 0 {
+		t.Fatalf("an archived draft opens again: %v", b.Effects)
+	}
+}
+
+// Archiving ends the work of a chat and its subagents, and closes their sessions; a message its
+// person sends brings them all back, and nothing that was stopped starts by itself.
+func TestArchiveEndsWork(t *testing.T) {
+	archive := model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true}
+	r := newRig(t, 1)
+	r.run(0, 1, resumable)
+	child := r.brief(0, 1, 2, resumable)
+	r.ev(child, model.Input{Ev: model.EvItem, Item: 1, ItemKind: model.ItemTask}) // a dev server, say
+	r.do(model.Input{Cmd: model.CSend, Delivery: 9})
+	b := r.do(archive)
+	if len(b.Effects) != 2 {
+		t.Fatalf("effects %v, want two interrupts", b.Effects)
+	}
+	for i, p := range []model.ParticipantID{0, child} {
+		if e := b.Effects[i]; e.Kind != model.EInterrupt || e.Part != p {
+			t.Fatalf("%v, want p%d interrupted", e, p)
+		}
+		r.ev(p, model.Input{Ev: model.EvDone, Effect: b.Effects[i].ID})
+		e := r.only(r.end(p), model.ERelease)
+		r.ev(p, model.Input{Ev: model.EvDone, Effect: e.ID})
+		r.exits(p)
+	}
+	if r.s.Threads[1].Owes {
+		t.Fatal("t1 owes an answer")
+	}
+	r.only(r.do(model.Input{Cmd: model.CSend, Delivery: 99}), model.EStart)
+	if q := r.s.Threads[0].Queue; q[0] != 99 || !slices.Contains(q, 9) {
+		t.Fatalf("queue %v, want the new message before what waited", q)
+	}
+	if r.s.Threads[0].Archived || r.s.Threads[1].Archived {
+		t.Fatal("a message leaves the chat, or its subagent, archived")
+	}
+
+	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive, Archive: true})
+	r.do(model.Input{Cmd: model.CSpawn, Thread: 2}) // its answer comes to the chat
+	if r.s.Threads[0].Archived {
+		t.Fatal("a subagent its person started leaves the chat archived")
+	}
+
+	r.do(archive)
+	r.do(model.Input{Cmd: model.CSend, Thread: 1, Part: child, Delivery: 200})
+	if !r.s.Threads[0].Archived || r.s.Threads[1].Archived {
+		t.Fatal("a message to a subagent brings back more, or less, than its chat")
+	}
+	r.do(archive)
+	if !r.s.stopped(1) {
+		t.Fatal("the subagent works on in a chat that was archived again")
+	}
+
+	s := New(1, 0, 1, true) // a deleted subagent doesn't come back with its chat
+	r = rig{t, &s}
+	r.run(0, 1, resumable)
+	open := r.only(r.do(model.Input{Cmd: model.CSpawn, Thread: 1}), model.EOpen)
+	brief := r.only(r.ev(1, model.Input{Ev: model.EvOpened, Effect: open.ID}), model.EPrompt)
+	r.ev(1, model.Input{Ev: model.EvAccepted, Effect: brief.ID, Turn: 2})
+	interrupt := r.only(r.do(model.Input{Cmd: model.CDelete, Thread: 1}), model.EInterrupt)
+	r.ev(1, model.Input{Ev: model.EvDone, Effect: interrupt.ID})
+	r.do(archive)
+	r.do(model.Input{Cmd: model.CUpdate, Fields: model.FieldArchive})
+	r.only(r.end(1), model.ERelease)
+
+	r = newRig(t, 1) // one at rest isn't stopped, only put away; what its agent starts by itself is
+	r.run(0, 1, resumable)
+	r.end(0)
+	e := r.only(r.do(archive), model.ERelease)
+	r.ev(0, model.Input{Ev: model.EvFailed, Effect: e.ID})
+	r.only(r.ev(0, model.Input{Ev: model.EvTurnStarted, Turn: 2}), model.EInterrupt)
+	if h := r.s.Threads[0].Hold; h != model.HoldNone {
+		t.Fatalf("hold %d", h)
+	}
+}
+
+// A shown draft opens the session it addresses, and no other.
+func TestDraftOpensOne(t *testing.T) {
+	r := newRig(t, 0)
+	r.do(model.Input{Cmd: model.CCreate, Project: model.NoProject})
+	r.do(model.Input{Cmd: model.CPartAdd})
+	e := r.only(r.step(model.Input{Kind: model.IView, Open: true}), model.EStart)
+	if e.Slot != r.s.Parts[1].Slot {
+		t.Fatalf("started process %d", e.Slot)
+	}
+}
+
+func TestNew(t *testing.T) {
+	s := New(2, 0, 1, true)
+	for id, th := range s.Threads {
+		if th.Address != model.ParticipantID(id) || th.By != model.NoPart || th.Parent != model.NoThread || s.Parts[id].Slot != 0 {
+			t.Errorf("t%d: %+v on %+v", id, th, s.Parts[id])
+		}
+	}
+	if s := New(2, 0, 1, false); s.Parts[0].Slot == s.Parts[1].Slot {
+		t.Error("sessions share a process")
+	}
+}
+
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+
+// Every field of a row is compared, or a change of it would never be saved or sent.
+func TestSameCoversEveryField(t *testing.T) {
+	text := map[string]bool{"Segs": true, "Len": true, "MetaRev": true, "Rev": true} // an item's, saved as it grows
+	for _, same := range []any{sameProc, samePart, sameThread, sameClient, sameFields} {
+		fn := reflect.ValueOf(same)
+		typ := fn.Type().In(0).Elem()
+		for i := range typ.NumField() {
+			if typ == reflect.TypeFor[model.Item]() && text[typ.Field(i).Name] {
+				continue
+			}
+			row := reflect.New(typ)
+			setNonZero(row.Elem().Field(i))
+			if fn.Call([]reflect.Value{reflect.New(typ), row})[0].Bool() {
+				t.Errorf("a change of %v.%s goes unnoticed", typ, typ.Field(i).Name)
+			}
+		}
+	}
+}
+
+// Every field of the state is encoded, or the checker would take two states that differ for one,
+// and a journal would replay from another state than the daemon had.
+func TestEncodeCoversEveryField(t *testing.T) {
+	bytesOf := func(s *State) string {
+		var e model.Enc
+		s.Encode(&e)
+		return string(e.B)
+	}
+	typ := reflect.TypeFor[State]()
+	for f := range typ.Fields() {
+		if !f.IsExported() {
+			continue
+		}
+		var zero, one State
+		v := reflect.ValueOf(&one).Elem().FieldByIndex(f.Index)
+		row := f.Type
+		if row.Kind() == reflect.Map {
+			one.Items = map[model.ItemID]*model.Item{1: {}}
+			row = row.Elem().Elem()
+		} else {
+			setNonZero(v)
+		}
+		if bytesOf(&zero) == bytesOf(&one) {
+			t.Errorf("%s isn't encoded", f.Name)
+		}
+		if row.Kind() == reflect.Slice {
+			row = row.Elem()
+		}
+		if row.Kind() != reflect.Struct {
+			continue
+		}
+		for i := range row.NumField() {
+			var a, b State
+			for _, s := range []*State{&a, &b} {
+				r := reflect.New(row)
+				if s == &b {
+					setNonZero(r.Elem().Field(i))
+				}
+				if f.Type.Kind() == reflect.Map {
+					s.Items = map[model.ItemID]*model.Item{1: r.Interface().(*model.Item)}
+				} else {
+					rows := reflect.ValueOf(s).Elem().FieldByIndex(f.Index)
+					rows.Set(reflect.Append(rows, r.Elem()))
+				}
+			}
+			if bytesOf(&a) == bytesOf(&b) {
+				t.Errorf("%v.%s isn't encoded", row, row.Field(i).Name)
+			}
+		}
+	}
+}
+
+// Two copies of a state share the slices their rows hold, so a copy's must be full: appending to
+// one with room would write into the other.
+func TestCloneSharesNoRoom(t *testing.T) {
+	var s State
+	room := func(v reflect.Value) { v.Set(reflect.MakeSlice(v.Type(), 1, 4)) }
+	v := reflect.ValueOf(&s).Elem()
+	each := func(v reflect.Value, do func(name string, v reflect.Value)) {
+		for i := range v.NumField() {
+			if f := v.Type().Field(i); f.IsExported() && f.Type.Kind() == reflect.Slice {
+				do(v.Type().Name()+"."+f.Name, v.Field(i))
+			}
+		}
+	}
+	rows := func(v reflect.Value, do func(name string, v reflect.Value)) {
+		each(v, func(name string, v reflect.Value) {
+			do(name, v)
+			if v.Type().Elem().Kind() == reflect.Struct {
+				each(v.Index(0), do)
+			}
+		})
+	}
+	rows(v, func(_ string, v reflect.Value) { room(v) })
+	s.Items = map[model.ItemID]*model.Item{1: {Segs: make([]string, 1, 4)}}
+	c := s.Clone()
+	// Only ever replaced whole, never appended to.
+	replaced := map[string]bool{"Thread.Queue": true, "Participant.Settings": true, "Participant.Pending": true, "Effect.Settings": true, "Effect.Asks": true}
+	full := func(name string, v reflect.Value) {
+		if v.Cap() != v.Len() && !replaced[name] {
+			t.Errorf("%s has room in a copy", name)
+		}
+	}
+	rows(reflect.ValueOf(&c).Elem(), full)
+	full("Item.Segs", reflect.ValueOf(c.Items[1].Segs))
+}
+
+// A command that skips one is refused and leaves nothing behind, so its client can send both.
+func TestOutOfOrder(t *testing.T) {
+	r := newRig(t, 1)
+	in := model.Input{Kind: model.ICommand, Cmd: model.CStop, Seq: 2}
+	b := r.s.Step(in)
+	if b.Replies[0].Result != model.ROutOfOrder || len(b.Changes) != 0 || r.s.Clients[0].LastSeq != 0 {
+		t.Fatalf("command 2 before 1: %+v", b)
+	}
+	in.Seq = 1
+	r.s.Step(in)
+	in.Seq = 2
+	if b := r.s.Step(in); b.Replies[0].Result != model.ROK {
+		t.Fatalf("command 2 after 1: %+v", b)
+	}
+}
+
+func setNonZero(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint8:
+		v.SetUint(1)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Struct:
+		setNonZero(v.Field(0))
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+	default:
+		panic("unhandled kind " + v.Kind().String())
+	}
+}
+
+// A call of a process that ended makes nothing.
+func TestOldCall(t *testing.T) {
+	r := newRig(t, 1)
+	r.run(0, 1, model.Caps{})
+	r.step(model.Input{Kind: model.IAgent, Slot: r.s.Parts[0].Slot, Key: 1, Thread: 1})
+	if len(r.s.Threads) != 1 {
+		t.Fatal("a call of an older process made a thread")
+	}
+}
+
+// A start that hangs ends once its person deletes the only thread that needs it, though another
+// may use the process later.
+func TestDeletedHungStart(t *testing.T) {
+	r := newRig(t, 0)
+	r.do(model.Input{Cmd: model.CInstanceAdd, Instance: 1, Scope: model.ScopeInstance})
+	for id := range model.ThreadID(2) {
+		r.do(model.Input{Cmd: model.CCreate, Thread: id, Instance: 1, Project: model.NoProject})
+	}
+	r.only(r.do(model.Input{Cmd: model.CSend, Thread: 1, Part: 1, Delivery: 1}), model.EStart)
+	r.only(r.do(model.Input{Cmd: model.CDelete, Thread: 1}), model.EKill)
+
+	r.exits(0) // the deleted thread has no say in the next start
+	r.only(r.do(model.Input{Cmd: model.CSend, Thread: 0, Delivery: 2}), model.EStart)
+	if b := r.do(model.Input{Cmd: model.CStop, Thread: 0}); len(b.Effects) != 0 {
+		t.Fatalf("a Stop ends the start: %v", b.Effects)
+	}
+}
